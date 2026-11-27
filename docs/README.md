@@ -6,6 +6,7 @@ This folder contains maintainer and contributor documentation for the Dart-Code 
 
 ## Contents
 
+- **[Extension Architecture, Lifecycle, and Background Services](architecture-and-lifecycle.md)**: High-level overview of the dual-extension monorepo topology, SDK/extension ownership boundaries, activation ordering, internal reloads and shutdown cleanup, and bundle/API boundaries.
 - **[Releasing (Step-by-Step Guide)](releasing.md)**: Instructions for maintainers performing a lock-step pre-release, stable minor release, or patch release of the Dart and Flutter extensions, as well as how to recover from a failed release run.
 - **[Release Process (Technical Details)](release-process.md)**: Technical overview of how the versioning scheme, lock-step Dart and Flutter releases in `.github/workflows/release.yml`, safety guards, and VS Code Marketplace / Open VSX Trusted Publishing work under the hood.
 - **[Test Discovery, Test Model, and Test Explorer](test-explorer.md)**: High-level design and behavioral contracts for static and dynamic test discovery, node merging and pruning, synthetic nodes and counts, debug-session ownership, and LCOV coverage integration.
