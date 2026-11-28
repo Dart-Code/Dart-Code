@@ -148,11 +148,7 @@ describe(`flutter run debugger (launch on ${flutterTestDeviceId})`, () => {
 	});
 
 	const numReloads = 1;
-	it(`stops at a breakpoint after each reload (${numReloads})`, async function () {
-		// Broken in SDK DAP for web because of https://github.com/dart-lang/webdev/issues/1416
-		if (flutterTestDeviceIsWeb)
-			this.skip();
-
+	it(`stops at a breakpoint after each reload (${numReloads})`, async () => {
 		await openFile(flutterHelloWorldMainFile);
 		const config = await startDebugger(dc, flutterHelloWorldMainFile);
 		const expectedLocation = {
