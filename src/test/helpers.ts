@@ -579,14 +579,22 @@ export function tryDelete(item: string | URI) {
 	}
 }
 
+export function getFileSafeTestName(testName: string, retry = 0): string {
+	let safeName = filenameSafe(testName);
+	if (safeName.length >= 100)
+		safeName = safeName.substring(0, 100) + getRandomInt(1000, 10000);
+	if (retry > 0)
+		safeName = `${safeName}_retry${retry}`;
+	return safeName;
+}
+
 export let currentTestName = "unknown";
 export let fileSafeCurrentTestName = "unknown";
 beforeEach("stash current test name", function () {
 	currentTestName = this.currentTest ? this.currentTest.fullTitle() : "unknown";
-	fileSafeCurrentTestName = filenameSafe(currentTestName);
-	if (fileSafeCurrentTestName.length >= 100) {
-		fileSafeCurrentTestName = fileSafeCurrentTestName.substring(0, 100) + getRandomInt(1000, 10000);
-	}
+	// Mocha types currentRetry() as protected on Runnable, though it is callable at runtime.
+	const retry = (this.currentTest as (Mocha.Test & { currentRetry?: () => number }) | undefined)?.currentRetry?.() ?? 0;
+	fileSafeCurrentTestName = getFileSafeTestName(currentTestName, retry);
 
 	deferUntilLast("Reset current test name", () => fileSafeCurrentTestName = "unknown");
 });

@@ -1,13 +1,19 @@
 import { strict as assert } from "assert";
+import { ChildProcess } from "child_process";
 import { EventEmitter } from "events";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
 import * as vs from "vscode";
+import { isWin } from "../../../shared/constants";
 import { DebuggerType } from "../../../shared/enums";
 import { IAmDisposable } from "../../../shared/interfaces";
 import { disposeAll } from "../../../shared/utils";
 import { fsPath } from "../../../shared/utils/fs";
-import { DartDebugClient } from "../../dart_debug_client";
+import { waitFor } from "../../../shared/utils/promises";
+import { DartDebugClient, isProcessAlive, killProcessTree } from "../../dart_debug_client";
 import { CleanableDebugClient, terminateAndCleanupDebugClient } from "../../debug_helpers";
-import { activate, closeAllOpenFiles, closeFile, defer, delay, forceDocumentCloseEvents, helloWorldMainFile, openFile, privateApi, runDeferredFunctions, sb, shouldDeleteTestLog } from "../../helpers";
+import { activate, activateWithoutAnalysis, closeAllOpenFiles, closeFile, customScriptExt, defer, delay, ext, fileSafeCurrentTestName, forceDocumentCloseEvents, getFileSafeTestName, getRandomTempFolder, helloWorldMainFile, logger, openFile, privateApi, runDeferredFunctions, sb, shouldDeleteTestLog } from "../../helpers";
 
 describe("helpers", () => {
 	beforeEach("activate emptyFile", () => activate());
@@ -46,7 +52,7 @@ describe("helpers", () => {
 		assert.equal(closeEvents, NUMBER_FILE_OPENS);
 	});
 
-	it("DartDebugClient.stopAdapter ends active session once and is idempotent", () => {
+	it("DartDebugClient.stopAdapter ends active session once and is idempotent", async () => {
 		const dc = new DartDebugClient(
 			DebuggerType.Dart,
 			{},
@@ -79,8 +85,8 @@ describe("helpers", () => {
 			? sb.stub(privateApi.testController, "handleDebugSessionEnd")
 			: undefined;
 
-		dc.stopAdapter();
-		dc.stopAdapter();
+		await dc.stopAdapter();
+		await dc.stopAdapter();
 		dc.emit("terminated");
 
 		assert.equal(onWillStopSession.callCount, 1);
@@ -92,6 +98,223 @@ describe("helpers", () => {
 			assert.equal(controllerEnd.callCount, 1);
 			assert.equal(controllerEnd.firstCall.args[0], session);
 		}
+	});
+
+	it("terminates shell launcher and long-lived child process before resolving", async function () {
+		this.timeout(20000);
+
+		const tempDir = getRandomTempFolder();
+		fs.mkdirSync(tempDir, { recursive: true });
+		defer("Remove launcher test temp dir", () => fs.rmSync(tempDir, { force: true, maxRetries: 3, recursive: true }));
+
+		const pidFilePath = path.join(tempDir, "child.pid");
+		const tmpPidFilePath = `${pidFilePath}.tmp`;
+		const childScriptPath = path.join(tempDir, "child.js");
+		fs.writeFileSync(
+			childScriptPath,
+			[
+				"const fs = require('fs');",
+				"process.on('SIGTERM', () => {});",
+				`fs.writeFileSync(${JSON.stringify(tmpPidFilePath)}, String(process.pid));`,
+				`fs.renameSync(${JSON.stringify(tmpPidFilePath)}, ${JSON.stringify(pidFilePath)});`,
+				"setInterval(() => {}, 60000);",
+			].join("\n"),
+		);
+
+		const launcherPath = path.join(tempDir, `launcher.${customScriptExt}`);
+		const launcherContents = isWin
+			? [
+				"@ECHO OFF",
+				"SET ELECTRON_RUN_AS_NODE=1",
+				`"${process.execPath}" "%~1"`,
+				"EXIT /B %ERRORLEVEL%",
+			].join("\r\n")
+			: [
+				"#!/usr/bin/env bash",
+				`ELECTRON_RUN_AS_NODE=1 "${process.execPath}" "$1"`,
+				"exit $?",
+			].join("\n");
+		fs.writeFileSync(launcherPath, launcherContents);
+		if (!isWin)
+			fs.chmodSync(launcherPath, 0o755);
+
+		const dc = new DartDebugClient(
+			DebuggerType.FlutterTest,
+			{
+				args: [],
+				executable: childScriptPath,
+				runtime: launcherPath,
+			},
+			privateApi.debugCommands,
+			privateApi.testCoordinator,
+			[],
+			privateApi.dartCapabilities,
+		);
+		dc.defaultTimeout = 500;
+		await dc.start();
+
+		const pidFileCreated = await waitFor(() => fs.existsSync(pidFilePath), 25, 10000);
+		assert.equal(pidFileCreated, true, "Child process did not write PID file");
+		const childPid = Number(fs.readFileSync(pidFilePath, "utf8").trim());
+		assert.ok(Number.isFinite(childPid) && childPid > 0, `Invalid child PID: ${childPid}`);
+
+		defer("Kill test child if still alive", () => {
+			try {
+				process.kill(childPid, "SIGKILL");
+			} catch { }
+		});
+		defer("Stop adapter if still alive", () => dc.stopAdapter());
+
+		const shellPid = dc.adapterProcess?.pid;
+		assert.ok(shellPid, "Expected adapter shell process PID");
+		assert.notEqual(childPid, shellPid);
+		assert.equal(isProcessAlive(childPid), true);
+
+		await terminateAndCleanupDebugClient(dc, DebuggerType.FlutterTest, "failed", 0.05);
+
+		assert.equal(dc.adapterProcess, undefined);
+		assert.equal(isProcessAlive(shellPid), false);
+		assert.equal(isProcessAlive(childPid), false);
+	});
+});
+
+describe("getFileSafeTestName", () => {
+	it("includes retry suffix so retries do not collide on short titles", () => {
+		const initial = getFileSafeTestName("short title", 0);
+		const retry1 = getFileSafeTestName("short title", 1);
+		const retry2 = getFileSafeTestName("short title", 2);
+
+		assert.equal(initial, "short_title");
+		assert.equal(retry1, "short_title_retry1");
+		assert.equal(retry2, "short_title_retry2");
+		assert.equal(new Set([initial, retry1, retry2]).size, 3);
+	});
+
+	it("truncates long titles and still appends retry suffix", () => {
+		const longTitle = "x".repeat(120);
+		const retry1 = getFileSafeTestName(longTitle, 1);
+
+		assert.match(retry1, /^x{100}\d{4}_retry1$/);
+	});
+});
+
+describe("retry log retention", () => {
+	let originalCI: string | undefined;
+	let originalTestLogsDir: string | undefined;
+	let tempLogDir: string;
+	let attempts = 0;
+	const attemptLogNames: string[] = [];
+
+	before("configure temporary CI log directory", async () => {
+		if (!ext.isActive)
+			await ext.activate();
+		originalCI = process.env.CI;
+		originalTestLogsDir = process.env.DC_TEST_LOGS;
+		tempLogDir = fs.mkdtempSync(path.join(os.tmpdir(), "dc-retry-logs-"));
+		process.env.CI = "true";
+		process.env.DC_TEST_LOGS = tempLogDir;
+	});
+
+	after("restore environment and remove temporary log directory", () => {
+		if (originalCI === undefined)
+			delete process.env.CI;
+		else
+			process.env.CI = originalCI;
+
+		if (originalTestLogsDir === undefined)
+			delete process.env.DC_TEST_LOGS;
+		else
+			process.env.DC_TEST_LOGS = originalTestLogsDir;
+
+		if (tempLogDir)
+			fs.rmSync(tempLogDir, { force: true, maxRetries: 3, recursive: true });
+	});
+
+	it("short title", async function () {
+		this.retries(1);
+		assert.ok(fileSafeCurrentTestName.length < 100);
+		attemptLogNames.push(fileSafeCurrentTestName);
+
+		await activateWithoutAnalysis(null);
+		attempts++;
+		logger.info(`retry-log-test-attempt-${attempts}`);
+
+		if (attempts === 1)
+			throw new Error("Simulated first-attempt failure");
+	});
+
+	it("keeps only the failed attempt log after retry passes", () => {
+		assert.equal(attempts, 2);
+		assert.equal(attemptLogNames.length, 2);
+		assert.notEqual(attemptLogNames[0], attemptLogNames[1]);
+		assert.ok(attemptLogNames[1].endsWith("_retry1"));
+
+		const remainingFiles = fs.readdirSync(tempLogDir);
+		assert.deepEqual(remainingFiles, [`${attemptLogNames[0]}.txt`]);
+
+		const failedLogContent = fs.readFileSync(path.join(tempLogDir, remainingFiles[0]), "utf8");
+		assert.ok(failedLogContent.includes("retry-log-test-attempt-1"));
+		assert.equal(failedLogContent.includes("retry-log-test-attempt-2"), false);
+	});
+});
+
+describe("killProcessTree", () => {
+	it("waits for win32 taskkill without calling proc.kill first", async () => {
+		const fakeProc = Object.assign(new EventEmitter(), {
+			exitCode: null as number | null,
+			kill: sb.stub().returns(true),
+			pid: 12345,
+			signalCode: null as NodeJS.Signals | null,
+		});
+		let taskkillDone = false;
+		let resolved = false;
+
+		const runPromise = killProcessTree(fakeProc as unknown as ChildProcess, {
+			platform: "win32",
+			runTaskkill: async (pid) => {
+				assert.equal(pid, 12345);
+				assert.equal(fakeProc.kill.called, false);
+				await delay(30);
+				taskkillDone = true;
+				fakeProc.exitCode = 1;
+				fakeProc.emit("exit", 1, null);
+			},
+			timeoutSeconds: 2,
+		}).then(() => {
+			resolved = true;
+		});
+
+		await delay(10);
+		assert.equal(taskkillDone, false);
+		assert.equal(resolved, false);
+
+		await runPromise;
+		assert.equal(taskkillDone, true);
+		assert.equal(resolved, true);
+		assert.equal(fakeProc.kill.called, false);
+	});
+
+	it("falls back to proc.kill if win32 taskkill leaves process running", async () => {
+		const fakeProc = Object.assign(new EventEmitter(), {
+			exitCode: null as number | null,
+			kill: sb.stub().callsFake(() => {
+				fakeProc.exitCode = 1;
+				fakeProc.emit("exit", 1, null);
+				return true;
+			}),
+			pid: 23456,
+			signalCode: null as NodeJS.Signals | null,
+		});
+
+		await killProcessTree(fakeProc as unknown as ChildProcess, {
+			platform: "win32",
+			runTaskkill: async () => {
+				await delay(10);
+			},
+			timeoutSeconds: 2,
+		});
+
+		assert.equal(fakeProc.kill.calledOnce, true);
 	});
 });
 
@@ -231,4 +454,31 @@ describe("terminateAndCleanupDebugClient", () => {
 			assert.equal(dc.stop.called, false);
 		});
 	}
+
+	it("logs warning and resolves when stopAdapter rejects on a failed test timeout", async () => {
+		const dc = createFakeCleanableDebugClient({ hasStarted: true, hasTerminated: false });
+		const stopError = new Error("stopAdapter failed");
+		dc.stopAdapter.rejects(stopError);
+		const warnSpy = sb.spy(logger, "warn");
+
+		await terminateAndCleanupDebugClient(dc, DebuggerType.Dart, "failed", 0.05);
+
+		assert.equal(dc.stopAdapter.calledOnce, true);
+		assert.equal(warnSpy.calledWith(stopError), true);
+	});
+
+	it("preserves original timeout error when stopAdapter rejects on a passed test", async () => {
+		const dc = createFakeCleanableDebugClient({ hasStarted: true, hasTerminated: false });
+		const stopError = new Error("stopAdapter failed");
+		dc.stopAdapter.rejects(stopError);
+		const warnSpy = sb.spy(logger, "warn");
+
+		await assert.rejects(
+			() => terminateAndCleanupDebugClient(dc, DebuggerType.Dart, "passed", 0.05),
+			/Timed out terminating and cleaning up! within 0\.05s/,
+		);
+
+		assert.equal(dc.stopAdapter.calledOnce, true);
+		assert.equal(warnSpy.calledWith(stopError), true);
+	});
 });

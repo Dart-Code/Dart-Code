@@ -40,7 +40,7 @@ export interface CleanableDebugClient {
 	on(event: "terminated", listener: () => void): unknown;
 	terminateRequest(): Promise<unknown>;
 	stop(): Promise<unknown>;
-	stopAdapter(): void;
+	stopAdapter(): Promise<unknown> | void;
 }
 
 export async function terminateAndCleanupDebugClient(
@@ -80,8 +80,13 @@ export async function terminateAndCleanupDebugClient(
 	}
 
 	if (terminateError) {
-		// Force-kill the hung adapter instead of sending disconnectRequest, which may also hang.
-		dc.stopAdapter();
+		// Force-kill the hung adapter (and its process tree) instead of sending
+		// disconnectRequest, which may also hang.
+		try {
+			await dc.stopAdapter();
+		} catch (e) {
+			logger.warn(e);
+		}
 	} else {
 		try {
 			dc.stop().catch((e) => logger.warn(e));
