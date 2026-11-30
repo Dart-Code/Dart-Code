@@ -17,6 +17,7 @@
 *.vsix
 **/.git
 **/.gitattributes
+**/.gitignore
 **/*.map
 AGENTS.md
 CONTRIBUTING.md
@@ -28,6 +29,7 @@ lints/**
 logs/**
 media/screenshots/**
 node_modules/**
+out/extensions/**
 out/src/**
 out/test/**
 out/tool/**

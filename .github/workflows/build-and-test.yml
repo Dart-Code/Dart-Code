@@ -368,16 +368,20 @@ jobs:
           # Fix PR: https://github.com/lycheeverse/lychee/pull/2324
           # Fix commit: https://github.com/lycheeverse/lychee/commit/cad188298b6b0594f5d3a377810016ecec14e540
           # Release PR: https://github.com/lycheeverse/lychee/pull/2217
+          # Exclude example/ephemeral Cloud Workstations URLs (e.g. in extensions/dart/src/extension/views/shared.ts).
           args: >
             --root-dir ./
             --accept 100..=103,200..=299,503,504
             --exclude-all-private
             --exclude '\$\%7B[^}]+\%7D'
             --exclude "^file://"
+            --exclude 'cloudworkstations\.dev'
+            ./extensions/**/*.ts
             ./src/**/*.ts
             ./*.md
+            ./extensions/**/*.md
             ./**/*.license
-            package.json
+            ./extensions/*/package.json
 
   # A single action based on the test outcome that can be used
   # as a required status check. link_check is intentionally excluded

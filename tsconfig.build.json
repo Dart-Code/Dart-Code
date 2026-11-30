@@ -8,8 +8,12 @@
 		".vscode-test",
 		"node_modules",
 		"out",
-		"src/debug",
-		"src/extension",
-		"src/test/test_projects"
+		"extensions/dart/out",
+		"extensions/dart/src/debug",
+		"extensions/dart/src/extension",
+		"extensions/flutter/out",
+		"src/test/test_projects",
+		"eslint.config.js",
+		"webpack.config.js"
 	]
 }
