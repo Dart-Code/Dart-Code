@@ -10,7 +10,7 @@
 		"watch-non-ext": "tsc -p ./tsconfig.build.json --watch --extendedDiagnostics",
 		"lint": "eslint",
 		"lint:fix": "eslint --fix",
-		"find-duplicates": "jscpd extensions/dart/src/extension src/shared --similarity 0.80 --min-lines 10 --min-tokens 70 --no-tips",
+		"find-duplicates": "jscpd extensions/dart/src/extension extensions/flutter/src src/shared --similarity 0.80 --min-lines 10 --min-tokens 70 --no-tips",
 		"pretest": "npm run build && npm run build-tests",
 		"test": "xvfb-maybe -a -- node ./extensions/dart/out/src/test/test_all.js",
 		"pretest:with-coverage": "npm run clean-coverage && npm run pretest && npm run instrument-dist && npm run instrument",
@@ -19,7 +19,7 @@
 		"test-grammar": "vscode-tmgrammar-snap --config extensions/dart/package.json --expandDiff src/test/test_projects/grammar_testing/**/*.dart",
 		"test-all": "npm run test && npm run test-grammar",
 		"clean-coverage": "node -e \"require('fs').rmSync('.nyc_output', { recursive: true, force: true })\"",
-		"instrument-dist": "nyc instrument --compact false --in-place extensions/dart/out/dist",
+		"instrument-dist": "nyc instrument --compact false --in-place extensions/dart/out/dist && nyc instrument --compact false --in-place extensions/flutter/out/dist",
 		"instrument": "nyc instrument --compact false --in-place extensions/dart/out/src",
 		"report-coverage": "node -e \"require('child_process').execFileSync(process.execPath, [require.resolve('nyc/bin/nyc.js'), 'report', '-r', 'lcovonly', '-r', 'text', '--report-dir', require('path').join('coverage', process.env.BOT ?? '')], { stdio: 'inherit' })\"",
 		"update-grammar-snapshots": "vscode-tmgrammar-snap --config extensions/dart/package.json --updateSnapshot \"src/test/test_projects/grammar_testing/**/*.dart\""

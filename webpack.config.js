@@ -29,6 +29,7 @@ module.exports = (env) => {
 		entry: {
 			"dart/out/dist/extension": "./extensions/dart/src/extension/extension.ts",
 			"dart/out/dist/debug": "./extensions/dart/src/debug/debug_entry.ts",
+			"flutter/out/dist/extension": "./extensions/flutter/src/extension.ts",
 		},
 		// https://webpack.js.org/configuration/externals/
 		externals: {

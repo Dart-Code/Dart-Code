@@ -8,12 +8,13 @@
 
 Dart Code extends [Visual Studio Code](https://code.visualstudio.com/) with support for the [Dart](https://dart.dev/) programming language and [Flutter](https://flutter.dev/) apps.
 
-- **Install**: [Visual Studio Code Marketplace](https://marketplace.visualstudio.com/items?itemName=Dart-Code.dart-code) | [Open VSX](https://open-vsx.org/extension/Dart-Code/dart-code)
+- **Install**: Dart ([Visual Studio Code Marketplace](https://marketplace.visualstudio.com/items?itemName=Dart-Code.dart-code) | [Open VSX](https://open-vsx.org/extension/Dart-Code/dart-code)), Flutter ([Visual Studio Code Marketplace](https://marketplace.visualstudio.com/items?itemName=Dart-Code.flutter) | [Open VSX](https://open-vsx.org/extension/Dart-Code/flutter))
 - **Issues**: [Report a bug or request a feature](https://github.com/Dart-Code/Dart-Code/issues/new/choose)
 
 ## Repository Layout
 
 - `extensions/dart/` — Dart VS Code extension manifest, assets, snippets, syntax grammars, and source ([Dart Extension README](extensions/dart/README.md))
+- `extensions/flutter/` — Flutter VS Code extension manifest, assets, and source ([Flutter Extension README](extensions/flutter/README.md))
 - `src/shared/` — Shared code used by extensions, debug adapters, and automated tests
 - `src/test/` — Automated test suites and test projects
 - `docs/` — Maintainer and contributor documentation ([Documentation Index](docs/README.md))

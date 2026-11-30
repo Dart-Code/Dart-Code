@@ -12,6 +12,7 @@
 		"extensions/dart/src/debug",
 		"extensions/dart/src/extension",
 		"extensions/flutter/out",
+		"extensions/flutter/src",
 		"src/test/test_projects",
 		"eslint.config.js",
 		"webpack.config.js"
