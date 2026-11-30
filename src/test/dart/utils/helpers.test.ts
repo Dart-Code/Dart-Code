@@ -100,9 +100,7 @@ describe("helpers", () => {
 		}
 	});
 
-	it("terminates shell launcher and long-lived child process before resolving", async function () {
-		this.timeout(20000);
-
+	async function startChildLauncherClient(launcherExt: string, launcherContents: string) {
 		const tempDir = getRandomTempFolder();
 		fs.mkdirSync(tempDir, { recursive: true });
 		defer("Remove launcher test temp dir", () => fs.rmSync(tempDir, { force: true, maxRetries: 3, recursive: true }));
@@ -121,19 +119,7 @@ describe("helpers", () => {
 			].join("\n"),
 		);
 
-		const launcherPath = path.join(tempDir, `launcher.${customScriptExt}`);
-		const launcherContents = isWin
-			? [
-				"@ECHO OFF",
-				"SET ELECTRON_RUN_AS_NODE=1",
-				`"${process.execPath}" "%~1"`,
-				"EXIT /B %ERRORLEVEL%",
-			].join("\r\n")
-			: [
-				"#!/usr/bin/env bash",
-				`ELECTRON_RUN_AS_NODE=1 "${process.execPath}" "$1"`,
-				"exit $?",
-			].join("\n");
+		const launcherPath = path.join(tempDir, `launcher.${launcherExt}`);
 		fs.writeFileSync(launcherPath, launcherContents);
 		if (!isWin)
 			fs.chmodSync(launcherPath, 0o755);
@@ -151,10 +137,13 @@ describe("helpers", () => {
 			privateApi.dartCapabilities,
 		);
 		dc.defaultTimeout = 500;
+		defer("Stop adapter if still alive", () => dc.stopAdapter());
 		await dc.start();
 
-		const pidFileCreated = await waitFor(() => fs.existsSync(pidFilePath), 25, 10000);
-		assert.equal(pidFileCreated, true, "Child process did not write PID file");
+		return { dc, pidFilePath };
+	}
+
+	function readChildPidAndRegisterCleanup(pidFilePath: string): number {
 		const childPid = Number(fs.readFileSync(pidFilePath, "utf8").trim());
 		assert.ok(Number.isFinite(childPid) && childPid > 0, `Invalid child PID: ${childPid}`);
 
@@ -163,7 +152,29 @@ describe("helpers", () => {
 				process.kill(childPid, "SIGKILL");
 			} catch { }
 		});
-		defer("Stop adapter if still alive", () => dc.stopAdapter());
+		return childPid;
+	}
+
+	it("terminates shell launcher and long-lived child process before resolving", async function () {
+		this.timeout(20000);
+
+		const launcherContents = isWin
+			? [
+				"@ECHO OFF",
+				"SET ELECTRON_RUN_AS_NODE=1",
+				`"${process.execPath}" "%~1"`,
+				"EXIT /B %ERRORLEVEL%",
+			].join("\r\n")
+			: [
+				"#!/usr/bin/env bash",
+				`ELECTRON_RUN_AS_NODE=1 "${process.execPath}" "$1"`,
+				"exit $?",
+			].join("\n");
+		const { dc, pidFilePath } = await startChildLauncherClient(customScriptExt, launcherContents);
+
+		const pidFileCreated = await waitFor(() => fs.existsSync(pidFilePath), 25, 10000);
+		assert.equal(pidFileCreated, true, "Child process did not write PID file");
+		const childPid = readChildPidAndRegisterCleanup(pidFilePath);
 
 		const shellPid = dc.adapterProcess?.pid;
 		assert.ok(shellPid, "Expected adapter shell process PID");
@@ -174,6 +185,34 @@ describe("helpers", () => {
 
 		assert.equal(dc.adapterProcess, undefined);
 		assert.equal(isProcessAlive(shellPid), false);
+		assert.equal(isProcessAlive(childPid), false);
+	});
+
+	it("terminates surviving descendants even if POSIX launcher exits first", async function () {
+		if (isWin)
+			return this.skip();
+		this.timeout(20000);
+
+		const launcherContents = [
+			"#!/usr/bin/env bash",
+			`ELECTRON_RUN_AS_NODE=1 "${process.execPath}" "$1" &`,
+			"exit 0",
+		].join("\n");
+		const { dc, pidFilePath } = await startChildLauncherClient("sh", launcherContents);
+
+		const launcherProc = dc.adapterProcess;
+		assert.ok(launcherProc, "Expected adapter launcher process");
+
+		const ready = await waitFor(() => fs.existsSync(pidFilePath) && launcherProc.exitCode !== null, 25, 10000);
+		assert.equal(ready, true, "Child did not write PID file or launcher did not exit");
+		const childPid = readChildPidAndRegisterCleanup(pidFilePath);
+
+		assert.notEqual(launcherProc.exitCode, null);
+		assert.equal(isProcessAlive(childPid), true);
+
+		await dc.stopAdapter();
+
+		assert.equal(dc.adapterProcess, undefined);
 		assert.equal(isProcessAlive(childPid), false);
 	});
 });

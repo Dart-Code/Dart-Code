@@ -61,10 +61,12 @@ export interface KillProcessTreeOptions {
  * Terminates `proc` and its descendant processes and waits for them to exit.
  */
 export async function killProcessTree(proc: ChildProcess, options: KillProcessTreeOptions = {}): Promise<void> {
-	if (hasProcessExited(proc))
+	const platform = options.platform ?? process.platform;
+	const pid = proc.pid;
+	const hasLiveProcessGroup = platform !== "win32" && !!options.isProcessGroupLeader && !!pid && isProcessAlive(-pid);
+	if (hasProcessExited(proc) && !hasLiveProcessGroup)
 		return;
 
-	const pid = proc.pid;
 	if (!pid) {
 		try {
 			proc.kill();
@@ -72,7 +74,6 @@ export async function killProcessTree(proc: ChildProcess, options: KillProcessTr
 		return;
 	}
 
-	const platform = options.platform ?? process.platform;
 	const timeoutSeconds = options.timeoutSeconds ?? 5;
 	const runTaskkill = options.runTaskkill ?? defaultRunTaskkill;
 
@@ -243,7 +244,7 @@ export class DartDebugClient extends DebugClient {
 		this.stoppingAdapterPromise ??= (async () => {
 			try {
 				const proc = this.adapterProcess;
-				if (proc && !hasProcessExited(proc))
+				if (proc)
 					await killProcessTree(proc, { isProcessGroupLeader: this.isProcessGroupLeader });
 			} finally {
 				await super.stopAdapter();
