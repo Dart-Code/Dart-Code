@@ -44,4 +44,4 @@ If you are developing [Flutter](https://flutter.dev/) apps, install the [Flutter
 
 This extension collects basic anonymous usage analytics — such as extension, editor, and SDK versions, platform, certain commands and debug session types, and a few feature settings — to help guide development.
 
-A complete list of collected events and properties is available in the [analytics documentation](https://dartcode.org/docs/analytics/) and [`telemetry.json`](https://github.com/Dart-Code/Dart-Code/blob/master/telemetry.json). Reporting can be disabled via VS Code's **Telemetry: Telemetry Level** setting (and also respects `DO_NOT_TRACK=1` and Dart/Flutter tooling telemetry opt-out).
+A complete list of collected events and properties is available in the [analytics documentation](https://dartcode.org/docs/analytics/) and [`telemetry.json`](https://github.com/Dart-Code/Dart-Code/blob/master/extensions/dart/telemetry.json). Reporting can be disabled via VS Code's **Telemetry: Telemetry Level** setting (and also respects `DO_NOT_TRACK=1` and Dart/Flutter tooling telemetry opt-out).

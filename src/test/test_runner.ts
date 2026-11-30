@@ -15,6 +15,15 @@ function normalizeTestFilter(filter: string): string {
 		.replace(/\.ts$/, ".js");
 }
 
+function getMatchPath(testsRoot: string, file: string): string {
+	const normalizedFile = file.replace(/\\/g, "/");
+	const srcTestMatch = /(?:^|.*\/)(src\/test\/.*)$/.exec(normalizedFile);
+	if (srcTestMatch)
+		return srcTestMatch[1];
+
+	return path.relative(testsRoot, file).replace(/\\/g, "/");
+}
+
 export async function getTestSuites(testsRoot: string, filters: string[] | undefined): Promise<string[]> {
 	let allFiles = await glob("**/**.test.js", { cwd: testsRoot });
 	allFiles = allFiles.map((f) => path.resolve(testsRoot, f));
@@ -23,16 +32,15 @@ export async function getTestSuites(testsRoot: string, filters: string[] | undef
 	if (!filters?.length)
 		return allFiles;
 
-	// If there are filters, return those that match any of them. Filters match
-	// absolute paths so that repository-relative filters like
-	// "src/test/dart/utils/fs.test.ts" keep working; dot: true ensures hidden
-	// folders in ancestors of testsRoot do not prevent "**" from matching
-	// (files inside hidden folders below testsRoot are already excluded by the
-	// glob call above).
+	// If there are filters, return those that match any of them. Match from
+	// "src/test/" onward (falling back to the path relative to testsRoot) so
+	// repository-relative filters like "src/test/dart/utils/fs.test.ts" keep
+	// working while ancestor directories like hidden worktrees or
+	// "extensions/dart/out/" do not affect filters such as "dart/**/*.test.ts".
 	const files = new Set<string>();
 	for (let filter of filters.map(normalizeTestFilter)) {
 		filter = `**/*${filter}*`;
-		allFiles.filter((file) => minimatch(file, filter, { dot: true })).forEach((f) => files.add(f));
+		allFiles.filter((file) => minimatch(getMatchPath(testsRoot, file), filter, { dot: true })).forEach((f) => files.add(f));
 	}
 	return [...files].sort();
 }

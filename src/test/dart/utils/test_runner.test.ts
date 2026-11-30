@@ -13,13 +13,16 @@ describe("getTestSuites", () => {
 	let appleFile: string;
 	let bananaFile: string;
 
-	// A layout mirroring the real "<repo>/out/src/test/<bot>" structure below
-	// the hidden ancestor, with a test file of the same name in both the dart
-	// and flutter bot folders, used to verify repository-relative filters stay
-	// working and filters select files only from the bot's own testsRoot.
+	// A layout mirroring the real "<repo>/extensions/dart/out/src/test/<bot>"
+	// structure below the hidden ancestor, with test files of the same names
+	// in both the dart and flutter bot folders, used to verify
+	// repository-relative filters stay working and ancestor paths like
+	// "extensions/dart/out/" do not cause filters to match another bot's tests.
 	let hiddenDartRoot: string;
 	let hiddenFlutterRoot: string;
+	let dartExtensionFile: string;
 	let dartFsFile: string;
+	let flutterExtensionFile: string;
 	let flutterFsFile: string;
 
 	// The same dart bot layout in a non-hidden location, as a control.
@@ -38,17 +41,21 @@ describe("getTestSuites", () => {
 		fs.writeFileSync(bananaFile, "");
 		fs.writeFileSync(path.join(hiddenTestsRoot, ".hidden_sub", "apple.test.js"), "");
 
-		const hiddenOutTestRoot = path.join(tempDir, ".hidden", "out", "src", "test");
+		const hiddenOutTestRoot = path.join(tempDir, ".hidden", "extensions", "dart", "out", "src", "test");
 		hiddenDartRoot = path.join(hiddenOutTestRoot, "dart");
 		hiddenFlutterRoot = path.join(hiddenOutTestRoot, "flutter");
 		fs.mkdirSync(path.join(hiddenDartRoot, "utils"), { recursive: true });
 		fs.mkdirSync(path.join(hiddenFlutterRoot, "utils"), { recursive: true });
+		dartExtensionFile = path.resolve(hiddenDartRoot, "extension.test.js");
 		dartFsFile = path.resolve(hiddenDartRoot, "utils", "fs.test.js");
+		flutterExtensionFile = path.resolve(hiddenFlutterRoot, "extension.test.js");
 		flutterFsFile = path.resolve(hiddenFlutterRoot, "utils", "fs.test.js");
+		fs.writeFileSync(dartExtensionFile, "");
 		fs.writeFileSync(dartFsFile, "");
+		fs.writeFileSync(flutterExtensionFile, "");
 		fs.writeFileSync(flutterFsFile, "");
 
-		visibleDartRoot = path.join(tempDir, "project", "out", "src", "test", "dart");
+		visibleDartRoot = path.join(tempDir, "project", "extensions", "dart", "out", "src", "test", "dart");
 		fs.mkdirSync(path.join(visibleDartRoot, "utils"), { recursive: true });
 		visibleFsFile = path.resolve(visibleDartRoot, "utils", "fs.test.js");
 		fs.writeFileSync(visibleFsFile, "");
@@ -92,12 +99,20 @@ describe("getTestSuites", () => {
 	});
 
 	it("does not let a dart-specific filter select flutter tests", async () => {
-		// The same filename exists in both bots, but a filter that includes the
+		// The same filenames exist in both bots, but a filter that includes the
 		// "dart" bot path selects nothing when run against the flutter bot's
-		// testsRoot, and vice versa.
+		// testsRoot (even though ancestor directories contain "extensions/dart"),
+		// and vice versa.
 		assert.deepStrictEqual(await getTestSuites(hiddenFlutterRoot, ["src/test/dart/utils/fs.test.ts"]), []);
 		assert.deepStrictEqual(await getTestSuites(hiddenDartRoot, ["src/test/flutter/utils/fs.test.ts"]), []);
 		assert.deepStrictEqual(await getTestSuites(hiddenFlutterRoot, ["src/test/flutter/utils/fs.test.ts"]), [flutterFsFile]);
+		assert.deepStrictEqual(await getTestSuites(hiddenFlutterRoot, ["dart"]), []);
+		assert.deepStrictEqual(await getTestSuites(hiddenFlutterRoot, ["dart/"]), []);
+		assert.deepStrictEqual(await getTestSuites(hiddenDartRoot, ["dart/"]), [dartExtensionFile]);
+		assert.deepStrictEqual(await getTestSuites(hiddenFlutterRoot, ["dart/**/*.test.ts"]), []);
+		assert.deepStrictEqual(await getTestSuites(hiddenDartRoot, ["dart/**/*.test.ts"]), [dartExtensionFile, dartFsFile]);
+		assert.deepStrictEqual(await getTestSuites(hiddenFlutterRoot, ["dart/**/fs.test.ts"]), []);
+		assert.deepStrictEqual(await getTestSuites(hiddenDartRoot, ["dart/**/fs.test.ts"]), [dartFsFile]);
 	});
 
 	it("still matches documented repository-relative filters outside hidden ancestors", async () => {
