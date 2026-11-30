@@ -29,7 +29,7 @@ Test Explorer for both Dart and Flutter projects lives in the Dart extension (`e
 - **Workspace folder elision**:
   - Single-root and no-folder workspaces omit `WorkspaceFolderNode` so `ProjectNode`s sit directly at the root.
   - Multi-root workspaces group projects under their `WorkspaceFolderNode`, *except* when a project's root path equals the workspace folder path itself, avoiding a redundant wrapper level.
-- **Suite eligibility & exclusions**: Files ending in `_test.dart` inside `test/`, `integration_test/`, or `test_driver/` (or anywhere when `dart.allowTestsOutsideTestFolder` is enabled) are treated as test suites. Hidden folders (such as `.git` and `.dart_tool`) and `dart.analysisExcludedFolders` are skipped during both initial discovery and file-watcher creation events.
+- **Suite eligibility & exclusions**: Files ending in `_test.dart` inside `test/`, `integration_test/`, or `test_driver/` (or anywhere when `dart.allowTestsOutsideTestFolder` is enabled) are treated as test suites. Hidden folders (such as `.git` and `.dart_tool`), `dart.analysisExcludedFolders`, and non-wildcard folder exclusions from `analysis_options.yaml` (`analyzer.exclude`) are skipped during both initial discovery and file-watcher creation events.
 - **Labels**: Suite labels are shown relative to their parent `ProjectNode` or `WorkspaceFolderNode` (or as the file basename if parentless). Group and test labels strip any enclosing ancestor's name prefix so nested items show only their local name.
 - **Identity vs. navigation URI**:
   - `VsCodeTestController` keys group and test `TestItem` IDs by `suiteData.path` plus full name rather than the node's own file path. This ensures shared setup/teardown helpers defined in another file remain distinct children of each suite where they run.
@@ -43,7 +43,7 @@ Test Explorer for both Dart and Flutter projects lives in the Dart extension (`e
 
 ### Lazy Static Discovery (`TestDiscoverer`)
 
-- **On-demand suite discovery**: Suite discovery does not run eagerly at activation. Instead, `VsCodeTestController.resolveHandler` invokes `ensureSuitesDiscovered()` when VS Code first expands the Testing view, and **Run All Tests** also ensures suites are discovered before running. Once initial discovery runs, a workspace file-system watcher tracks newly created test files (traversing newly created or renamed directories) and removes deleted files or folders.
+- **On-demand suite discovery**: Suite discovery does not run eagerly at activation. Instead, `VsCodeTestController` sets `controller.resolveHandler` (calling `resolveTestItem()`) to invoke `ensureSuitesDiscovered()` when VS Code first expands the Testing view, and **Run All Tests** also ensures suites are discovered before running. Once initial discovery runs, a workspace file-system watcher tracks newly created test files (traversing newly created or renamed directories) and removes deleted files or folders.
 - **Lazy suite expansion**: Suites with no visible children advertise `canResolveChildren = true`. Expanding a suite triggers `discoverTestsForSuite()`, which opens the file and sends a lightweight hover request to force LSP analysis and Outline delivery.
 - **Outline debouncing**: The first Outline received for a file is applied immediately for responsiveness; subsequent edits are debounced (`1500ms`) before rebuilding the suite's static tree.
 
@@ -65,9 +65,9 @@ Test Explorer for both Dart and Flutter projects lives in the Dart extension (`e
 ### Merging, Re-Parenting & Live Range Tracking (`TestModel`)
 
 - **Dual indexing**: Each `SuiteData` indexes groups and tests both by `(sessionID, id)` (preventing numeric ID collisions across concurrent runs) and by full `name` (enabling reuse across runs and between static outline and runtime result sources).
-- **Reuse vs. dynamic re-parenting**: When a `TestSource.Result` node arrives:
-  - An exact-name match in the suite **reuses** the existing node while preserving its original `testSource` (so `Outline` nodes are not later pruned as `Result` nodes) and updating its parent, path, and range as appropriate.
-  - Otherwise (for non-synthetic nodes), `TestModel` searches the parent's children for a `TestSource.Outline` node of the **same kind** (`GroupNode` for groups, `TestNode` for tests) with `hasDynamicName === true` whose wildcarded regex matches the runtime name, with an exact same-kind sibling taking precedence over dynamic matches. Matching concrete runtime nodes are **re-parented under** that dynamic outline node.
+- **Reuse & dynamic re-parenting**: When a `TestSource.Result` node arrives:
+  - First, an exact-name match in the suite **reuses** the existing node while preserving its original `testSource` (so `Outline` nodes are not later pruned as `Result` nodes) and updating its parent, path, and range as appropriate.
+  - Independently (for non-synthetic `TestSource.Result` nodes, whether newly created or reused on a re-run), `TestModel` searches `parent`'s children for a `TestSource.Outline` node of the **same kind** (`GroupNode` for groups, `TestNode` for tests) with `hasDynamicName === true` whose wildcarded regex matches the runtime name, with an exact same-kind sibling directly under `parent` taking precedence over dynamic matches. Matching concrete runtime nodes are **re-parented under** that dynamic outline node.
 - **Live range tracking (`dart.dynamicTestTracking`)**: When enabled (the default), `TestSource.Result` nodes attach a `DocumentRangeTracker` ([`src/shared/vscode/trackers.ts`](../src/shared/vscode/trackers.ts)) to shift their source ranges as the file is edited and remove nodes whose spans are deleted or invalidated by external edits upon reopening. When disabled, updating an `Outline` node propagates range updates to `Result` children that shared its prior range, and `VsCodeTestController` avoids overwriting existing positions with stale result ranges.
 
 ### Staleness & Deleted-Node Pruning
