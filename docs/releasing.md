@@ -1,6 +1,6 @@
 # Releasing Dart-Code & Flutter Extensions (Step-by-Step Guide)
 
-This document provides the step-by-step instructions for performing a pre-release, stable release, or patch release.
+This document provides the step-by-step instructions for performing a lock-step pre-release, stable release, or patch release of both the Dart and Flutter extensions from this repository.
 
 > **Related Documentation:**
 > - **[Release Process (Technical Details)](release-process.md)**: Explains how the release workflow, versioning scheme, safety guards, and Trusted Publishing work under the hood.
@@ -18,17 +18,17 @@ This document provides the step-by-step instructions for performing a pre-releas
 
 1. Go to **Actions → Release → Run workflow** on `master`:
    - **Release type**: `pre-release`
-   - **Version**: Leave blank to auto-calculate `X.(Y-1).YYYYMMDD` from `package.json` (or enter an explicit `X.Y.Z` with an odd minor version).
+   - **Version**: Leave blank to auto-calculate `X.(Y-1).YYYYMMDD` from `extensions/*/package.json` (or enter an explicit `X.Y.Z` with an odd minor version).
    - **Skip CI check**: Leave unchecked (`false`) unless overriding a known CI flake.
    - **Dry run**: Uncheck (`false`) to publish to the VS Code Marketplace and Open VSX.
 2. Open the triggered workflow run and click **Review deployments → Approve and deploy** for the `release` environment.
-3. Once completed, verify the pre-release version appears on the VS Code Marketplace and Open VSX, and tag `vX.Y.YYYYMMDD` exists in the repository.
+3. Once completed, verify the pre-release version appears for both Dart and Flutter on the VS Code Marketplace and Open VSX, and tag `vX.Y.YYYYMMDD` exists in the repository.
 
 ---
 
 ## 2. Publishing a Stable Minor Release (`X.Y.0`)
 
-At the end of a release cycle (for example, when `package.json` on `master` is `3.148.0-dev`):
+At the end of a release cycle (for example, when `extensions/*/package.json` on `master` are at `3.148.0-dev`):
 
 1. **Publish the stable release (`3.148.0`)**:
    - Go to **Actions → Release → Run workflow** on `master`:
@@ -37,7 +37,7 @@ At the end of a release cycle (for example, when `package.json` on `master` is `
      - **Skip CI check**: Leave unchecked (`false`) unless overriding a known CI flake.
      - **Dry run**: Uncheck (`false`) to publish to the VS Code Marketplace and Open VSX.
    - Approve the `release` environment deployment when prompted.
-   - Wait for the workflow to complete. It will publish `3.148.0` to the VS Code Marketplace and Open VSX, push tag `v3.148.0`, create the GitHub Release, trigger the full test suite on `v3.148.0`, and open a Pull Request titled **`Set version to 3.150.0-dev`**.
+   - Wait for the workflow to complete. It will publish both `dart-code` and `flutter` `3.148.0` to the VS Code Marketplace and Open VSX, push tag `v3.148.0`, create the GitHub Release (with both `.vsix` files attached), trigger the full test suite on `v3.148.0`, and open a Pull Request titled **`Set version to 3.150.0-dev`** updating both `extensions/*/package.json` files.
 2. **Merge the `Set version to 3.150.0-dev` PR**:
    - Open the newly created **`Set version to 3.150.0-dev`** PR (`version-bump/3.150.0-dev`).
    - Click **Approve and run** to allow the PR's `Run Tests` workflow to run (required because GitHub treats `github-actions[bot]` PRs as requiring contributor workflow approval).
@@ -50,8 +50,6 @@ At the end of a release cycle (for example, when `package.json` on `master` is `
      - **Skip CI check**: Leave unchecked (`false`).
      - **Dry run**: Uncheck (`false`) to publish to the VS Code Marketplace and Open VSX.
    - *(Tip: If you don't want to wait for the `3.150.0-dev` PR to finish merging first, you can trigger the `pre-release` workflow immediately by typing the explicit version `3.149.YYYYMMDD` into the **Version** input.)*
-
-*(Repeat the same steps in **`Dart-Code/Flutter`** so both extensions stay on matching version numbers.)*
 
 ---
 
@@ -75,17 +73,18 @@ To publish a hotfix/patch release (for example, `3.148.1`) without including new
    - Set **Release type** to `stable`, **Version** to `3.148.1`, and uncheck **Dry run** (`false`).
    - Approve the `release` environment deployment.
 4. **Clean up**:
-   - The workflow will publish `3.148.1` to the VS Code Marketplace and Open VSX, push tag `v3.148.1`, create the GitHub Release, and trigger the full test suite on `v3.148.1`. (No `-dev` version-bump PR is opened for patch releases.)
+   - The workflow will publish both `dart-code` and `flutter` `3.148.1` to the VS Code Marketplace and Open VSX, push tag `v3.148.1`, create the GitHub Release (with both `.vsix` files attached), and trigger the full test suite on `v3.148.1`. (No `-dev` version-bump PR is opened for patch releases.)
    - Once finished, the `patch-3-148-1` branch can be safely deleted (`v3.148.1` permanently retains the commit history).
 
 ---
 
 ## 4. Recovering from a Failed Release Run
 
-- **If the workflow fails *before* `Publish to VS Code Marketplace`**:
+- **If the workflow fails *before* `Publish Dart to VS Code Marketplace`**:
   - Nothing has been published or pushed. Fix the underlying issue (or wait for CI / Merge Queue) and either click **Re-run failed jobs** or trigger a new workflow run.
 - **If the workflow fails *during or after* publishing to the VS Code Marketplace / Open VSX**:
-  - Because both publish steps (`vsce publish` and `ovsx publish`) ignore duplicate versions (`--skip-duplicate`), **it is safe to re-run the workflow job** — any registry where the version was already published will be skipped on retry.
+  - The workflow publishes in four separate steps (`Publish Dart to VS Code Marketplace`, `Publish Flutter to VS Code Marketplace`, `Publish Dart to Open VSX`, and `Publish Flutter to Open VSX`).
+  - Because both `vsce publish` and `ovsx publish` ignore duplicate versions (`--skip-duplicate`), **it is safe to re-run the workflow job** — any extension/registry combination where the version was already published will be skipped on retry.
   - Clicking **Re-run failed jobs** will package and tag the exact same commit that was originally triggered, even if new commits have landed on the branch in the meantime.
   - If the failure happened *after* `Commit and push tag` (or `Create GitHub Release`) already ran, delete the partial GitHub Release and/or remote tag first so the duplicate-tag check passes on retry:
     ```bash

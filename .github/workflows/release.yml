@@ -1,18 +1,18 @@
 name: Release
 run-name: Release ${{ inputs.release_type }}${{ inputs.version && format(' v{0}', inputs.version) || '' }}${{ inputs.dry_run && ' (dry run)' || '' }}
 
-# Publishes a single release (pre-release or stable) to the VS Code Marketplace
-# and Open VSX Registry, tags the commit, and (for stable releases) creates a
-# GitHub Release with the VSIX.
+# Publishes a lock-step release (pre-release or stable) of both the Dart and Flutter
+# extensions to the VS Code Marketplace and Open VSX Registry, tags the commit, and
+# (for stable releases) creates a GitHub Release with both VSIXs.
 #
 # Documentation (keep in sync when modifying this workflow):
 # - docs/releasing.md: Step-by-step instructions for performing a release.
 # - docs/release-process.md: Technical details on how this release workflow works.
 #
 # Note: When publishing a '.0' stable release (e.g. 3.148.0), the workflow opens a PR
-# to bump package.json to the next '-dev' version (e.g. 3.150.0-dev). To publish the
-# first pre-release for the next cycle (e.g. 3.149.YYYYMMDD), either merge that PR
-# first (so the version is auto-calculated) or pass the version explicitly.
+# to bump extensions/*/package.json to the next '-dev' version (e.g. 3.150.0-dev). To
+# publish the first pre-release for the next cycle (e.g. 3.149.YYYYMMDD), either merge
+# that PR first (so the version is auto-calculated) or pass the version explicitly.
 
 on:
   workflow_dispatch:
@@ -48,7 +48,7 @@ jobs:
 
   release:
 
-    name: Release Extension
+    name: Release Extensions
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: release
@@ -81,10 +81,12 @@ jobs:
         with:
           node-version: 22
 
-      # Compute and validate the release version:
+      # Validate both extension manifests and compute the release version:
+      # - Both extensions/{dart,flutter}/package.json must share publisher "Dart-Code",
+      #   expected names ("dart-code" / "flutter"), and matching versions.
       # - Stable releases require an explicit X.Y.Z version input with an EVEN minor version.
       # - Pre-releases use an explicit version input or derive X.(Y-1).YYYYMMDD from X.Y.0-dev
-      #   in package.json, and require an ODD minor version.
+      #   in extensions/*/package.json, and require an ODD minor version.
       # - Verify the release tag (vX.Y.Z) does not already exist.
       # - For '.0' stable releases, also compute the next '-dev' version (X.(Y+2).0-dev).
       - name: Compute and validate version
@@ -93,21 +95,38 @@ jobs:
           RELEASE_TYPE: ${{ inputs.release_type }}
           INPUT_VERSION: ${{ inputs.version }}
         run: |
-          PKG_PUBLISHER=$(node -p "require('./package.json').publisher")
-          PKG_NAME=$(node -p "require('./package.json').name")
-          PKG_VERSION=$(node -p "require('./package.json').version")
+          DART_PUBLISHER=$(node -p "require('./extensions/dart/package.json').publisher ?? ''")
+          DART_NAME=$(node -p "require('./extensions/dart/package.json').name ?? ''")
+          DART_VERSION=$(node -p "require('./extensions/dart/package.json').version ?? ''")
+
+          FLUTTER_PUBLISHER=$(node -p "require('./extensions/flutter/package.json').publisher ?? ''")
+          FLUTTER_NAME=$(node -p "require('./extensions/flutter/package.json').name ?? ''")
+          FLUTTER_VERSION=$(node -p "require('./extensions/flutter/package.json').version ?? ''")
+
+          if [ "$DART_PUBLISHER" != "Dart-Code" ] || [ "$FLUTTER_PUBLISHER" != "Dart-Code" ]; then
+            echo "::error::Expected publisher 'Dart-Code' in both extension manifests (found dart='$DART_PUBLISHER', flutter='$FLUTTER_PUBLISHER')."
+            exit 1
+          fi
+          if [ "$DART_NAME" != "dart-code" ] || [ "$FLUTTER_NAME" != "flutter" ]; then
+            echo "::error::Unexpected extension names (found dart='$DART_NAME', flutter='$FLUTTER_NAME')."
+            exit 1
+          fi
+          if [ -z "$DART_VERSION" ] || [ "$DART_VERSION" != "$FLUTTER_VERSION" ]; then
+            echo "::error::Extension versions in extensions/dart/package.json ('$DART_VERSION') and extensions/flutter/package.json ('$FLUTTER_VERSION') must be non-empty and match."
+            exit 1
+          fi
 
           if [ -z "$INPUT_VERSION" ]; then
             if [ "$RELEASE_TYPE" = "stable" ]; then
               echo "::error::An explicit version (X.Y.Z) is required for stable releases. Re-run the workflow and provide the target version (e.g. 3.148.0)."
               exit 1
             fi
-            if [[ ! "$PKG_VERSION" =~ ^([0-9]+)\.([0-9]+)\.0-dev$ ]]; then
-              echo "::error::Cannot auto-calculate pre-release version because package.json version is '$PKG_VERSION' (expected 'X.Y.0-dev'). Update package.json or provide an explicit version input."
+            if [[ ! "$DART_VERSION" =~ ^([0-9]+)\.([0-9]+)\.0-dev$ ]]; then
+              echo "::error::Cannot auto-calculate pre-release version because extension versions are '$DART_VERSION' (expected 'X.Y.0-dev'). Update extensions/*/package.json or provide an explicit version input."
               exit 1
             fi
-            # Subtract 1 from the even '-dev' minor version in package.json to get the odd pre-release
-            # minor version, and use today's UTC date (YYYYMMDD) as the patch number.
+            # Subtract 1 from the even '-dev' minor version in extensions/*/package.json to get the
+            # odd pre-release minor version, and use today's UTC date (YYYYMMDD) as the patch number.
             VERSION="${BASH_REMATCH[1]}.$(( ${BASH_REMATCH[2]} - 1 )).$(date -u +%Y%m%d)"
           else
             VERSION="$INPUT_VERSION"
@@ -131,27 +150,28 @@ jobs:
           fi
 
           # Fail if the tag already exists rather than attempting in-place recovery after git push.
-          if git rev-parse "v$VERSION" >/dev/null 2>&1; then
-            echo "::error::Git tag 'v$VERSION' already exists. Check that the version number is correct, or if you are retrying a failed release, delete the existing 'v$VERSION' tag (and any partial GitHub Release) or create the GitHub Release manually from the pushed tag and uploaded VSIX artifact."
+          if git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null; then
+            echo "::error::Git tag 'v$VERSION' already exists. Check that the version number is correct, or if you are retrying a failed release, delete the existing 'v$VERSION' tag (and any partial GitHub Release) or create the GitHub Release manually from the pushed tag and uploaded VSIX artifacts."
             exit 1
           fi
 
-          # After a '.0' stable minor release (e.g. 3.148.0), advance package.json to the next even
-          # minor '-dev' version (Y + 2, e.g. 3.150.0-dev). Patch releases (PATCH > 0) do not advance '-dev'.
+          # After a '.0' stable minor release (e.g. 3.148.0), advance extensions/*/package.json to
+          # the next even minor '-dev' version (Y + 2, e.g. 3.150.0-dev). Patch releases (PATCH > 0)
+          # do not advance '-dev'.
           NEXT_DEV_VERSION=""
           if [ "$RELEASE_TYPE" = "stable" ] && [ "$PATCH" -eq 0 ]; then
             NEXT_DEV_VERSION="${MAJOR}.$((MINOR + 2)).0-dev"
           fi
 
-          VSIX="${PKG_NAME}-${VERSION}.vsix"
+          DART_VSIX="${DART_NAME}-${VERSION}.vsix"
+          FLUTTER_VSIX="${FLUTTER_NAME}-${VERSION}.vsix"
           {
             echo "version=$VERSION"
-            echo "vsix=$VSIX"
-            echo "pkg_publisher=$PKG_PUBLISHER"
-            echo "pkg_name=$PKG_NAME"
+            echo "dart_vsix=$DART_VSIX"
+            echo "flutter_vsix=$FLUTTER_VSIX"
             echo "next_dev_version=$NEXT_DEV_VERSION"
           } >> "$GITHUB_OUTPUT"
-          echo "Prepared $RELEASE_TYPE v$VERSION ($VSIX)"
+          echo "Prepared $RELEASE_TYPE v$VERSION ($DART_VSIX, $FLUTTER_VSIX)"
 
       # Check that no pull requests are currently queued in the target branch's Merge Queue
       # so a release isn't cut while changes are mid-merge.
@@ -202,84 +222,152 @@ jobs:
 
           echo "Verified 'Run Tests' succeeded on commit $TARGET_SHA ($RUN_URL)."
 
-      # Install dependencies, run the linter, update package.json/package-lock.json to the
-      # release version, and package the .vsix (flagged as pre-release when appropriate).
+      # Install dependencies, run the linter, build production bundles, update both extension
+      # manifests to the release version, and package both .vsix files.
       - name: npm ci
         run: npm ci
 
       - name: npm run lint
         run: npm run lint
 
-      - name: Package extension (.vsix)
+      - name: npm run vscode:prepublish
+        run: npm run vscode:prepublish
+
+      - name: Package extensions (.vsix)
         env:
           RELEASE_TYPE: ${{ inputs.release_type }}
           VERSION: ${{ steps.version.outputs.version }}
-          VSIX: ${{ steps.version.outputs.vsix }}
+          DART_VSIX: ${{ steps.version.outputs.dart_vsix }}
+          FLUTTER_VSIX: ${{ steps.version.outputs.flutter_vsix }}
         run: |
-          npm version "$VERSION" --no-git-tag-version
+          PRE_ARGS=()
           if [ "$RELEASE_TYPE" = "pre-release" ]; then
-            npx @vscode/vsce package --pre-release -o "$VSIX"
-          else
-            npx @vscode/vsce package -o "$VSIX"
+            PRE_ARGS=(--pre-release)
           fi
 
-      # Upload the packaged .vsix as a workflow artifact so it is preserved for inspection
-      # or manual recovery if a later step fails.
-      - name: Upload VSIX artifact
+          npm --prefix extensions/dart version "$VERSION" --no-git-tag-version
+          npm --prefix extensions/flutter version "$VERSION" --no-git-tag-version
+
+          # extensions/{dart,flutter}/package.json are pure manifests whose runtime dependencies
+          # live in the root workspace package.json and are bundled by Webpack, so pass
+          # --no-dependencies to skip vsce's unnecessary `npm list` check. Invoke the root
+          # node_modules/.bin/vsce binary directly rather than `npx` from inside extensions/*,
+          # because `npx` stops walking up at extensions/*/package.json and fails in CI.
+          (cd extensions/dart && ../../node_modules/.bin/vsce package --no-dependencies "${PRE_ARGS[@]}" -o "../../$DART_VSIX")
+          (cd extensions/flutter && ../../node_modules/.bin/vsce package --no-dependencies "${PRE_ARGS[@]}" -o "../../$FLUTTER_VSIX")
+
+          test -f "$DART_VSIX"
+          test -f "$FLUTTER_VSIX"
+
+      # Upload both packaged .vsix files as workflow artifacts so they are preserved for
+      # inspection or manual recovery if a later step fails.
+      - name: Upload Dart VSIX artifact
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ steps.version.outputs.vsix }}
-          path: ${{ steps.version.outputs.vsix }}
+          name: ${{ steps.version.outputs.dart_vsix }}
+          path: ${{ steps.version.outputs.dart_vsix }}
           overwrite: true
           if-no-files-found: error
 
-      # Publish the packaged .vsix to the VS Code Marketplace using OIDC Trusted Publishing
+      - name: Upload Flutter VSIX artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.version.outputs.flutter_vsix }}
+          path: ${{ steps.version.outputs.flutter_vsix }}
+          overwrite: true
+          if-no-files-found: error
+
+      # Publish both packaged .vsix files to the VS Code Marketplace (Dart before Flutter,
+      # since Dart-Code.flutter depends on Dart-Code.dart-code) using OIDC Trusted Publishing
       # (--oidc). Passing --skip-duplicate ignores duplicate version errors so the job can be
       # safely re-run if a subsequent step fails after Marketplace publication succeeds.
-      - name: Publish to VS Code Marketplace
-        id: publish_vscode
+      - name: Publish Dart to VS Code Marketplace
+        id: publish_dart_vscode
         env:
           DRY_RUN: ${{ inputs.dry_run }}
           RELEASE_TYPE: ${{ inputs.release_type }}
-          VSIX: ${{ steps.version.outputs.vsix }}
+          VSIX: ${{ steps.version.outputs.dart_vsix }}
         run: |
-          PRE_FLAG=""
+          PRE_ARGS=()
           if [ "$RELEASE_TYPE" = "pre-release" ]; then
-            PRE_FLAG="--pre-release"
+            PRE_ARGS=(--pre-release)
           fi
+          CMD=(./node_modules/.bin/vsce publish --oidc --skip-duplicate "${PRE_ARGS[@]}" --packagePath "$VSIX")
 
           if [ "$DRY_RUN" = "true" ]; then
             if [ -z "$ACTIONS_ID_TOKEN_REQUEST_URL" ]; then
               echo "::error::OIDC token environment variables are missing (check id-token: write permission)."
               exit 1
             fi
-            echo "[Dry Run] Would execute: npx @vscode/vsce publish --oidc --skip-duplicate $PRE_FLAG --packagePath $VSIX"
+            echo "[Dry Run] Would execute: ${CMD[*]}"
           else
-            npx @vscode/vsce publish --oidc --skip-duplicate $PRE_FLAG --packagePath "$VSIX"
+            "${CMD[@]}"
           fi
 
-      # Publish the packaged .vsix to the Open VSX Registry using OIDC Trusted Publishing
-      # (--trusted-publishing). Passing --skip-duplicate ignores duplicate version errors so the job
-      # can be safely re-run if a subsequent step fails after Open VSX publication succeeds.
-      # Note: --pre-release is not passed here because ovsx reads the PreRelease flag embedded in the
-      # .vsix manifest by 'vsce package' (passing --pre-release with a prepackaged .vsix logs a warning).
-      - name: Publish to Open VSX
-        id: publish_openvsx
+      - name: Publish Flutter to VS Code Marketplace
+        id: publish_flutter_vscode
         env:
           DRY_RUN: ${{ inputs.dry_run }}
-          VSIX: ${{ steps.version.outputs.vsix }}
+          RELEASE_TYPE: ${{ inputs.release_type }}
+          VSIX: ${{ steps.version.outputs.flutter_vsix }}
         run: |
+          PRE_ARGS=()
+          if [ "$RELEASE_TYPE" = "pre-release" ]; then
+            PRE_ARGS=(--pre-release)
+          fi
+          CMD=(./node_modules/.bin/vsce publish --oidc --skip-duplicate "${PRE_ARGS[@]}" --packagePath "$VSIX")
+
           if [ "$DRY_RUN" = "true" ]; then
             if [ -z "$ACTIONS_ID_TOKEN_REQUEST_URL" ]; then
               echo "::error::OIDC token environment variables are missing (check id-token: write permission)."
               exit 1
             fi
-            echo "[Dry Run] Would execute: npx ovsx publish --trusted-publishing --skip-duplicate --packagePath $VSIX"
+            echo "[Dry Run] Would execute: ${CMD[*]}"
           else
-            npx ovsx publish --trusted-publishing --skip-duplicate --packagePath "$VSIX"
+            "${CMD[@]}"
           fi
 
-      # Commit the updated package.json/package-lock.json and push the release tag (refs/tags/vX.Y.Z).
+      # Publish both packaged .vsix files to the Open VSX Registry (Dart before Flutter) using
+      # OIDC Trusted Publishing (--trusted-publishing). Passing --skip-duplicate ignores duplicate
+      # version errors so the job can be safely re-run if a subsequent step fails after Open VSX
+      # publication succeeds.
+      # Note: --pre-release is not passed here because ovsx reads the PreRelease flag embedded in the
+      # .vsix manifest by 'vsce package' (passing --pre-release with a prepackaged .vsix logs a warning).
+      - name: Publish Dart to Open VSX
+        id: publish_dart_openvsx
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          VSIX: ${{ steps.version.outputs.dart_vsix }}
+        run: |
+          CMD=(./node_modules/.bin/ovsx publish --trusted-publishing --skip-duplicate --packagePath "$VSIX")
+          if [ "$DRY_RUN" = "true" ]; then
+            if [ -z "$ACTIONS_ID_TOKEN_REQUEST_URL" ]; then
+              echo "::error::OIDC token environment variables are missing (check id-token: write permission)."
+              exit 1
+            fi
+            echo "[Dry Run] Would execute: ${CMD[*]}"
+          else
+            "${CMD[@]}"
+          fi
+
+      - name: Publish Flutter to Open VSX
+        id: publish_flutter_openvsx
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          VSIX: ${{ steps.version.outputs.flutter_vsix }}
+        run: |
+          CMD=(./node_modules/.bin/ovsx publish --trusted-publishing --skip-duplicate --packagePath "$VSIX")
+          if [ "$DRY_RUN" = "true" ]; then
+            if [ -z "$ACTIONS_ID_TOKEN_REQUEST_URL" ]; then
+              echo "::error::OIDC token environment variables are missing (check id-token: write permission)."
+              exit 1
+            fi
+            echo "[Dry Run] Would execute: ${CMD[*]}"
+          else
+            "${CMD[@]}"
+          fi
+
+      # Commit the updated extensions/*/package.json manifests and push the release tag (refs/tags/vX.Y.Z).
       # Because the default branch is protected by a Merge Queue, we push only the tag rather than
       # pushing directly to the branch; the tag permanently retains the release commit in the repo.
       - name: Commit and push tag
@@ -291,37 +379,29 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          git commit -am "Publish v$VERSION"
+          git add extensions/dart/package.json extensions/flutter/package.json
+          git commit -m "Publish v$VERSION"
           git tag "v$VERSION"
           git push origin "refs/tags/v$VERSION"
 
-      # Create a GitHub Release for stable releases with the .vsix attached and release notes
-      # linking to the VS Code Marketplace and dartcode.org.
+      # Create a GitHub Release for stable releases with both .vsix files attached and release
+      # notes linking to the VS Code Marketplace pages and dartcode.org.
       - name: Create GitHub Release (stable only)
         if: inputs.release_type == 'stable'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ steps.version.outputs.version }}
-          VSIX: ${{ steps.version.outputs.vsix }}
-          PKG_PUBLISHER: ${{ steps.version.outputs.pkg_publisher }}
-          PKG_NAME: ${{ steps.version.outputs.pkg_name }}
+          DART_VSIX: ${{ steps.version.outputs.dart_vsix }}
+          FLUTTER_VSIX: ${{ steps.version.outputs.flutter_vsix }}
         run: |
           MAJOR_MINOR=$(echo "$VERSION" | cut -d. -f1,2 | tr '.' '-')
-          if [ "$PKG_NAME" = "dart-code" ]; then
-            RELEASE_TITLE="Dart Code v$VERSION"
-            INSTALL_TEXT="Dart Code"
-          elif [ "$PKG_NAME" = "flutter" ]; then
-            RELEASE_TITLE="v$VERSION"
-            INSTALL_TEXT="The Flutter extension"
-          else
-            RELEASE_TITLE="v$VERSION"
-            INSTALL_TEXT="The $PKG_NAME extension"
-          fi
-
-          sed 's/^          //' <<EOF | gh release create "v$VERSION" "$VSIX" --title "$RELEASE_TITLE" --notes-file -
+          gh release create "v$VERSION" "$DART_VSIX" "$FLUTTER_VSIX" --title "Dart Code v$VERSION" --notes-file - <<EOF
           ## Installation
 
-          $INSTALL_TEXT can be [installed from the Visual Studio Code Marketplace](https://marketplace.visualstudio.com/items?itemName=$PKG_PUBLISHER.$PKG_NAME).
+          The Dart and Flutter extensions can be installed from the Visual Studio Code Marketplace:
+
+          - [Dart](https://marketplace.visualstudio.com/items?itemName=Dart-Code.dart-code)
+          - [Flutter](https://marketplace.visualstudio.com/items?itemName=Dart-Code.flutter)
 
           Release notes are available at [dartcode.org/releases/v$MAJOR_MINOR/](https://dartcode.org/releases/v$MAJOR_MINOR/)
           EOF
@@ -337,8 +417,8 @@ jobs:
         run: gh workflow run build-and-test.yml --ref "v$VERSION"
 
       # For '.0' stable releases, branch from the commit prior to the 'Publish vX.Y.Z' commit
-      # (HEAD~1) and open a pull request to advance package.json to the next '-dev' version
-      # (since Merge Queue branch protection prevents pushing directly to the base branch).
+      # (HEAD~1) and open a pull request to advance extensions/*/package.json to the next '-dev'
+      # version (since Merge Queue branch protection prevents pushing directly to the base branch).
       - name: Open PR for next -dev version (stable .0 releases only)
         if: steps.version.outputs.next_dev_version != ''
         env:
@@ -348,8 +428,10 @@ jobs:
         run: |
           BRANCH_NAME="version-bump/$NEXT_DEV_VERSION"
           git checkout -B "$BRANCH_NAME" HEAD~1
-          npm version "$NEXT_DEV_VERSION" --no-git-tag-version
-          git commit -am "Set version to $NEXT_DEV_VERSION"
+          npm --prefix extensions/dart version "$NEXT_DEV_VERSION" --no-git-tag-version
+          npm --prefix extensions/flutter version "$NEXT_DEV_VERSION" --no-git-tag-version
+          git add extensions/dart/package.json extensions/flutter/package.json
+          git commit -m "Set version to $NEXT_DEV_VERSION"
           git push --force origin "HEAD:refs/heads/$BRANCH_NAME"
 
           if ! gh pr view "$BRANCH_NAME" >/dev/null 2>&1; then
@@ -360,12 +442,12 @@ jobs:
               --body "Automated version bump after releasing v$VERSION."
           fi
 
-      # If any step fails after the extension has already been published to the VS Code Marketplace
-      # or Open VSX, log recovery instructions reminding the maintainer that the job can be safely
-      # re-run because both publish steps ignore duplicate versions.
+      # If any step fails after an extension has already been published to the VS Code Marketplace
+      # or Open VSX (in a non-dry-run release), log recovery instructions reminding the maintainer
+      # that the job can be safely re-run because both publish steps ignore duplicate versions.
       - name: Print retry instructions on failure
-        if: failure() && (steps.publish_vscode.outcome == 'success' || steps.publish_openvsx.outcome == 'success')
+        if: failure() && inputs.dry_run != true && (steps.publish_dart_vscode.outcome == 'success' || steps.publish_flutter_vscode.outcome == 'success' || steps.publish_dart_openvsx.outcome == 'success' || steps.publish_flutter_openvsx.outcome == 'success')
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          echo "::warning::A step failed after v$VERSION was published to the VS Code Marketplace and/or Open VSX. Because 'vsce publish' and 'ovsx publish' both use '--skip-duplicate', it is safe to re-run this job (if the tag 'v$VERSION' or GitHub Release was already created, delete it first with 'gh release delete v$VERSION --yes' / 'git push --delete origin v$VERSION')."
+          echo "::warning::A step failed after v$VERSION was partially or fully published to the VS Code Marketplace and/or Open VSX. Because 'vsce publish' and 'ovsx publish' both use '--skip-duplicate', it is safe to re-run this job (if the tag 'v$VERSION' or GitHub Release was already created, delete it first with 'gh release delete v$VERSION --yes' / 'git push --delete origin v$VERSION')."

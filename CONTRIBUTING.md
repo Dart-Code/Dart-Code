@@ -16,35 +16,39 @@ For general details on developing VS Code extensions see the [VS Code API docs](
 
 The Dart and Flutter extensions use a [Language Server Protocol](https://microsoft.github.io/language-server-protocol/) implementation [in the Dart analysis server](https://github.com/dart-lang/sdk/blob/main/pkg/analysis_server/tool/lsp_spec/README.md) for language integration and a [Debug Adapter Protocol](https://microsoft.github.io/debug-adapter-protocol/) implementation shipped in the [Dart](https://github.com/dart-lang/sdk/blob/main/third_party/pkg/dap/tool/README.md) and [Flutter](https://github.com/flutter/flutter/blob/master/packages/flutter_tools/lib/src/debug_adapters/README.md) SDKs for debugging.
 
-A legacy TypeScript DAP implementation remains in `src/debug` for older SDKs, but new language and debugging work should generally be done in the SDK LSP/DAP servers (except where the protocols do not support the required functionality).
+A legacy TypeScript DAP implementation remains in `extensions/dart/src/debug` for older SDKs, but new language and debugging work should generally be done in the SDK LSP/DAP servers (except where the protocols do not support the required functionality).
 
 ## Project Structure
 
-Dart Code is currently written in TypeScript. There's a lot of configuration for how Code interacts with Dart Code in `package.json` though the main entry point is the `activate` method in `src/extension/extension.ts`. Functionality is split into classes that provide small pieces of functionality via the Code APIs ([which are documented here](https://code.visualstudio.com/docs/extensionAPI/vscode-api)).
+Dart Code is currently written in TypeScript. Extension configuration and contributions are defined in `extensions/dart/package.json` and `extensions/flutter/package.json`, with extension entry points at `extensions/dart/src/extension/extension.ts` and `extensions/flutter/src/extension.ts`. Functionality is split into classes that provide small pieces of functionality via the Code APIs ([which are documented here](https://code.visualstudio.com/docs/extensionAPI/vscode-api)).
 
-Source code is split into several top level folders:
+Source code is split into several main folders:
 
-### src/extension
+### extensions/dart/src/extension
 
-The folder contains VS Code extension-specific code - for example VS Code providers and the extension activation/deactivation code. This code should not be imported directly into any files outside of this folder.
+The folder contains VS Code extension-specific code for the Dart extension - for example VS Code providers and the extension activation/deactivation code. This code should not be imported directly into any files outside of `extensions/dart/`.
 
-The `src/extension/analysis` and `src/extension/lsp` folders contain classes for interacting with the Dart LSP analysis server and layering additional VS Code features on top of LSP.
+The `extensions/dart/src/extension/analysis` and `extensions/dart/src/extension/lsp` folders contain classes for interacting with the Dart LSP analysis server and layering additional VS Code features on top of LSP.
 
-The `src/extension/commands` folder contains commands that Dart Code handles that are not tied to API providers, such as the command executed when a debug session starts and commands added to the command palette like **Dart: Get Packages**.
+The `extensions/dart/src/extension/commands` folder contains commands that Dart Code handles that are not tied to API providers, such as the command executed when a debug session starts and commands added to the command palette like **Dart: Get Packages**.
 
-The `src/extension/providers` folder contains VS Code providers wired up in `src/extension/extension.ts` during activation for features not handled directly by the LSP client (such as debug configuration/adapter providers, MCP server definitions, and snippet completions).
+The `extensions/dart/src/extension/providers` folder contains VS Code providers wired up in `extensions/dart/src/extension/extension.ts` during activation for features not handled directly by the LSP client (such as debug configuration/adapter providers, MCP server definitions, and snippet completions).
 
-### src/debug
+### extensions/dart/src/debug
 
 This folder contains the original Debug adapter code that implements the [Debug Adapter Protocol](https://microsoft.github.io/debug-adapter-protocol/) which is being superseded by the Dart/Flutter SDK implementations. This code (or the SDK equiv) is in charge of launching Dart and Flutter apps and forwarding the DAP requests on to the VM via the [Dart VM Service protocol](https://github.com/dart-lang/sdk/blob/master/runtime/vm/service/service.md).
 
 Debug adapters run out-of-process from the main extension code. Code in this folder should therefore not call any VS Code APIs directly (only DAP APIs). `CustomEvent`s can be used to communicate with the main VS Code extension host process.
 
-Code in this folder must not be imported into any files outside of this folder. Code in this folder may import code from `src/shared` as long as it's not inside a folder named `vscode`.
+Code in this folder must not be imported outside of `extensions/dart/src/debug` or `src/test`. Code in this folder may import code from `src/shared` as long as it's not inside a folder named `vscode`.
+
+### extensions/flutter/src
+
+This folder contains the VS Code extension-specific code for the Flutter extension (such as its activation entry point and Flutter-specific SDK commands). This code should not be imported directly into any files outside of `extensions/flutter/`.
 
 ### src/shared
 
-This folder contains all shared code that can be used by `extension`, `debug` and `test` code (including `src/shared/services` for spawning and communicating with daemons and tools over `stdin`/`stdout` or WebSockets). This code should not contain any global state, nor should it define classes that may be tested with `instanceof`. This is because the extension code is packed with webpack and any state/classes will be duplicated in both packed and unpacked code (leading to multiple copies and unexpected behaviour during test runs). Any code in here that uses the `vscode` module should be inside a folder named `vscode` to allow the lints to detect it being imported into debug adapters (`src/debug`).
+This folder contains all shared code that can be used by extension, debug, and test code (including `src/shared/services` for spawning and communicating with daemons and tools over `stdin`/`stdout` or WebSockets). This code should not contain any global state, nor should it define classes that may be tested with `instanceof`. This is because the extension code is packed with webpack and any state/classes will be duplicated in both packed and unpacked code (leading to multiple copies and unexpected behaviour during test runs). Any code in here that uses the `vscode` module should be inside a folder named `vscode` to allow the lints to detect it being imported into debug adapters (`extensions/dart/src/debug`).
 
 ### src/test
 
@@ -111,64 +115,7 @@ If an issue appears to be specific to a platform, the appropriate lime **on xxx*
 
 ## Release Procedure
 
-### Testing
+Both the Dart (`extensions/dart`) and Flutter (`extensions/flutter`) extensions are released together in lock-step using the automated [`.github/workflows/release.yml`](.github/workflows/release.yml) GitHub Actions workflow.
 
-- Before testing/deploying, ensure you have run `npm install` recently so that your local dependencies match those listed in the dependencies list (in case they have been upgraded)
-- Ensure all local changes are committed and your local folder is free of artifacts/log files/etc.
-- Ensure all automated tests pass
-- Ensure extension behaves correctly for a Dart project
-  - Activates correctly (SDK version appears in status bar)
-  - No errors in dev console (Help -> Toggle Developer Tools)
-  - Code completion, go-to-definition and other basic functionality work
-  - Able to launch a simple Dart script inside a `bin/` folder
-    - Add a breakpoint to user code
-	- Press `F5` to begin debugging and ensure breakpoint is hit
-- Ensure extension behaves correctly for a Flutter project
-  - Activates correctly (SDK version appears in status bar, tooltip shows "(Flutter)")
-  - No errors in dev console (Help -> Toggle Developer Tools)
-  - Code completion, go-to-definition and other basic functionality work
-  - Able to launch a simple Flutter app
-    - Add a breakpoint to user code
-	- Press `F5` to begin debugging and ensure breakpoint is hit
-    - Hot reload and ensure breakpoint hit again
-
-
-### Deploying
-
-- Set the version number correctly in `packages.json`
-- Commit and push to GitHub (pushing before creating the GH release is important for the tag to be against the correct version)
-- **Run `vsce package` to build the extension**
-- Create a new Release on GitHub with the title "Dart Code v{x.y.z}" where `{x.y.z}` is the correct version number and copy the body text from a previous release, amending the version number/release notes link and attaching the build vsix
-- Use the `tool/generate_release_notes.dart` script in the [Website](https://github.com/Dart-Code/Website) repo to generate placeholder release notes from the latest GitHub milestone
-- Review/reword release notes, adding screenshots for any significant features
-- If the version is not final, set `provisional: true` in the website release notes YAML front matter
-- Commit and push to GitHub
-
-To release Dart Code you will need access to the Publisher account on the VS marketplace and will need to install [`vsce`](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#vsce). Follow [these instructions](https://code.visualstudio.com/docs/extensions/publish-extension) to get vsce set up and authorised with a personal access token.
-
-- **Run `vsce publish` to publish the extension**
-- Open your stable version of Code (which should have Dart Code installed) and ensure it shows the update/auto-updates
-  - This may take a few minutes due to VS Code marketplace caching
-- Do some basic testing of the published release
-  - If significant issues are found, they either need fixing or a new version of the extension to be re-published from the previous releases tag
-- Announce the new release in [Discord](https://discord.gg/xSTPEqm)/Twitter/etc.!
-- Increase the version number in `packages.json` and add a `-dev` suffix back for the next version and commit/push
-
-Note: Until the VS Code marketplace properly supports pre-release version numbers, we use a convention of even minor numbers for stable releases and odd minor numbers for pre-release (and use the date in format YYYMMDD for the patch version). For example:
-
-- 3.10.0 - stable release
-- 3.10.1 - stable bug-fix release
-- 3.11.20220109 - pre-release version on 9th Jan 2022
-- 3.12.0 - stable release
-
-Pre-release versions **must** be published using the `vsce publish --pre-release`, so that they only show up for users that have opted in to pre-release versions.
-
-
-#### Deploying the Flutter extension
-
-The Flutter extension should be updated with every Dart extension release and the version numbers kept in-sync. Currently the Flutter extension has very little code and therefore the release process is very simple.
-
-- Increase the version number in `package.json`
-- Commit and push to GitHub
-- Create a new Release on GitHub with the version number and copy the body text from a previous release, amending the version number/release notes link
-- **Run `vsce publish` to publish the extension**
+- **[Releasing (Step-by-Step Guide)](docs/releasing.md)**: Instructions for triggering pre-releases, stable minor releases, and patch releases, and recovering from failed runs.
+- **[Release Process (Technical Details)](docs/release-process.md)**: Overview of the versioning scheme, workflow steps, safety checks, and Trusted Publishing configuration.
