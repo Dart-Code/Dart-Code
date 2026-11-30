@@ -1,9 +1,11 @@
 import { strict as assert } from "assert";
 import * as path from "path";
 import * as vs from "vscode";
+import { flutterExtensionIdentifier } from "../../shared/constants";
 import { Sdks } from "../../shared/interfaces";
 import { fsPath } from "../../shared/utils/fs";
-import { activateWithoutAnalysis, ext, extApi, logger, privateApi } from "../helpers";
+import { hasFlutterExtension } from "../../shared/vscode/extension_utils";
+import { activateWithoutAnalysis, ext, extApi, logger, privateApi, waitForResult } from "../helpers";
 
 describe("test environment", () => {
 	it("has opened the correct folder", () => {
@@ -54,5 +56,13 @@ describe("extension", () => {
 	it("uses 'Dart & Flutter' as the TestController label", async () => {
 		await activateWithoutAnalysis();
 		assert.equal(privateApi.testController?.controller.label, "Dart & Flutter");
+	});
+	it("installed and activated the Flutter extension", async () => {
+		await activateWithoutAnalysis();
+		assert.equal(hasFlutterExtension, true);
+		const flutterExt = vs.extensions.getExtension(flutterExtensionIdentifier);
+		assert.ok(flutterExt, "Expected Flutter extension to be installed");
+		await waitForResult(() => flutterExt.isActive, "Expected Flutter extension to activate");
+		await waitForResult(() => /^Flutter extension: .+ \(activated\)$/m.test(privateApi.getLogHeader()), "Expected log header to show Flutter extension as activated");
 	});
 });

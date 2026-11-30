@@ -4,6 +4,7 @@ import * as os from "os";
 import * as path from "path";
 import * as readline from "readline";
 import { PassThrough, Writable } from "stream";
+import { flutterExtensionIdentifier } from "../shared/constants";
 import { getTestSuites } from "./test_runner";
 import { VsCodeTestCache } from "./vscode_test_cache";
 
@@ -20,8 +21,10 @@ if (testFilterArgs.length > 0) {
 	console.log(`Running tests with filter(s): ${testFilterArgs.join(", ")}`);
 }
 
-async function runTests(testFolderName: string, workspaceFolder: string, logSuffix?: string, env?: NodeJS.Dict<string>): Promise<void> {
-	const testFolder = path.join(cwd, "extensions", "dart", "out", "src", "test", testFolderName);
+async function runTests(testFolderName: string, workspaceFolder: string, { includeFlutterExtension, logSuffix, env }: { includeFlutterExtension: boolean, logSuffix?: string, env?: NodeJS.Dict<string> }): Promise<void> {
+	const dartExtDir = path.join(cwd, "extensions", "dart");
+	const flutterExtDir = path.join(cwd, "extensions", "flutter");
+	const testFolder = path.join(dartExtDir, "out", "src", "test", testFolderName);
 	const files = await getTestSuites(testFolder, testFilterArgs);
 	if (!files.length) {
 		console.warn(`No tests found, skipping!`);
@@ -92,7 +95,7 @@ async function runTests(testFolderName: string, workspaceFolder: string, logSuff
 	try {
 		const res = await vstest.runTests({
 			vscodeExecutablePath: ideOverride,
-			extensionDevelopmentPath: path.join(cwd, "extensions", "dart"),
+			extensionDevelopmentPath: includeFlutterExtension ? [dartExtDir, flutterExtDir] : dartExtDir,
 			extensionTestsEnv: { ...testEnv, ...env },
 			extensionTestsPath: testFolder,
 			launchArgs: [
@@ -114,6 +117,7 @@ async function runTests(testFolderName: string, workspaceFolder: string, logSuff
 				"vscode.github",
 				"--disable-extension",
 				"vscode.github-authentication",
+				...(includeFlutterExtension ? [] : ["--disable-extension", flutterExtensionIdentifier]),
 				"--disable-workspace-trust",
 				"--log",
 				"info",
@@ -177,46 +181,46 @@ async function runAllTests(): Promise<void> {
 
 	try {
 		if (shouldRunBot("dart")) {
-			await runTests("dart", "hello_world", undefined);
+			await runTests("dart", "hello_world", { includeFlutterExtension: false });
 		}
 		if (shouldRunBot("flutter")) {
-			await runTests("flutter", "flutter_hello_world", undefined);
+			await runTests("flutter", "flutter_hello_world", { includeFlutterExtension: true });
 		}
 		if (shouldRunBot("flutter_snap", { onlyIfExplicit: true })) {
-			await runTests("flutter_snap", "empty");
+			await runTests("flutter_snap", "empty", { includeFlutterExtension: true });
 		}
 		if (shouldRunBot("dart_debug")) {
-			await runTests("dart_debug", "hello_world", undefined);
+			await runTests("dart_debug", "hello_world", { includeFlutterExtension: false });
 		}
 		if (shouldRunBot("dart_web_debug", { onlyIfExplicit: true })) {
-			await runTests("web_debug", "web");
+			await runTests("web_debug", "web", { includeFlutterExtension: false });
 		}
 		if (shouldRunBot("flutter_debug")) {
-			await runTests("flutter_debug", "flutter_hello_world", undefined);
+			await runTests("flutter_debug", "flutter_hello_world", { includeFlutterExtension: true });
 			if (shouldRunBot("flutter_debug", { onlyIfExplicit: true })) {
-				await runTests("flutter_bazel", "bazel.code-workspace", undefined);
+				await runTests("flutter_bazel", "bazel.code-workspace", { includeFlutterExtension: true });
 			}
 		}
 		if (shouldRunBot("flutter_debug_chrome", { onlyIfExplicit: true })) {
-			await runTests("flutter_debug", "flutter_hello_world", "chrome", { FLUTTER_TEST_DEVICE_ID: "chrome" });
+			await runTests("flutter_debug", "flutter_hello_world", { includeFlutterExtension: true, logSuffix: "chrome", env: { FLUTTER_TEST_DEVICE_ID: "chrome" } });
 		}
 		if (shouldRunBot("flutter_test_debug")) {
-			await runTests("flutter_test_debug", "flutter_hello_world", undefined);
+			await runTests("flutter_test_debug", "flutter_hello_world", { includeFlutterExtension: true });
 		}
 		if (shouldRunBot("misc")) {
-			await runTests("dart_create_tests", "dart_create_tests.code-workspace");
-			await runTests("not_activated/dart_create", "empty");
-			await runTests("multi_root", "projects.code-workspace");
-			await runTests("multi_project_folder", "");
-			await runTests("not_activated/flutter_create", "empty");
-			await runTests("flutter_create_tests", "flutter_create_tests.code-workspace");
-			await runTests("dart_nested", "dart_nested");
-			await runTests("dart_nested_flutter", "dart_nested_flutter");
-			await runTests("dart_nested_flutter2", "dart_nested_flutter2");
+			await runTests("dart_create_tests", "dart_create_tests.code-workspace", { includeFlutterExtension: false });
+			await runTests("not_activated/dart_create", "empty", { includeFlutterExtension: false });
+			await runTests("multi_root", "projects.code-workspace", { includeFlutterExtension: true });
+			await runTests("multi_project_folder", "", { includeFlutterExtension: true });
+			await runTests("not_activated/flutter_create", "empty", { includeFlutterExtension: true });
+			await runTests("flutter_create_tests", "flutter_create_tests.code-workspace", { includeFlutterExtension: true });
+			await runTests("dart_nested", "dart_nested", { includeFlutterExtension: false });
+			await runTests("dart_nested_flutter", "dart_nested_flutter", { includeFlutterExtension: true });
+			await runTests("dart_nested_flutter2", "dart_nested_flutter2", { includeFlutterExtension: true });
 		}
 		if (shouldRunBot("flutter_repo", { onlyIfExplicit: true })) {
 			if (process.env.FLUTTER_REPO_PATH) {
-				await runTests("flutter_repository", process.env.FLUTTER_REPO_PATH);
+				await runTests("flutter_repository", process.env.FLUTTER_REPO_PATH, { includeFlutterExtension: true });
 			} else {
 				console.error("process.env.FLUTTER_REPO_PATH not set, skipping flutter_repo tests");
 				exitCode = 1;
