@@ -2,7 +2,7 @@
 	"name": "flutter",
 	"displayName": "Flutter",
 	"description": "Flutter support and debugger for Visual Studio Code.",
-	"version": "3.148.0-dev",
+	"version": "3.150.0-dev",
 	"publisher": "Dart-Code",
 	"engines": {
 		"vscode": "^1.101.0"
