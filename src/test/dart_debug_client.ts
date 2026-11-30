@@ -3,7 +3,6 @@ import { strict as assert } from "assert";
 import { Writable } from "stream";
 import { DebugAdapterTracker, DebugAdapterTrackerFactory, DebugSession, DebugSessionCustomEvent, window } from "vscode";
 import { DartCapabilities } from "../shared/capabilities/dart";
-import { tenMinutesInMs } from "../shared/constants";
 import { DartVsCodeLaunchArgs } from "../shared/debugging/interfaces";
 import { DebuggerType } from "../shared/enums";
 import { TestSessionCoordinator } from "../shared/test/coordinator";
@@ -24,6 +23,7 @@ export class DartDebugClient extends DebugClient {
 	public currentTrackers: DebugAdapterTracker[] = [];
 	public hasStarted = false;
 	public hasTerminated = false;
+	private hasEndedSession = false;
 
 	constructor(public readonly debuggerType: DebuggerType, daArgs: DebugClientArgs, private readonly debugCommands: DebugCommandHandler, readonly testCoordinator: TestSessionCoordinator | undefined, private readonly debugTrackerFactories: DebugAdapterTrackerFactory[], private readonly dartCapabitilies: DartCapabilities) {
 		const useShell = !!daArgs.runtime?.endsWith(".sh") || !!daArgs.runtime?.endsWith(".bat");
@@ -63,6 +63,7 @@ export class DartDebugClient extends DebugClient {
 		this.on("terminated", () => {
 			this.hasTerminated = true;
 			logger.info(`[terminated]`);
+			this.handleSessionEnd();
 		});
 		this.on("stopped", (event: DebugProtocol.StoppedEvent) => {
 			logger.info(`[stopped] ${event.body.reason}`);
@@ -89,18 +90,27 @@ export class DartDebugClient extends DebugClient {
 		// If we were given a test provider, forward the test notifications on to
 		// it as it won't receive the events normally because this is not a Code-spawned
 		// debug session.
-		if (testCoordinator) {
+		if (testCoordinator)
 			this.on("dart.testNotification", (e: DebugSessionCustomEvent) => testCoordinator.handleDebugSessionCustomEvent(this.currentSession!.id, this.currentSession!.configuration.dartCodeDebugSessionID as string | undefined, e.event, e.body));
-			this.on("terminated", () => {
-				// Sometimes when we get failures on CI, it seems like the errors here (if this happened before launch() completed)
-				// will mask the real errors and we won't get them. I can't repro this locally (I always see failures printed above
-				// this error), but I also don't know for what reason they are failing (the logs show that the debug session has not
-				// launched).
-				if (!this.currentSession)
-					return;
-				testCoordinator.handleDebugSessionEnd(this.currentSession.id, this.currentSession.configuration.dartCodeDebugSessionID as string | undefined);
-			});
+	}
+
+	private handleSessionEnd(): void {
+		if (this.hasEndedSession || !this.currentSession)
+			return;
+		this.hasEndedSession = true;
+		const session = this.currentSession;
+		for (const tracker of this.currentTrackers) {
+			if (tracker.onWillStopSession)
+				tracker.onWillStopSession();
 		}
+		this.testCoordinator?.handleDebugSessionEnd(session.id, session.configuration.dartCodeDebugSessionID as string | undefined);
+		this.debugCommands.handleDebugSessionEnd(session);
+		privateApi?.testController?.handleDebugSessionEnd(session);
+	}
+
+	public override stopAdapter(): void {
+		super.stopAdapter();
+		this.handleSessionEnd();
 	}
 
 	public send<T extends DebugProtocol.Response>(command: string, args?: unknown): Promise<T> {
@@ -178,20 +188,9 @@ export class DartDebugClient extends DebugClient {
 					tracker.onWillStartSession();
 			}
 		}
-		this.on("terminated", () => {
-			for (const tracker of this.currentTrackers) {
-				if (tracker.onWillStopSession)
-					tracker.onWillStopSession();
-			}
-		});
 
+		this.hasEndedSession = false;
 		this.debugCommands.handleDebugSessionStart(currentSession);
-		this.waitForEvent("terminated", "for handleDebugSessionEnd", tenMinutesInMs)
-			.then(() => {
-				this.debugCommands.handleDebugSessionEnd(currentSession);
-				privateApi.testController?.handleDebugSessionEnd(currentSession);
-			})
-			.catch((e) => console.error(`Error while waiting for termination: ${e}`));
 
 		// We override the base method to swap for attachRequest when required, so that
 		// all the existing methods that provide useful functionality but assume launching

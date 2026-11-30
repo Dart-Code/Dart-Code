@@ -281,7 +281,7 @@ function setupTestLogging(): boolean {
 			await delay(100);
 			await testLogger.dispose();
 			// On CI, we delete logs for passing/skipped tests to save space.
-			if (process.env.CI && testResult !== "failed") {
+			if (shouldDeleteTestLog(!!process.env.CI, testResult)) {
 				try {
 					fs.unlinkSync(logPath);
 				} catch { }
@@ -636,7 +636,14 @@ afterEach("wait for any debug sessions to end", async () => {
 	await waitFor(() => vs.debug.activeDebugSession === undefined, 100, 2000);
 });
 
-interface DeferredFunction {
+export function shouldDeleteTestLog(isCIEnv: boolean, testResult?: "passed" | "failed" | "pending"): boolean {
+	// On CI, we delete logs for passing/skipped tests to save space.
+	// Note: On failed retry attempts (before the final retry), Mocha leaves
+	// testResult as undefined, so only delete when explicitly passed/pending.
+	return isCIEnv && (testResult === "passed" || testResult === "pending");
+}
+
+export interface DeferredFunction {
 	callback: (result?: "failed" | "passed" | "pending") => PromiseOr<unknown>;
 	description: string;
 }
@@ -644,7 +651,7 @@ interface DeferredFunction {
 const deferredItems: DeferredFunction[] = [];
 const deferredToLastItems: DeferredFunction[] = [];
 const deferredToTestRunEndItems: DeferredFunction[] = [];
-async function runDeferredFunctions(hookName: string, items: DeferredFunction[], state?: "failed" | "passed" | "pending"): Promise<void> {
+export async function runDeferredFunctions(hookName: string, items: DeferredFunction[], state?: "failed" | "passed" | "pending"): Promise<void> {
 	logger.info(`Running deferred functions!`);
 	let firstError: Error | undefined;
 	for (const deferredFunction of items) {
@@ -652,7 +659,9 @@ async function runDeferredFunctions(hookName: string, items: DeferredFunction[],
 		const callback = deferredFunction.callback;
 		logger.info(`Running deferred function ${description}`);
 		try {
-			await watchPromise(`${hookName}->deferred->${description}`, callback(state));
+			// If an earlier deferred cleanup threw, pass "failed" to subsequent
+			// callbacks so log cleanup preserves the per-test log file.
+			await watchPromise(`${hookName}->deferred->${description}`, callback(firstError ? "failed" : state));
 		} catch (e) {
 			logger.error(`Error running deferred function ${description}: ${String(e)}`);
 			firstError ??= e instanceof Error ? e : new Error(String(e));
