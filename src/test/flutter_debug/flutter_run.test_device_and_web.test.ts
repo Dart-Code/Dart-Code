@@ -613,7 +613,15 @@ describe(`flutter run debugger (launch on ${flutterTestDeviceId})`, () => {
 		// The evaluateNames of the variables above should evaluate to the same values.
 		const allVariables = listVariables.concat(listLongStringVariables).concat(mapVariables);
 
-		await Promise.all(allVariables.map((v) => ensureVariableEvaluateName(dc, v, { frameId })));
+		if (flutterTestDeviceIsWeb) {
+			// Workaround for concurrent web expression evaluation race in Flutter's frontend_server/DWDS
+			// (see https://github.com/Dart-Code/Dart-Code/issues/6507).
+			// Revert this workaround once https://github.com/Dart-Code/Dart-Code/issues/6507 is resolved.
+			for (const v of allVariables)
+				await ensureVariableEvaluateName(dc, v, { frameId });
+		} else {
+			await Promise.all(allVariables.map((v) => ensureVariableEvaluateName(dc, v, { frameId })));
+		}
 
 		await waitAllThrowIfTerminates(dc,
 			dc.waitForEvent("terminated"),
