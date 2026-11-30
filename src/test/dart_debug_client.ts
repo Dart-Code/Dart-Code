@@ -1,9 +1,10 @@
 import { DebugProtocol } from "@vscode/debugprotocol";
 import { strict as assert } from "assert";
+import { ChildProcess, spawn } from "child_process";
 import { Writable } from "stream";
 import { DebugAdapterTracker, DebugAdapterTrackerFactory, DebugSession, DebugSessionCustomEvent, window } from "vscode";
 import { DartCapabilities } from "../shared/capabilities/dart";
-import { tenMinutesInMs } from "../shared/constants";
+import { isWin } from "../shared/constants";
 import { DartVsCodeLaunchArgs } from "../shared/debugging/interfaces";
 import { DebuggerType } from "../shared/enums";
 import { TestSessionCoordinator } from "../shared/test/coordinator";
@@ -19,18 +20,148 @@ const customEventsToForward = ["dart.log", "dart.serviceExtensionAdded", "dart.s
 
 type DebugClientArgs = { runtime: string, executable: string, args: string[] } | { runtime?: undefined, executable?: undefined, args?: undefined };
 
+export function isProcessAlive(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (e) {
+		// EPERM means the process or group exists even though we cannot signal it.
+		return (e as NodeJS.ErrnoException | undefined)?.code === "EPERM";
+	}
+}
+
+function hasProcessExited(proc: ChildProcess): boolean {
+	return proc.exitCode !== null || proc.signalCode !== null;
+}
+
+function defaultRunTaskkill(pid: number): Promise<void> {
+	return new Promise<void>((resolve) => {
+		try {
+			const killer = spawn("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore" });
+			killer.once("exit", () => resolve());
+			killer.once("error", (e) => {
+				logger.warn(`taskkill failed for PID ${pid}: ${String(e)}`);
+				resolve();
+			});
+		} catch (e) {
+			logger.warn(`Failed to spawn taskkill for PID ${pid}: ${String(e)}`);
+			resolve();
+		}
+	});
+}
+
+export interface KillProcessTreeOptions {
+	isProcessGroupLeader?: boolean;
+	platform?: NodeJS.Platform;
+	runTaskkill?: (pid: number) => Promise<void>;
+	timeoutSeconds?: number;
+}
+
+/**
+ * Terminates `proc` and its descendant processes and waits for them to exit.
+ */
+export async function killProcessTree(proc: ChildProcess, options: KillProcessTreeOptions = {}): Promise<void> {
+	const platform = options.platform ?? process.platform;
+	const pid = proc.pid;
+	const hasLiveProcessGroup = platform !== "win32" && !!options.isProcessGroupLeader && !!pid && isProcessAlive(-pid);
+	if (hasProcessExited(proc) && !hasLiveProcessGroup)
+		return;
+
+	if (!pid) {
+		try {
+			proc.kill();
+		} catch { }
+		return;
+	}
+
+	const timeoutSeconds = options.timeoutSeconds ?? 5;
+	const runTaskkill = options.runTaskkill ?? defaultRunTaskkill;
+
+	const exitPromise = new Promise<void>((resolve) => {
+		if (hasProcessExited(proc)) {
+			resolve();
+			return;
+		}
+		const onExit = () => {
+			proc.removeListener("exit", onExit);
+			proc.removeListener("close", onExit);
+			resolve();
+		};
+		proc.once("exit", onExit);
+		proc.once("close", onExit);
+	});
+
+	if (platform === "win32") {
+		try {
+			await withTimeout(runTaskkill(pid), `Timed out running taskkill for PID ${pid}`, timeoutSeconds);
+		} catch (e) {
+			logger.warn(String(e));
+		}
+		if (!hasProcessExited(proc)) {
+			try {
+				proc.kill();
+			} catch { }
+		}
+		try {
+			await withTimeout(exitPromise, `Timed out waiting for process ${pid} to exit`, timeoutSeconds);
+		} catch (e) {
+			logger.warn(String(e));
+		}
+		return;
+	}
+
+	const targetPid = options.isProcessGroupLeader ? -pid : pid;
+	const signalProcess = (signal: NodeJS.Signals) => {
+		try {
+			process.kill(targetPid, signal);
+		} catch {
+			if (!hasProcessExited(proc)) {
+				try {
+					proc.kill(signal);
+				} catch { }
+			}
+		}
+	};
+
+	signalProcess("SIGTERM");
+	await Promise.race([exitPromise, delay(500)]);
+	if (!hasProcessExited(proc))
+		signalProcess("SIGKILL");
+
+	try {
+		await withTimeout(exitPromise, `Timed out waiting for process ${pid} to exit`, timeoutSeconds);
+	} catch (e) {
+		logger.warn(String(e));
+	}
+
+	if (options.isProcessGroupLeader) {
+		// On POSIX, the launcher shell may exit on SIGTERM while a child ignores it, so
+		// wait briefly for the process group to drain and escalate to SIGKILL if needed.
+		const groupExited = await waitFor(() => !isProcessAlive(-pid), 25, Math.min(timeoutSeconds * 1000, 2000));
+		if (!groupExited) {
+			signalProcess("SIGKILL");
+			await waitFor(() => !isProcessAlive(-pid), 25, timeoutSeconds * 1000);
+		}
+	}
+}
+
 export class DartDebugClient extends DebugClient {
 	public currentSession?: DebugSession;
 	public currentTrackers: DebugAdapterTracker[] = [];
 	public hasStarted = false;
 	public hasTerminated = false;
+	private hasEndedSession = false;
+	private readonly isProcessGroupLeader: boolean;
+	private stoppingAdapterPromise?: Promise<void>;
 
 	constructor(public readonly debuggerType: DebuggerType, daArgs: DebugClientArgs, private readonly debugCommands: DebugCommandHandler, readonly testCoordinator: TestSessionCoordinator | undefined, private readonly debugTrackerFactories: DebugAdapterTrackerFactory[], private readonly dartCapabitilies: DartCapabilities) {
 		const useShell = !!daArgs.runtime?.endsWith(".sh") || !!daArgs.runtime?.endsWith(".bat");
 		const runtime = useShell ? `"${daArgs.runtime}"` : daArgs.runtime;
 		const executable = useShell ? `"${daArgs.executable}"` : daArgs.executable;
 		const args = useShell ? daArgs.args?.map((a) => `"${a}"`) : daArgs.args;
-		super(runtime, executable, args, "dart", { shell: useShell ? true : undefined }, true);
+		const detached = !isWin ? true : undefined;
+		super(runtime, executable, args, "dart", { detached, shell: useShell ? true : undefined }, true);
+		this.isProcessGroupLeader = !isWin;
 
 		// Tests can attach a lot of listeners, so bump the threshold for warning.
 		this.setMaxListeners(30);
@@ -63,6 +194,7 @@ export class DartDebugClient extends DebugClient {
 		this.on("terminated", () => {
 			this.hasTerminated = true;
 			logger.info(`[terminated]`);
+			this.handleSessionEnd();
 		});
 		this.on("stopped", (event: DebugProtocol.StoppedEvent) => {
 			logger.info(`[stopped] ${event.body.reason}`);
@@ -89,18 +221,37 @@ export class DartDebugClient extends DebugClient {
 		// If we were given a test provider, forward the test notifications on to
 		// it as it won't receive the events normally because this is not a Code-spawned
 		// debug session.
-		if (testCoordinator) {
+		if (testCoordinator)
 			this.on("dart.testNotification", (e: DebugSessionCustomEvent) => testCoordinator.handleDebugSessionCustomEvent(this.currentSession!.id, this.currentSession!.configuration.dartCodeDebugSessionID as string | undefined, e.event, e.body));
-			this.on("terminated", () => {
-				// Sometimes when we get failures on CI, it seems like the errors here (if this happened before launch() completed)
-				// will mask the real errors and we won't get them. I can't repro this locally (I always see failures printed above
-				// this error), but I also don't know for what reason they are failing (the logs show that the debug session has not
-				// launched).
-				if (!this.currentSession)
-					return;
-				testCoordinator.handleDebugSessionEnd(this.currentSession.id, this.currentSession.configuration.dartCodeDebugSessionID as string | undefined);
-			});
+	}
+
+	private handleSessionEnd(): void {
+		if (this.hasEndedSession || !this.currentSession)
+			return;
+		this.hasEndedSession = true;
+		const session = this.currentSession;
+		for (const tracker of this.currentTrackers) {
+			if (tracker.onWillStopSession)
+				tracker.onWillStopSession();
 		}
+		this.testCoordinator?.handleDebugSessionEnd(session.id, session.configuration.dartCodeDebugSessionID as string | undefined);
+		this.debugCommands.handleDebugSessionEnd(session);
+		privateApi?.testController?.handleDebugSessionEnd(session);
+	}
+
+	public override stopAdapter(): Promise<void> {
+		this._isStopping = true;
+		this.stoppingAdapterPromise ??= (async () => {
+			try {
+				const proc = this.adapterProcess;
+				if (proc)
+					await killProcessTree(proc, { isProcessGroupLeader: this.isProcessGroupLeader });
+			} finally {
+				await super.stopAdapter();
+				this.handleSessionEnd();
+			}
+		})();
+		return this.stoppingAdapterPromise;
 	}
 
 	public send<T extends DebugProtocol.Response>(command: string, args?: unknown): Promise<T> {
@@ -113,6 +264,8 @@ export class DartDebugClient extends DebugClient {
 
 	public start(port?: number): Promise<void> {
 		this.hasStarted = true;
+		this._isStopping = false;
+		this.stoppingAdapterPromise = undefined;
 		if (port)
 			throw new Error("Do not provide a port to DartDebugClient.start!");
 		return super.start();
@@ -178,20 +331,9 @@ export class DartDebugClient extends DebugClient {
 					tracker.onWillStartSession();
 			}
 		}
-		this.on("terminated", () => {
-			for (const tracker of this.currentTrackers) {
-				if (tracker.onWillStopSession)
-					tracker.onWillStopSession();
-			}
-		});
 
+		this.hasEndedSession = false;
 		this.debugCommands.handleDebugSessionStart(currentSession);
-		this.waitForEvent("terminated", "for handleDebugSessionEnd", tenMinutesInMs)
-			.then(() => {
-				this.debugCommands.handleDebugSessionEnd(currentSession);
-				privateApi.testController?.handleDebugSessionEnd(currentSession);
-			})
-			.catch((e) => console.error(`Error while waiting for termination: ${e}`));
 
 		// We override the base method to swap for attachRequest when required, so that
 		// all the existing methods that provide useful functionality but assume launching

@@ -43,7 +43,7 @@ export class DebugClient extends ProtocolClient {
 	private _executable: string | undefined;
 	private _args: string[] | undefined;
 	private _adapterProcess?: cp.ChildProcess;
-	private _isStopping = false;
+	protected _isStopping = false;
 	private _spawnOptions?: cp.SpawnOptionsWithoutStdio;
 	private _enableStderr: boolean;
 	private _debugType: string;
@@ -146,20 +146,19 @@ export class DebugClient extends ProtocolClient {
 	public stop(): Promise<void> {
 		this._isStopping = true;
 		if (!this._socket && (!this._adapterProcess || this._adapterProcess.exitCode !== null || this._adapterProcess.signalCode !== null || this._adapterProcess.stdin?.destroyed || this._adapterProcess.stdin?.writableEnded)) {
-			this.stopAdapter();
-			return Promise.resolve();
+			return Promise.resolve(this.stopAdapter());
 		}
 
 		return this.disconnectRequest().then(() => {
-			this.stopAdapter();
+			return this.stopAdapter();
 		}).catch(() => {
-			this.stopAdapter();
+			return this.stopAdapter();
 		});
 	}
 
 	public get adapterProcess(): cp.ChildProcess | undefined { return this._adapterProcess; }
 
-	public stopAdapter() {
+	public stopAdapter(): Promise<void> | void {
 		this._isStopping = true;
 		if (this._adapterProcess) {
 			if (this._adapterProcess.exitCode === null && this._adapterProcess.signalCode === null)

@@ -34,6 +34,73 @@ export async function startDebugger(dc: DartDebugClient, script?: Uri | string, 
 	return config satisfies DebugConfiguration & DartVsCodeLaunchArgs & DebugProtocol.LaunchRequestArguments;
 }
 
+export interface CleanableDebugClient {
+	hasStarted: boolean;
+	hasTerminated: boolean;
+	on(event: "terminated", listener: () => void): unknown;
+	terminateRequest(): Promise<unknown>;
+	stop(): Promise<unknown>;
+	stopAdapter(): Promise<unknown> | void;
+}
+
+export async function terminateAndCleanupDebugClient(
+	dc: CleanableDebugClient,
+	debuggerType: DebuggerType,
+	testResult?: "failed" | "passed" | "pending",
+	terminateTimeoutSeconds = 50,
+): Promise<void> {
+	if (!dc.hasStarted) {
+		logger.info(`Skipping shutdown because it never started`);
+		return;
+	}
+	let terminateError: Error | undefined;
+	if (!dc.hasTerminated) {
+		// Wait for a terminated event with a timeout.
+		const terminatedEvent = new Promise<void>((resolve) => dc.on("terminated", resolve));
+		try {
+			dc.terminateRequest().catch((e) => logger.warn(e));
+			// Tests may require a second terminateRequest because they first print "waiting for test to finish...".
+			if (debuggerType === DebuggerType.DartTest || debuggerType === DebuggerType.FlutterTest || debuggerType === DebuggerType.WebTest) {
+				await Promise.race([delay(300), terminatedEvent]);
+				// If we still hasn't terminated, send the second.
+				if (!dc.hasTerminated) {
+					dc.terminateRequest().catch((e) => logger.warn(e));
+					await Promise.race([delay(300), terminatedEvent]);
+				}
+			}
+		} catch (e) {
+			logger.warn(e);
+		}
+		try {
+			await withTimeout(terminatedEvent, "Timed out terminating and cleaning up!", terminateTimeoutSeconds);
+		} catch (e) {
+			terminateError = e instanceof Error ? e : new Error(String(e));
+			logger.error(`Error terminating debug adapter: ${String(e)}`);
+		}
+	}
+
+	if (terminateError) {
+		// Force-kill the hung adapter (and its process tree) instead of sending
+		// disconnectRequest, which may also hang.
+		try {
+			await dc.stopAdapter();
+		} catch (e) {
+			logger.warn(e);
+		}
+	} else {
+		try {
+			dc.stop().catch((e) => logger.warn(e));
+		} catch (e) {
+			logger.warn(e);
+		}
+	}
+
+	// Only fail the cleanup hook if the test itself passed; otherwise preserve the original
+	// test failure and allow Mocha retries to continue without aborting the suite.
+	if (terminateError && testResult === "passed")
+		throw terminateError;
+}
+
 export function createDebugClient(debuggerType: DebuggerType) {
 	const descriptor = privateApi.debugAdapterDescriptorFactory.descriptorForType(debuggerType);
 	const trackerFactories = privateApi.trackerFactories as DebugAdapterTrackerFactory[];
@@ -56,37 +123,7 @@ export function createDebugClient(debuggerType: DebuggerType) {
 
 	dc.defaultTimeout = 120000;
 	const thisDc = dc;
-	defer("Terminate and clean up debug client/adapter", async () => {
-		if (!thisDc.hasStarted) {
-			privateApi.logger.info(`Skipping shutdown because it never started`);
-			return;
-		}
-		if (!thisDc.hasTerminated) {
-			// Wait for a terminated event with a timeout.
-			const terminatedEvent = new Promise((resolve) => thisDc.on("terminated", resolve));
-			try {
-				thisDc.terminateRequest().catch((e) => logger.warn(e));
-				// Tests may require a second terminateRequest because they first print "waiting for test to finish...".
-				if (debuggerType === DebuggerType.DartTest || debuggerType === DebuggerType.FlutterTest || debuggerType === DebuggerType.WebTest) {
-					await Promise.race([delay(300), terminatedEvent]);
-					// If we still hasn't termianted, send the second.
-					if (!thisDc.hasTerminated) {
-						thisDc.terminateRequest().catch((e) => logger.warn(e));
-						await Promise.race([delay(300), terminatedEvent]);
-					}
-				}
-			} catch (e) {
-				logger.warn(e);
-			}
-			await withTimeout(terminatedEvent, "Timed out terminating and cleaning up!", 50);
-		}
-
-		try {
-			thisDc.stop().catch((e) => logger.warn(e));
-		} catch (e) {
-			logger.warn(e);
-		}
-	});
+	defer("Terminate and clean up debug client/adapter", (testResult) => terminateAndCleanupDebugClient(thisDc, debuggerType, testResult));
 	return thisDc;
 }
 
