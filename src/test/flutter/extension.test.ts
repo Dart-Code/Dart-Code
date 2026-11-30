@@ -60,9 +60,11 @@ describe("extension", () => {
 	it("installed and activated the Flutter extension", async () => {
 		await activateWithoutAnalysis();
 		assert.equal(hasFlutterExtension, true);
-		const flutterExt = vs.extensions.getExtension(flutterExtensionIdentifier);
+		const flutterExt = vs.extensions.getExtension<void>(flutterExtensionIdentifier);
 		assert.ok(flutterExt, "Expected Flutter extension to be installed");
 		await waitForResult(() => flutterExt.isActive, "Expected Flutter extension to activate");
+		// Calling activate() reuses the existing activation result and rejects if Flutter's activate() threw.
+		await flutterExt.activate();
 		await waitForResult(() => /^Flutter extension: .+ \(activated\)$/m.test(privateApi.getLogHeader()), "Expected log header to show Flutter extension as activated");
 	});
 });
