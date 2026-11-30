@@ -492,16 +492,13 @@ export class LspAnalyzer extends Analyzer {
 			middleware,
 			outputChannelName: "LSP",
 			revealOutputChannelOn: ls.RevealOutputChannelOn.Never,
-			textSynchronization: {
-				// Prevent sending didOpen/didClose events for "fake" opens, like
-				// when holding Ctrl and hovering a symbol that shows a preview.
-				// VS Code fires open/close events whenever it opens the model for
-				// reading, not only when the user opens the file. The server only
-				// cares about the latter.
-				// TODO(dantup): Consider putting this back once we've diagnosed
-				// https://github.com/Dart-Code/Dart-Code/issues/6088
-				// delayOpenNotifications: true,
-			},
+			// We intentionally do not enable `textSynchronization.delayOpenNotifications`.
+			// Although it avoids sending didOpen/didClose notifications for transient opens
+			// (such as Ctrl+hover previews), it has had ordering races in vscode-languageclient
+			// and appears rarely used by other extensions. Its main benefit was with
+			// `dart.onlyAnalyzeProjectsWithOpenFiles` (which is being deprecated), so the small
+			// performance benefit is not worth the ongoing risk of bugs and races.
+			// https://github.com/Dart-Code/Dart-Code/issues/6088
 			uriConverters: {
 				// Don't just use "converters" here because LSP doesn't bind "this".
 				code2Protocol: (uri) => converters.code2Protocol(uri),
