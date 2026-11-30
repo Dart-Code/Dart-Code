@@ -1,10 +1,24 @@
 import { strict as assert } from "assert";
 import * as path from "path";
+import * as semver from "semver";
 import * as vs from "vscode";
 import { flutterExtensionIdentifier } from "../../shared/constants";
 import { Sdks } from "../../shared/interfaces";
 import { fsPath } from "../../shared/utils/fs";
-import { activateWithoutAnalysis, ext, extApi, logger, privateApi, validateExpectedEnv } from "../helpers";
+import { hasFlutterExtension, readJson } from "../../shared/vscode/extension_utils";
+import { activateWithoutAnalysis, ext, extApi, logger, privateApi, repoRoot, validateExpectedEnv } from "../helpers";
+
+interface ExtensionManifest {
+	version?: string;
+	publisher?: string;
+	engines?: {
+		vscode?: string;
+	};
+}
+
+interface RootPackageJson {
+	devDependencies?: Record<string, string>;
+}
 
 describe("test environment", () => {
 	it("has opened the correct folder", () => {
@@ -60,13 +74,15 @@ describe("extension", () => {
 		await activateWithoutAnalysis();
 		assert.equal(privateApi.testController?.controller.label, "Dart");
 	});
+	it("did not load the Flutter extension", async () => {
+		await activateWithoutAnalysis();
+		assert.equal(hasFlutterExtension, false);
+		assert.equal(vs.extensions.getExtension(flutterExtensionIdentifier), undefined);
+	});
 	it("includes Flutter extension status in the log header", async () => {
 		await activateWithoutAnalysis();
 		const logHeader = privateApi.getLogHeader();
-		if (vs.extensions.getExtension(flutterExtensionIdentifier))
-			assert.match(logHeader, /^Flutter extension: .+ \((?:not )?activated\)$/m);
-		else
-			assert.match(logHeader, /^Flutter extension: not installed$/m);
+		assert.match(logHeader, /^Flutter extension: not installed$/m);
 	});
 	it("declares commandPalette entries with when conditions for all non-global commands", () => {
 		const packageJson = ext.packageJSON as {
@@ -103,5 +119,45 @@ describe("extension", () => {
 			.filter((m) => m.command.startsWith("_") && m.when !== "false")
 			.map((m) => m.command);
 		assert.deepStrictEqual(visibleInternalCommands, []);
+	});
+});
+
+describe("extension manifests", () => {
+	it("keeps Dart and Flutter manifests in sync as pure manifests", () => {
+		const dartManifest = readJson(path.join(repoRoot, "extensions", "dart", "package.json")) as ExtensionManifest;
+		const flutterManifest = readJson(path.join(repoRoot, "extensions", "flutter", "package.json")) as ExtensionManifest;
+
+		assert.ok(dartManifest.version);
+		assert.ok(dartManifest.publisher);
+		assert.ok(dartManifest.engines?.vscode);
+		assert.equal(flutterManifest.version, dartManifest.version);
+		assert.equal(flutterManifest.publisher, dartManifest.publisher);
+		assert.equal(flutterManifest.engines?.vscode, dartManifest.engines.vscode);
+
+		const disallowedFields = ["scripts", "dependencies", "devDependencies", "optionalDependencies", "overrides"];
+		for (const [name, manifest] of [["dart", dartManifest], ["flutter", flutterManifest]] as const) {
+			for (const field of disallowedFields)
+				assert.equal(field in manifest, false, `Expected extensions/${name}/package.json not to declare "${field}"`);
+		}
+	});
+
+	it("has compatible @types/vscode and engines.vscode versions", () => {
+		const dartManifest = readJson(path.join(repoRoot, "extensions", "dart", "package.json")) as ExtensionManifest;
+		const rootPackageJson = readJson(path.join(repoRoot, "package.json")) as RootPackageJson;
+
+		const vscodeEngineRange = dartManifest.engines?.vscode;
+		const vscodeTypesRange = rootPackageJson.devDependencies?.["@types/vscode"];
+		assert.ok(vscodeEngineRange, "Expected engines.vscode in extensions/dart/package.json");
+		assert.ok(vscodeTypesRange, "Expected @types/vscode in root package.json devDependencies");
+		assert.ok(vscodeTypesRange.startsWith("~"), `Expected @types/vscode range "${vscodeTypesRange}" to start with "~"`);
+
+		const engineMin = semver.minVersion(vscodeEngineRange);
+		const typesMin = semver.minVersion(vscodeTypesRange);
+		assert.ok(engineMin, `Could not parse engines.vscode minVersion from "${vscodeEngineRange}"`);
+		assert.ok(typesMin, `Could not parse @types/vscode minVersion from "${vscodeTypesRange}"`);
+		assert.ok(
+			typesMin.major < engineMin.major || (typesMin.major === engineMin.major && typesMin.minor <= engineMin.minor),
+			`@types/vscode (${typesMin.version}) must not exceed engines.vscode (${engineMin.version}) major.minor`,
+		);
 	});
 });

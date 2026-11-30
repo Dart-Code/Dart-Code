@@ -60,10 +60,10 @@ Running Dart Code from source is relatively straight forward. You should:
 3. Run `git submodule init` and `git submodule update` to fetch submodules that contain Flutter images
 4. Open the repository root folder in Visual Studio Code
 5. Run the **Dart: Get Packages** command to fetch packages for the nested integration test projects
-6. Ensure "Extension" is selected in the Debug side bar
+6. Ensure **Extensions** (or **Extension (Dart only)** to test without the Flutter extension) is selected in the Debug side bar
 7. Press `F5`
 
-This will compile Dart Code and launch the Code **Extension Development Host** - an instance of VS Code running the locally compiled extension. In the original VS Code instance you should be able to add breakpoints in the Dart Code source code and hit them by using Dart Code in the extension development host. If you make code changes you'll want to click the `Restart` button in the standard instance (or press `Ctrl+Shift+F5`) in order to reload changes.
+The **Extensions** configuration compiles and launches both the Dart (`extensions/dart`) and Flutter (`extensions/flutter`) extensions together in the **Extension Development Host**. To debug the Dart extension in isolation (for example, reproducing issues where the Flutter extension is not installed), select **Extension (Dart only)** instead, which loads only `extensions/dart` and disables `Dart-Code.flutter`. In the original VS Code instance you should be able to add breakpoints in either extension's source code and hit them in the Extension Development Host. If you make code changes you'll want to click the `Restart` button in the standard instance (or press `Ctrl+Shift+F5`) in order to reload changes.
 
 ## Automated Tests
 
