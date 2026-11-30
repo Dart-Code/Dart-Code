@@ -444,7 +444,7 @@ jobs:
 
       # If any step fails after an extension has already been published to the VS Code Marketplace
       # or Open VSX (in a non-dry-run release), log recovery instructions reminding the maintainer
-      # that the job can be safely re-run because both publish steps ignore duplicate versions.
+      # that the job can be safely re-run because all publish steps ignore duplicate versions.
       - name: Print retry instructions on failure
         if: failure() && inputs.dry_run != true && (steps.publish_dart_vscode.outcome == 'success' || steps.publish_flutter_vscode.outcome == 'success' || steps.publish_dart_openvsx.outcome == 'success' || steps.publish_flutter_openvsx.outcome == 'success')
         env:
