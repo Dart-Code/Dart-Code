@@ -202,6 +202,22 @@ jobs:
       - name: npm build
         run: npm run build
 
+      - name: Package extensions (smoke check)
+        if: matrix.bot == 'misc' && matrix.os == 'ubuntu-latest'
+        # Verify both extensions package cleanly with vsce before test:with-coverage
+        # instruments extensions/*/out/dist (catches manifest, entry point, icon/license,
+        # and .vscodeignore regressions on PRs without requiring submodules).
+        shell: bash
+        run: |
+          for ext in dart flutter; do
+            (cd "extensions/$ext" && ../../node_modules/.bin/vsce package --no-dependencies -o "$RUNNER_TEMP/$ext.vsix")
+            if [ ! -s "$RUNNER_TEMP/$ext.vsix" ]; then
+              echo "::error::Expected VSIX '$RUNNER_TEMP/$ext.vsix' was not created or is empty."
+              exit 1
+            fi
+            rm -f "$RUNNER_TEMP/$ext.vsix"
+          done
+
       - name: npm build-tests
         if: env.RUN_TESTS != 'true'
         run: npm run build-tests
@@ -379,6 +395,7 @@ jobs:
             ./extensions/**/*.ts
             ./src/**/*.ts
             ./*.md
+            ./docs/**/*.md
             ./extensions/**/*.md
             ./**/*.license
             ./extensions/*/package.json

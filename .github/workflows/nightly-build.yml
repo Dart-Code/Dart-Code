@@ -13,7 +13,7 @@ jobs:
 
   build:
 
-    name: "Package Extension"
+    name: "Package Extensions"
     runs-on: ubuntu-latest
 
     steps:
@@ -37,22 +37,42 @@ jobs:
         run: npm run vscode:prepublish
 
       - name: set version
+        id: version
         run: |
-          CURRENT_VERSION=$(node -p -e "require('./extensions/dart/package.json').version")
-          NEW_VERSION="$CURRENT_VERSION.$(date +%F)"
+          CURRENT_VERSION=$(node -p "require('./extensions/dart/package.json').version ?? ''")
+          FLUTTER_VERSION=$(node -p "require('./extensions/flutter/package.json').version ?? ''")
+          if [ -z "$CURRENT_VERSION" ] || [ "$CURRENT_VERSION" != "$FLUTTER_VERSION" ]; then
+            echo "::error::Version mismatch between extensions/dart/package.json ('$CURRENT_VERSION') and extensions/flutter/package.json ('$FLUTTER_VERSION')."
+            exit 1
+          fi
+          NEW_VERSION="$CURRENT_VERSION.$(date -u +%F)"
           npm --prefix extensions/dart version "$NEW_VERSION" --no-git-tag-version
+          npm --prefix extensions/flutter version "$NEW_VERSION" --no-git-tag-version
+          echo "new_version=$NEW_VERSION" >> "$GITHUB_OUTPUT"
 
       - name: vsce package
-        # extensions/dart/package.json is a pure manifest whose runtime dependencies
+        # extensions/*/package.json are pure manifests whose runtime dependencies
         # live in the root workspace package.json and are bundled by Webpack, so pass
         # --no-dependencies to skip vsce's unnecessary `npm list` check.
-        run: (cd extensions/dart && ../../node_modules/.bin/vsce package --no-dependencies -o ../..)
+        env:
+          NEW_VERSION: ${{ steps.version.outputs.new_version }}
+        run: |
+          (cd extensions/dart && ../../node_modules/.bin/vsce package --no-dependencies -o ../..)
+          (cd extensions/flutter && ../../node_modules/.bin/vsce package --no-dependencies -o ../..)
+          for vsix in "dart-code-$NEW_VERSION.vsix" "flutter-$NEW_VERSION.vsix"; do
+            if [ ! -s "$vsix" ]; then
+              echo "::error::Expected VSIX '$vsix' was not created or is empty."
+              exit 1
+            fi
+          done
 
       - name: Store vsix
         uses: actions/upload-artifact@v7
         with:
           name: nightly-build-vsix
-          path: "*.vsix"
+          path: |
+            dart-code-${{ steps.version.outputs.new_version }}.vsix
+            flutter-${{ steps.version.outputs.new_version }}.vsix
           if-no-files-found: error
 
 
