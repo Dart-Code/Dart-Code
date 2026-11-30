@@ -7,6 +7,7 @@ coverage:
         threshold: 0.5
         paths:
           - "extensions/dart/src/extension"
+          - "extensions/flutter/src"
           - "src/shared"
         # Only report on PRs, as master commits are merge queue groups.
         only_pulls: true
@@ -18,6 +19,7 @@ coverage:
         threshold: 30
         paths:
           - "extensions/dart/src/extension"
+          - "extensions/flutter/src"
           - "src/shared"
         # Only report on PRs, as master commits are merge queue groups.
         only_pulls: true

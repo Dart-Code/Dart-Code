@@ -17,6 +17,7 @@
 *.vsix
 **/.git
 **/.gitattributes
+**/.gitignore
 **/*.map
 AGENTS.md
 codecov.yml

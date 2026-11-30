@@ -7,7 +7,9 @@ const restrictedExtensionImportPatterns = [
 		"group": [
 			"**/../extension/**",
 			"**/../dart/src/extension/**",
+			"**/../flutter/src/**",
 			"**/extensions/*/src/extension/**",
+			"**/extensions/flutter/src/**",
 		],
 		"message": "Do not import extension code because the extension packing will mean duplicate definitions and state."
 	},
@@ -239,6 +241,7 @@ export default defineConfig([
 		files: ["**/*.ts"],
 		ignores: [
 			"extensions/dart/src/extension/**",
+			"extensions/flutter/src/**",
 			"src/test/**",
 			"**/vscode/**",
 		],

@@ -1,8 +1,8 @@
 import * as vs from "vscode";
+import { PublicDartExtensionApi } from "../../../../src/shared/vscode/extension_api";
 
 export class SdkCommands {
-	// TODO: Find an easy way to share the API signature class.
-	constructor(context: vs.ExtensionContext, private dartExtensionApi: any) {
+	constructor(context: vs.ExtensionContext, private dartExtensionApi: PublicDartExtensionApi) {
 
 		// context.subscriptions.push(vs.commands.registerCommand("flutter.createSampleProject",
 		// 	(_) => this.runFunctionIfSupported(dartExtensionApi.flutterCreateSampleProject)));
@@ -14,10 +14,10 @@ export class SdkCommands {
 			return undefined;
 		}
 
-		return f();
+		return await f();
 	}
 
 	private showApiMismatchError(): void {
-		vs.window.showErrorMessage("The installed version of the Dart extension does not support this feature.");
+		void vs.window.showErrorMessage("The installed version of the Dart extension does not support this feature.");
 	}
 }
