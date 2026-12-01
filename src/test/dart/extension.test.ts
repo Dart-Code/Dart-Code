@@ -14,6 +14,13 @@ interface ExtensionManifest {
 	engines?: {
 		vscode?: string;
 	};
+	activationEvents?: string[];
+	contributes?: {
+		commands?: Array<{ command: string }>;
+		menus?: {
+			commandPalette?: Array<{ command: string; when?: string }>;
+		};
+	};
 }
 
 interface RootPackageJson {
@@ -106,9 +113,6 @@ describe("extension", () => {
 		const allowedGlobalCommands = new Set([
 			"dart.createProject",
 			"dart.generateDiagnosticReport",
-			"flutter.createProject",
-			"flutter.doctor",
-			"flutter.upgrade",
 		]);
 		const missingWhen = commandPaletteEntries
 			.filter((m) => !m.when && !allowedGlobalCommands.has(m.command))
@@ -159,5 +163,29 @@ describe("extension manifests", () => {
 			typesMin.major < engineMin.major || (typesMin.major === engineMin.major && typesMin.minor <= engineMin.minor),
 			`@types/vscode (${typesMin.version}) must not exceed engines.vscode (${engineMin.version}) major.minor`,
 		);
+	});
+
+	it("declares pre-activation global Flutter commands only in the Flutter manifest", () => {
+		const dartManifest = readJson(path.join(repoRoot, "extensions", "dart", "package.json")) as ExtensionManifest;
+		const flutterManifest = readJson(path.join(repoRoot, "extensions", "flutter", "package.json")) as ExtensionManifest;
+
+		const dartActivationEvents = new Set(dartManifest.activationEvents ?? []);
+		const dartCommands = new Set((dartManifest.contributes?.commands ?? []).map((c) => c.command));
+		const dartCommandPalette = new Map((dartManifest.contributes?.menus?.commandPalette ?? []).map((m) => [m.command, m]));
+		const flutterCommands = new Set((flutterManifest.contributes?.commands ?? []).map((c) => c.command));
+		const flutterCommandPalette = new Map((flutterManifest.contributes?.menus?.commandPalette ?? []).map((m) => [m.command, m]));
+
+		for (const command of ["flutter.createProject", "flutter.doctor", "flutter.upgrade"]) {
+			assert.equal(flutterCommands.has(command), true, `Expected extensions/flutter/package.json to declare "${command}"`);
+			assert.equal(flutterCommandPalette.has(command), false, `Expected extensions/flutter/package.json not to hide or duplicate "${command}" in commandPalette`);
+			assert.equal(dartCommands.has(command), false, `Expected extensions/dart/package.json not to declare "${command}"`);
+			assert.equal(dartCommandPalette.has(command), false, `Expected extensions/dart/package.json not to list "${command}" in commandPalette`);
+			assert.equal(dartActivationEvents.has(`onCommand:${command}`), true, `Expected extensions/dart/package.json to declare activationEvent "onCommand:${command}"`);
+		}
+
+		for (const sidebarCommand of ["flutter.createProject.sidebar", "flutter.doctor.sidebar"]) {
+			assert.equal(dartCommands.has(sidebarCommand), true, `Expected extensions/dart/package.json to keep "${sidebarCommand}"`);
+			assert.equal(dartCommandPalette.get(sidebarCommand)?.when, "false", `Expected extensions/dart/package.json to keep "${sidebarCommand}" hidden from commandPalette`);
+		}
 	});
 });

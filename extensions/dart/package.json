@@ -59,7 +59,10 @@
 		"workspaceContains:*/*/*.dart",
 		"workspaceContains:dart.create",
 		"workspaceContains:flutter.create",
+		"onCommand:flutter.createProject",
 		"onCommand:_dart.flutter.createSampleProject",
+		"onCommand:flutter.doctor",
+		"onCommand:flutter.upgrade",
 		"onTaskType:dart",
 		"onTaskType:flutter",
 		"onUri",
@@ -113,11 +116,6 @@
 				"command": "dart.toggleShowTodos",
 				"title": "Toggle Show TODOs",
 				"category": "Dart"
-			},
-			{
-				"command": "flutter.createProject",
-				"title": "Create New Project",
-				"category": "Flutter"
 			},
 			{
 				"command": "flutter.createProject.sidebar",
@@ -477,20 +475,10 @@
 				"category": "Flutter"
 			},
 			{
-				"command": "flutter.doctor",
-				"title": "Run Flutter Doctor",
-				"category": "Flutter"
-			},
-			{
 				"command": "flutter.doctor.sidebar",
 				"title": "Run Flutter Doctor",
 				"category": "Flutter",
 				"icon": "$(tasklist)"
-			},
-			{
-				"command": "flutter.upgrade",
-				"title": "Run Flutter Upgrade",
-				"category": "Flutter"
 			},
 			{
 				"command": "flutter.toggleDebugPainting",
@@ -819,9 +807,6 @@
 		"menus": {
 			"commandPalette": [
 				{
-					"command": "flutter.createProject"
-				},
-				{
 					"command": "flutter.createProject.sidebar",
 					"when": "false"
 				},
@@ -1060,14 +1045,8 @@
 					"when": "dart-code:anyFlutterProjectLoaded"
 				},
 				{
-					"command": "flutter.doctor"
-				},
-				{
 					"command": "flutter.doctor.sidebar",
 					"when": "false"
-				},
-				{
-					"command": "flutter.upgrade"
 				},
 				{
 					"command": "flutter.toggleDebugPainting",
