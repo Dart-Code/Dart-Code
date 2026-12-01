@@ -9,6 +9,7 @@ import { getTestSuites } from "./test_runner";
 import { VsCodeTestCache } from "./vscode_test_cache";
 
 let exitCode = 0;
+let ranAnyTests = false;
 const cwd = process.cwd();
 const testEnv = Object.create(process.env) as NodeJS.Dict<string>;
 const ideOverrideEnv = process.env.BOT?.includes("-") ? process.env.BOT?.split("-").pop() : undefined;
@@ -27,9 +28,11 @@ async function runTests(testFolderName: string, workspaceFolder: string, { inclu
 	const testFolder = path.join(dartExtDir, "out", "src", "test", testFolderName);
 	const files = await getTestSuites(testFolder, testFilterArgs);
 	if (!files.length) {
-		console.warn(`No tests found, skipping!`);
+		if (!testFilterArgs.length)
+			console.warn(`No tests found in "${testFolderName}", skipping!`);
 		return;
 	}
+	ranAnyTests = true;
 
 	console.log("\n\n");
 	console.log(`Starting "${testFolderName}" tests folder in workspace "${workspaceFolder}"...`);
@@ -226,6 +229,8 @@ async function runAllTests(): Promise<void> {
 				exitCode = 1;
 			}
 		}
+		if (!ranAnyTests && testFilterArgs.length > 0)
+			console.warn(`No tests matched filter(s): ${testFilterArgs.join(", ")}`);
 	} catch (e) {
 		exitCode = 1;
 		console.error(e);
