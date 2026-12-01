@@ -357,9 +357,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Run Lychee Link Checker
+      - name: Run Lychee Link Checker (Code & Manifests)
         uses: lycheeverse/lychee-action@v2
         with:
+          output: lychee/out-code.md
           # TODO: Remove `--accept 100..=103,200..=299,503,504` (and re-evaluate
           # retry/concurrency flags if needed) once a Lychee release containing
           # the 5xx retry fix ships and lychee-action@v2 updates to it (v0.24.2
@@ -368,7 +369,8 @@ jobs:
           # Fix PR: https://github.com/lycheeverse/lychee/pull/2324
           # Fix commit: https://github.com/lycheeverse/lychee/commit/cad188298b6b0594f5d3a377810016ecec14e540
           # Release PR: https://github.com/lycheeverse/lychee/pull/2217
-          # Exclude example/ephemeral Cloud Workstations URLs (e.g. in extensions/dart/src/extension/views/shared.ts).
+          # Exclude synthetic `file://` URIs in tests/source and example/ephemeral
+          # Cloud Workstations URLs (e.g. in extensions/dart/src/extension/views/shared.ts).
           args: >
             --root-dir ./
             --accept 100..=103,200..=299,503,504
@@ -378,10 +380,22 @@ jobs:
             --exclude 'cloudworkstations\.dev'
             ./extensions/**/*.ts
             ./src/**/*.ts
-            ./*.md
-            ./extensions/**/*.md
             ./**/*.license
             ./extensions/*/package.json
+
+      - name: Run Lychee Link Checker (Markdown)
+        uses: lycheeverse/lychee-action@v2
+        with:
+          output: lychee/out-markdown.md
+          # Omit `--exclude "^file://"` here so relative file links in Markdown docs
+          # (which Lychee resolves to `file://` URLs under `--root-dir ./`) are verified.
+          args: >
+            --root-dir ./
+            --accept 100..=103,200..=299,503,504
+            --exclude-all-private
+            ./*.md
+            ./docs/**/*.md
+            ./extensions/**/*.md
 
   # A single action based on the test outcome that can be used
   # as a required status check. link_check is intentionally excluded
