@@ -172,11 +172,13 @@ describe("extension manifests", () => {
 		const dartActivationEvents = new Set(dartManifest.activationEvents ?? []);
 		const dartCommands = new Set((dartManifest.contributes?.commands ?? []).map((c) => c.command));
 		const dartCommandPalette = new Map((dartManifest.contributes?.menus?.commandPalette ?? []).map((m) => [m.command, m]));
+		const flutterActivationEvents = new Set(flutterManifest.activationEvents ?? []);
 		const flutterCommands = new Set((flutterManifest.contributes?.commands ?? []).map((c) => c.command));
 		const flutterCommandPalette = new Map((flutterManifest.contributes?.menus?.commandPalette ?? []).map((m) => [m.command, m]));
 
 		for (const command of ["flutter.createProject", "flutter.doctor", "flutter.upgrade"]) {
 			assert.equal(flutterCommands.has(command), true, `Expected extensions/flutter/package.json to declare "${command}"`);
+			assert.equal(flutterActivationEvents.has(`onCommand:${command}`), false, `Expected extensions/flutter/package.json not to duplicate implicit activationEvent "onCommand:${command}"`);
 			assert.equal(flutterCommandPalette.has(command), false, `Expected extensions/flutter/package.json not to hide or duplicate "${command}" in commandPalette`);
 			assert.equal(dartCommands.has(command), false, `Expected extensions/dart/package.json not to declare "${command}"`);
 			assert.equal(dartCommandPalette.has(command), false, `Expected extensions/dart/package.json not to list "${command}" in commandPalette`);
