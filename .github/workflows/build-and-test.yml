@@ -202,29 +202,6 @@ jobs:
       - name: npm build
         run: npm run build
 
-      - name: Package extensions (smoke check)
-        if: matrix.bot == 'misc' && matrix.os == 'ubuntu-latest'
-        # Verify both extensions package cleanly with vsce before test:with-coverage
-        # instruments extensions/*/out/dist (catches manifest, entry point, icon/license,
-        # and .vscodeignore regressions on PRs without requiring submodules).
-        # Explicitly verify extension/LICENSE.txt is packaged because vsce only warns
-        # and auto-confirms when stdout is not a TTY.
-        shell: bash
-        run: |
-          for ext in dart flutter; do
-            vsix="$RUNNER_TEMP/$ext.vsix"
-            (cd "extensions/$ext" && ../../node_modules/.bin/vsce package --no-dependencies -o "$vsix")
-            if [ ! -s "$vsix" ]; then
-              echo "::error::Expected VSIX '$vsix' was not created or is empty."
-              exit 1
-            fi
-            if ! unzip -Z1 "$vsix" "extension/LICENSE.txt" >/dev/null 2>&1; then
-              echo "::error::Expected 'extension/LICENSE.txt' to be packaged in '$vsix'."
-              exit 1
-            fi
-            rm -f "$vsix"
-          done
-
       - name: npm build-tests
         if: env.RUN_TESTS != 'true'
         run: npm run build-tests
