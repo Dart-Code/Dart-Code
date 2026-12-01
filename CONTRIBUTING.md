@@ -117,5 +117,5 @@ If an issue appears to be specific to a platform, the appropriate lime **on xxx*
 
 Both the Dart (`extensions/dart`) and Flutter (`extensions/flutter`) extensions are released together in lock-step using the automated [`.github/workflows/release.yml`](.github/workflows/release.yml) GitHub Actions workflow.
 
-- **[Releasing (Step-by-Step Guide)](docs/releasing.md)**: Instructions for triggering pre-releases, stable minor releases, and patch releases, and recovering from failed runs.
+- **[Releasing (Step-by-Step Guide)](docs/releasing.md)**: Instructions for the manual testing checklist, preparing website release notes, triggering pre-releases, stable minor releases, and patch releases, post-release checks, and recovering from failed runs.
 - **[Release Process (Technical Details)](docs/release-process.md)**: Overview of the versioning scheme, workflow steps, safety checks, and Trusted Publishing configuration.

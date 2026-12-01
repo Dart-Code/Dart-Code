@@ -86,12 +86,14 @@ jobs:
       #   expected names ("dart-code" / "flutter"), and matching versions.
       # - Stable releases require an explicit X.Y.Z version input with an EVEN minor version.
       # - Pre-releases use an explicit version input or derive X.(Y-1).YYYYMMDD from X.Y.0-dev
-      #   in extensions/*/package.json, and require an ODD minor version.
+      #   in extensions/*/package.json (using the workflow run's UTC creation date so retries
+      #   across UTC midnight target the same version), and require an ODD minor version.
       # - Verify the release tag (vX.Y.Z) does not already exist.
       # - For '.0' stable releases, also compute the next '-dev' version (X.(Y+2).0-dev).
       - name: Compute and validate version
         id: version
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TYPE: ${{ inputs.release_type }}
           INPUT_VERSION: ${{ inputs.version }}
         run: |
@@ -125,9 +127,19 @@ jobs:
               echo "::error::Cannot auto-calculate pre-release version because extension versions are '$DART_VERSION' (expected 'X.Y.0-dev'). Update extensions/*/package.json or provide an explicit version input."
               exit 1
             fi
+            DEV_MAJOR="${BASH_REMATCH[1]}"
+            DEV_MINOR="${BASH_REMATCH[2]}"
             # Subtract 1 from the even '-dev' minor version in extensions/*/package.json to get the
-            # odd pre-release minor version, and use today's UTC date (YYYYMMDD) as the patch number.
-            VERSION="${BASH_REMATCH[1]}.$(( ${BASH_REMATCH[2]} - 1 )).$(date -u +%Y%m%d)"
+            # odd pre-release minor version, and derive the UTC date (YYYYMMDD) from the workflow run's
+            # original creation timestamp so re-running a failed job across UTC midnight targets the
+            # exact same version.
+            RUN_CREATED_AT=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq '.created_at')
+            if [ -z "$RUN_CREATED_AT" ]; then
+              echo "::error::Failed to retrieve workflow run creation timestamp for run $GITHUB_RUN_ID."
+              exit 1
+            fi
+            RUN_DATE=$(date -u -d "$RUN_CREATED_AT" +%Y%m%d)
+            VERSION="${DEV_MAJOR}.$(( DEV_MINOR - 1 )).${RUN_DATE}"
           else
             VERSION="$INPUT_VERSION"
           fi
@@ -379,8 +391,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          git add extensions/dart/package.json extensions/flutter/package.json
-          git commit -m "Publish v$VERSION"
+          git commit -am "Publish v$VERSION"
           git tag "v$VERSION"
           git push origin "refs/tags/v$VERSION"
 
@@ -430,8 +441,7 @@ jobs:
           git checkout -B "$BRANCH_NAME" HEAD~1
           npm --prefix extensions/dart version "$NEXT_DEV_VERSION" --no-git-tag-version
           npm --prefix extensions/flutter version "$NEXT_DEV_VERSION" --no-git-tag-version
-          git add extensions/dart/package.json extensions/flutter/package.json
-          git commit -m "Set version to $NEXT_DEV_VERSION"
+          git commit -am "Set version to $NEXT_DEV_VERSION"
           git push --force origin "HEAD:refs/heads/$BRANCH_NAME"
 
           if ! gh pr view "$BRANCH_NAME" >/dev/null 2>&1; then
