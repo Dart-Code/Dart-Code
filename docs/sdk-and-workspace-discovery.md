@@ -51,7 +51,7 @@ Workspace scanning classifies the open workspace into `WorkspaceContext` with re
 
 ### Path Normalization, Symlinks, and Validation
 
-- **Path expansion and `/bin` probing**: Candidate paths expand `~/` and resolve relative paths against the `.code-workspace` directory (for multi-root workspaces) or first workspace folder, probing both the path and `<path>/bin` before deduplicating.
+- **Path expansion and `/bin` probing**: Candidate paths expand `~/` and resolve relative paths against the `.code-workspace` directory (for multi-root workspaces) or first workspace folder, building and deduplicating `<path>` and `<path>/bin` candidates before probing disk.
 - **Symlinks and package manager init scripts**: Symlinks resolve on the executable (`realpath`), stepping up two levels (`<sdk>/bin/<exe>` → `<sdk>`). If resolving a symlink changes the executable basename (e.g., a `flutter` shim pointing to `snap` or `hermit`), Dart-Code treats it as an init script rather than an SDK root.
 - **Marker checks and custom commands**: Candidate roots must pass SDK marker checks (executable plus SDK-specific artifacts) so system folders like `/usr` (via `/usr/bin/flutter`) never match. `dart.getFlutterSdkCommand` and `dart.getDartSdkCommand` run when a workspace is open and must print an existing path (warning with a settings shortcut on failure). When `dart.flutterSdkPath` (Flutter workspaces) or `dart.sdkPath` (non-Flutter, non-Fuchsia workspaces) is set but another SDK is matched instead, Dart-Code warns that the configured path is invalid.
 
