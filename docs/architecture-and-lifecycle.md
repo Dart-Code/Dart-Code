@@ -70,14 +70,14 @@ Rather than forcing a full VS Code window reload when SDKs, workspace classifica
 
 ### Reload Triggers and Settings Categories
 
-Configuration changes are debounced (`dart.configChangeDebounceDelayMs`, default 2 seconds) and diffed against `getSettingsThatRequireRestart()` in [`extensions/dart/src/extension/extension.ts`](../extensions/dart/src/extension/extension.ts). Four categories require an internal reload:
+Configuration changes are debounced (`dart.configChangeDebounceDelayMs`, default 2 seconds) and diffed against `getSettingsThatRequireRestart()` in [`extensions/dart/src/extension/extension.ts`](../extensions/dart/src/extension/extension.ts) (see that helper for the exact list). Four categories require an automatic internal reload:
 
-- **SDK paths & discovery**: `sdkPath`, `sdkPaths` (list length), `flutterSdkPath`, `flutterSdkPaths` (list length).
-- **Analyzer startup & diagnostics**: `analyzerPath`, `analyzerDiagnosticsPort`, `analyzerVmServicePort`, `analyzerAdditionalArgs`, `analyzerVmAdditionalArgs`.
-- **Log file paths**: `extensionLogFile`, `analyzerLogFile`, `analyzerInstrumentationLogFile`, `analyzerSessionLogFile`, `devToolsLogFile`, `flutterDaemonLogFile`, `flutterWidgetPreviewLogFile`, `toolingDaemonLogFile`.
-- **Activation-time registrations & device startup**: `closingLabels`, `showMainCodeLens`, `showTestCodeLens`, `flutterSelectDeviceWhenConnected`, `flutterAdbConnectOnChromeOs`.
+- **SDK paths & discovery**: Configured Dart/Flutter SDK locations and multi-SDK list lengths (for example, `dart.sdkPath`, `dart.flutterSdkPath`).
+- **Analyzer startup & diagnostics**: Custom analyzer paths, VM/diagnostic ports, and extra server or VM arguments.
+- **Log file paths**: Per-category and analyzer instrumentation/session log files opened during startup.
+- **Activation-time registrations & device startup**: Editor decorations/CodeLenses registered during activation and startup-only device behavior (such as `dart.closingLabels`, `dart.showMainCodeLens`, and `dart.flutterSelectDeviceWhenConnected`).
 
-Settings outside this set (such as `dart.env` / telemetry flags updating `toolEnv`, `dart.showSkippedTests` updating `TestModel`, or `dart.mcpServer*` refreshing MCP definitions) apply dynamically without reloading. If `sdkPath` or `flutterSdkPath` changes within 1.5 seconds of activation, Dart-Code displays a warning with filtered startup logs so users can identify external tools causing restart churn.
+Settings outside `getSettingsThatRequireRestart()` do not trigger an automatic reload: some apply dynamically (such as `dart.env` / telemetry flags updating `toolEnv`, `dart.showSkippedTests` updating `TestModel`, or `dart.mcpServer*` refreshing MCP definitions), whereas other activation-only settings (such as `dart.addSdkToTerminalPath` and startup-only UI or service toggles) require a manual restart to take effect. If `sdkPath` or `flutterSdkPath` changes within 1.5 seconds of activation, Dart-Code displays a warning with filtered startup logs so users can identify external tools causing restart churn.
 
 Non-configuration events that also trigger `_dart.reloadExtension` (directly or via prompt) include workspace folder Flutter/Fuchsia classification changes, `FlutterProjectWatcher`, SDK `version` file updates on disk, interactive SDK locate/clone/upgrade flows, enabling a new Flutter platform, and unrecoverable daemon failures.
 
@@ -88,13 +88,13 @@ Non-configuration events that also trigger `_dart.reloadExtension` (directly or 
 - **DTD**: Does not auto-respawn independently because connected tools and extensions hold its ephemeral WebSocket URI and auth secret. WebSocket closure clears the live connection, settles `connected`, rejects pending requests, and waits 5 seconds before showing a reload prompt (10-minute throttle) so process termination takes precedence; on process exit, its status bar item also becomes a manual reload trigger.
 - **DevTools & Widget Preview**: DevTools clears `devtoolsUrl`, resets its status bar item, and resets `portToBind` to `0` on non-zero exit so a conflicting reused port does not poison future retries. Widget Preview rejects its `previewUrl` promise on exit so pending webviews fail cleanly.
 
-### Bounded `deactivate()` Cleanup
+### Staged Teardown and `deactivate()` Cleanup
 
-`deactivate()` ([`extensions/dart/src/extension/extension.ts`](../extensions/dart/src/extension/extension.ts)) is structured so shutdown and restarts never hang VS Code:
+`deactivate()` ([`extensions/dart/src/extension/extension.ts`](../extensions/dart/src/extension/extension.ts)) performs staged teardown with bounded disposal timeouts for subscriptions and the analyzer:
 
 - Cancels `pendingConfigReloadTimer` and `startupPackageCheck`, and clears `previousSettingsObject` immediately so configuration events firing during teardown cannot schedule a new reload.
-- Clears `extensionApiModel`, then runs `tryCleanup()` in `Promise.allSettled` across command context resets, `LspAnalyzer.dispose()`, `flutterDaemon.shutdown()` (which races `daemon.shutdown` against `processExit`), and per-category file loggers.
-- [`disposeAllAsync()`](../src/shared/utils.ts) bounds async subscription disposal to **3 seconds**. `LspAnalyzer` awaits `clientStartPromise` before calling `client.stop()` while `handleDisposeCleanup()` force-kills the analyzer process after 3 seconds if it has not exited (which also unblocks a stalled startup). `StdIOService.dispose()` terminates tracked `additionalPidsToTerminate` alongside the main child process.
+- Clears `extensionApiModel`, then runs `tryCleanup()` in `Promise.allSettled` across command context resets, `LspAnalyzer.dispose()`, `flutterDaemon.shutdown()`, and per-category file loggers.
+- [`disposeAllAsync()`](../src/shared/utils.ts) bounds `LspAnalyzer.dispose()` and the subsequent `context.subscriptions` disposal (run after `deactivate()` during `_dart.reloadExtension`) to **3 seconds**. `LspAnalyzer` awaits `clientStartPromise` before calling `client.stop()` while `handleDisposeCleanup()` force-kills the analyzer process after 3 seconds if it has not exited (which also unblocks a stalled startup), and `StdIOService.dispose()` terminates tracked `additionalPidsToTerminate` alongside the main child process. By contrast, `flutterDaemon.shutdown()` runs inside `deactivate()` before `context.subscriptions` disposal by racing `daemon.shutdown` against `processExit` without its own timeout if the daemon neither replies nor exits.
 - Waits briefly (100 ms) for log queues to flush; on full shutdown it then closes `logger`, `ringLogger`, and `extensionLog`, whereas on internal restarts (`isRestart = true`) it waits 300 ms before re-activating.
 
 ### State Preserved Across Internal Restarts vs. Persistent Storage
@@ -121,7 +121,7 @@ Build, packaging, and test compilation split the monorepo cleanly along extensio
   - `extensions/dart/out/dist/debug.js` ← [`extensions/dart/src/debug/debug_entry.ts`](../extensions/dart/src/debug/debug_entry.ts) (legacy standalone debug adapter)
   - `extensions/flutter/out/dist/extension.js` ← [`extensions/flutter/src/extension.ts`](../extensions/flutter/src/extension.ts)
   A single Webpack configuration with `ts-loader` (`onlyCompileBundledFiles: true`) shares one TypeScript program and emits one summary per watch cycle, avoiding a `MultiStats` pitfall where VS Code's `$ts-webpack-watch` task matcher completes before reading errors from a second compiler.
-- **Unpacked test compilation ([`tsconfig.json`](../tsconfig.json), [`tsconfig.build.json`](../tsconfig.build.json))**: `npm run build-tests` compiles `src/shared/` and `src/test/` to `extensions/dart/out/src/`, excluding `extensions/dart/src/extension`, `extensions/dart/src/debug`, and `extensions/flutter/src`. Emitting compiled tests inside `extensions/dart/out/` ensures VS Code resolves `require("vscode")` inside tests against `Dart-Code.dart-code`'s extension context.
+- **Unpacked test compilation ([`tsconfig.json`](../tsconfig.json), [`tsconfig.build.json`](../tsconfig.build.json))**: `npm run build-tests` compiles `src/shared/` and `src/test/` unpacked into `extensions/dart/out/` (`extensions/dart/src/extension`, `extensions/dart/src/debug`, and `extensions/flutter/src` are excluded from `tsconfig.build.json` root inputs, though `tsc` still compiles any legacy helper modules in `extensions/dart/src/debug/` directly imported by tests, which ESLint permits while blocking extension imports). Emitting compiled tests inside `extensions/dart/out/` ensures VS Code resolves `require("vscode")` inside tests against `Dart-Code.dart-code`'s extension context.
 - **Local dev and test co-loading ([`.vscode/launch.json`](../.vscode/launch.json), [`src/test/test_all.ts`](../src/test/test_all.ts))**: The default `"Extensions"` launch configuration and Flutter/multi-project test suites pass dual `--extensionDevelopmentPath` arguments to co-load both `extensions/dart` and `extensions/flutter` (exercising real Flutter extension activation, verified by [`src/test/flutter/extension.test.ts`](../src/test/flutter/extension.test.ts)). `"Extension (Dart only)"` and pure-Dart test suites load only `extensions/dart` with `--disable-extension=Dart-Code.flutter` to keep Dart-only behavior tested in isolation.
 
 ### Enforced Import Rules & Multi-Bundle `src/shared/` Invariant
