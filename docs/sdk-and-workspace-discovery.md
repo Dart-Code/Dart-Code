@@ -27,10 +27,10 @@ Project discovery identifies Dart and Flutter project roots within the open work
   - `build/` folders are skipped *unless* they directly contain a `pubspec.yaml`, so generated build outputs are ignored while real Dart packages named `build` (such as `dart-lang/build`) are still discovered.
   - Folders configured in `dart.analysisExcludedFolders` are pruned during traversal.
   - After traversal, `analyzer.exclude` entries from discovered `analysis_options.yaml` files are parsed (whole-folder exclusions only, stripping trailing `/**` and ignoring patterns with remaining wildcards) and used to filter out excluded projects.
-- **Slow-scan progress and cancellation**: If scanning takes longer than 2 seconds, a cancellable progress notification is shown. Cancelling skips un-enumerated candidates while preserving already-enumerated shallow folders and roots, and prevents partial results from being cached.
+- **Slow-scan progress and cancellation**: If scanning takes longer than 2 seconds, a cancellable progress notification is shown. Cancelling skips un-enumerated candidates while preserving already-enumerated folders, and prevents partial results from being cached.
 - **Caching and invalidation**:
-  - Results are cached in memory for 5 minutes, keyed by workspace folders, `dart.analysisExcludedFolders`, effective search depth, and `onlyWorkspaceRoots` (with `allProjects` and `pubspecProjects` views sharing results from the same scan).
-  - Concurrent project searches wait on any in-progress search so parallel callers reuse its cached results rather than repeating disk walks.
+  - Results are cached in memory for 5 minutes, keyed by workspace folders, `dart.analysisExcludedFolders`, effective search depth, and `onlyWorkspaceRoots`. An all-projects scan also populates the pubspec-only cache view for subsequent callers (not the reverse, since a pubspec-only scan skips non-pubspec project checks).
+  - Concurrent project searches wait on any in-progress search so parallel callers can reuse its cached results rather than repeating disk walks.
   - Caches are cleared on extension activation/reload, whenever any `**/.dart_tool/package_config.json` file changes, and during project creation.
 
 ---
@@ -47,7 +47,7 @@ During `scanWorkspace()`, Dart-Code determines what kind of workspace is open an
   - `hasAnyFlutterProjects` also gates activation of the companion Flutter extension (`Dart-Code.flutter`, implemented in [`extensions/flutter/src/extension.ts`](../extensions/flutter/src/extension.ts)). Activation is triggered without `await` because the Flutter extension calls `await dartExt.activate()` to obtain `PublicDartExtensionApi`; awaiting it from Dart's `activate()` would deadlock startup.
 - **Special repository and build-system workspaces**: Walking upward from each top-level workspace folder (stopping at the first matching workspace folder per type), Dart-Code detects special environments and applies `WorkspaceConfig` overrides:
   - **Dart SDK repository** (a git root containing `README.dart-sdk` and `DEPS`): Disables automatic `pub get` (`disableAutomaticPub`) so the SDK checkout is not mutated.
-  - **Bazel workspace** (an ancestor directory containing a `WORKSPACE` file): Disables automatic `pub get`, SDK update checks, and DTD (`disableAutomaticPub`, `disableSdkUpdateChecks`, `disableDartToolingDaemon`). On non-Windows platforms, if `dart/config/ide/flutter.json` exists under the Bazel root, it forces Flutter workspace/debug mode (`forceFlutterWorkspace`, `forceFlutterDebug`), skips standard Flutter initialization (`skipFlutterInitialization`), sets `flutterVersion` to `MAX_VERSION`, omits `--target` flags (`omitTargetFlag`), configures custom SDK paths (`flutterSdkHome`, `defaultDartSdk`) and wrapper scripts (daemon/run/test/doctor/DevTools/tools scripts), starts DevTools eagerly, and overrides test capabilities (`supportsPackageTest = true`, `supportsDartRunTest = false`).
+  - **Bazel workspace** (an ancestor directory containing a `WORKSPACE` file): Disables automatic `pub get`, SDK update checks, and DTD because package and SDK management are handled externally. On non-Windows platforms, if `dart/config/ide/flutter.json` exists under the Bazel root, Dart-Code forces Flutter workspace mode, skips standard Flutter initialization, treats the Flutter SDK version as latest, and loads custom SDK paths (`flutterSdkHome`, `defaultDartSdk`), tool wrapper scripts, and workspace capability overrides from that file (see [`src/shared/utils/workspace.ts`](../src/shared/utils/workspace.ts)).
   - **Fuchsia workspace** (an ancestor directory containing `.jiri_root`): Disables automatic `pub get`, SDK update checks, and DTD, and adds Fuchsia-tree SDK locations to Flutter and Dart SDK searches.
 - **Fallback detection without `pubspec.yaml`**:
   - If neither Flutter nor standard Dart projects were found during project scanning (for example, a folder of standalone `.dart` scripts), Dart-Code performs a shallow search (`workspace.findFiles` limited to 1 match across `*.dart`, `lib/*.dart`, `bin/*.dart`, `tool/*.dart`, and `test/*.dart`) to detect standalone Dart code without triggering a slow full-workspace scan.
@@ -63,7 +63,7 @@ During `scanWorkspace()`, Dart-Code determines what kind of workspace is open an
 - **Symlink resolution and package manager init scripts**: Symlinks are resolved on the executable binary itself (`realpath`), and the SDK root is derived by walking up two levels (`<sdk>/bin/<exe>` → `<sdk>`). If resolving a symlink leads to a binary with a different basename (for example, a `flutter` shim pointing to `snap` or `hermit`), Dart-Code records it as an init script rather than treating its parent as a real SDK root.
 - **Post-filter marker checks**: Candidate roots must pass marker checks so system directories such as `/usr` (via `/usr/bin/flutter`) are never mistaken for an SDK:
   - **Dart SDK**: `bin/dart` plus either `bin/snapshots/analysis_server.dart.snapshot` or `bin/dartaotruntime`.
-  - **Flutter SDK**: `bin/flutter` (or `bin/flutter-dev` when `dart.useFlutterDev` is enabled) plus at least one SDK marker (`analysis_options.yaml`, `bin/flutter.bat`, or `bin/internal/engine.version`).
+  - **Flutter SDK**: `bin/flutter` plus at least one SDK marker (`analysis_options.yaml`, `bin/flutter.bat`, or `bin/internal/engine.version`).
 - **Custom SDK commands (`dart.getFlutterSdkCommand`, `dart.getDartSdkCommand`)**: Executed when a workspace is open (defaulting `cwd` to the `.code-workspace` directory or first workspace folder). Trimmed stdout must point to an existing path; failures display a warning with a shortcut to settings.
 - **Invalid configured path warnings**: When `dart.flutterSdkPath` (in a Flutter workspace) or `dart.sdkPath` (in a non-Flutter, non-Fuchsia workspace) is set, a valid SDK is found elsewhere, and the matched SDK did not originate from the configured path, Dart-Code warns the user that the configured setting is not a valid SDK folder.
 
@@ -86,11 +86,11 @@ When Bazel `flutter.json` sets `forceFlutterWorkspace`, Flutter SDK search is by
 Dart SDK candidates are searched in order:
 
 1. Fuchsia tree prebuilt/source Dart SDK paths, when in a Fuchsia workspace.
-2. **Flutter's embedded Dart SDK (`<flutterSdk>/bin/cache/dart-sdk`)** — prioritized ahead of `dart.sdkPath` and `PATH` **only** when a Flutter project was detected (`firstFlutterProject` is set).
+2. **Flutter's embedded Dart SDK (`<flutterSdk>/bin/cache/dart-sdk`)** — prioritized ahead of `dart.sdkPath` and `PATH` **only** when a Flutter project was detected in the workspace.
 3. `dart.sdkPath` setting.
 4. `dart.getDartSdkCommand` output.
 5. `PATH` environment entries.
-6. **Flutter's embedded Dart SDK (`<flutterSdk>/bin/cache/dart-sdk`)** — fallback after `PATH` for non-Flutter workspaces.
+6. **Flutter's embedded Dart SDK (`<flutterSdk>/bin/cache/dart-sdk`)** — fallback after `PATH` when not already matched earlier (for example, in non-Flutter workspaces or Bazel workspaces without a detected Flutter project).
 7. `workspaceConfig.defaultDartSdk` (from Bazel `flutter.json`, if configured).
 
 > **Why Flutter's embedded Dart SDK appears both before and after `PATH`:**
