@@ -134,7 +134,7 @@ jobs:
             # original creation timestamp so re-running a failed job across UTC midnight targets the
             # exact same version.
             RUN_CREATED_AT=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq '.created_at')
-            if [ -z "$RUN_CREATED_AT" ]; then
+            if [ -z "$RUN_CREATED_AT" ] || [ "$RUN_CREATED_AT" = "null" ]; then
               echo "::error::Failed to retrieve workflow run creation timestamp for run $GITHUB_RUN_ID."
               exit 1
             fi

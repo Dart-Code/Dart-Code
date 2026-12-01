@@ -26,7 +26,7 @@ Source code is split into several main folders:
 
 ### extensions/dart/src/extension
 
-The folder contains VS Code extension-specific code for the Dart extension - for example VS Code providers and the extension activation/deactivation code. This code should not be imported directly into any files outside of `extensions/dart/`.
+The folder contains VS Code extension-specific code for the Dart extension - for example VS Code providers and the extension activation/deactivation code. This code should not be imported directly into any files outside of `extensions/dart/src/extension/`.
 
 The `extensions/dart/src/extension/analysis` and `extensions/dart/src/extension/lsp` folders contain classes for interacting with the Dart LSP analysis server and layering additional VS Code features on top of LSP.
 
