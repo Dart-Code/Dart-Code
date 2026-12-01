@@ -369,8 +369,10 @@ jobs:
           # Fix PR: https://github.com/lycheeverse/lychee/pull/2324
           # Fix commit: https://github.com/lycheeverse/lychee/commit/cad188298b6b0594f5d3a377810016ecec14e540
           # Release PR: https://github.com/lycheeverse/lychee/pull/2217
-          # Exclude synthetic `file://` URIs in tests/source and example/ephemeral
+          # Exclude synthetic `file://` URIs in source and example/ephemeral
           # Cloud Workstations URLs (e.g. in extensions/dart/src/extension/views/shared.ts).
+          # Quote globs so lychee-action's `eval` (bash without `globstar`) passes them
+          # directly to Lychee for recursive expansion instead of expanding `**` as `*`.
           args: >
             --root-dir ./
             --accept 100..=103,200..=299,503,504
@@ -378,10 +380,10 @@ jobs:
             --exclude '\$\%7B[^}]+\%7D'
             --exclude "^file://"
             --exclude 'cloudworkstations\.dev'
-            ./extensions/**/*.ts
-            ./src/**/*.ts
-            ./**/*.license
-            ./extensions/*/package.json
+            './extensions/**/*.ts'
+            './src/shared/**/*.ts'
+            './**/*.license'
+            './extensions/*/package.json'
 
       - name: Run Lychee Link Checker (Markdown)
         uses: lycheeverse/lychee-action@v2
@@ -389,13 +391,14 @@ jobs:
           output: lychee/out-markdown.md
           # Omit `--exclude "^file://"` here so relative file links in Markdown docs
           # (which Lychee resolves to `file://` URLs under `--root-dir ./`) are verified.
+          # Quote globs so lychee-action's `eval` passes them directly to Lychee.
           args: >
             --root-dir ./
             --accept 100..=103,200..=299,503,504
             --exclude-all-private
-            ./*.md
-            ./docs/**/*.md
-            ./extensions/**/*.md
+            './*.md'
+            './docs/**/*.md'
+            './extensions/**/*.md'
 
   # A single action based on the test outcome that can be used
   # as a required status check. link_check is intentionally excluded
