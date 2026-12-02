@@ -106,6 +106,7 @@ describe("applyColor", () => {
 describe("generateTestNameFromFileName", () => {
 	it("generates expected names", () => {
 		assert.equal(generateTestNameFromFileName(path.join("test", "screens", "blank_test.dart")), "blank");
+		assert.equal(generateTestNameFromFileName(path.join("tests", "screens", "blank_spec.dart")), "blank spec");
 	});
 });
 
