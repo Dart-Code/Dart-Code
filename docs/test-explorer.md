@@ -59,7 +59,7 @@ Test Explorer for both Dart and Flutter lives in `extensions/dart/` and `src/sha
 ### Staleness and Pruning
 
 - **Outline refresh**: Marks outline-owned nodes, clears visited nodes and ancestors, and removes unvisited outline nodes. Runtime-only nodes survive ordinary edits unless an enclosing deleted or renamed outline parent is removed.
-- **Test run pruning**: Starting a run marks suite items stale until each test completes. **Only whole-suite runs** (unfiltered by `?line=` or `--name`/`--pname`) mark runtime-only nodes for pruning and delete missing ones when the suite ends, ensuring filtered runs never delete unselected dynamic tests while whole-suite runs clean up deleted or renamed ones. *(Multi-suite fast-path runs currently only mark suites matching `debugConfig.program`, omitting extra paths in `args`; see [#6518](https://github.com/Dart-Code/Dart-Code/issues/6518).)*
+- **Test run pruning**: Starting a run marks suite items stale until each test completes. **Only whole-suite runs** (unfiltered by `?line=` or `--name`/`--pname`) mark runtime-only nodes for pruning and delete missing ones when the suite ends, ensuring filtered runs never delete unselected dynamic tests while whole-suite runs clean up deleted or renamed ones.
 
 ---
 

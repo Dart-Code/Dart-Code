@@ -10,10 +10,10 @@ import { DebuggerType, debuggerTypeFromString, VmServiceExtension } from "../../
 import { Device } from "../../../../../src/shared/flutter/daemon_interfaces";
 import { getFutterWebRenderer } from "../../../../../src/shared/flutter/utils";
 import { DartWorkspaceContext, IFlutterDaemon, Logger } from "../../../../../src/shared/interfaces";
-import { TestModel } from "../../../../../src/shared/test/test_model";
+import { SuiteData, TestModel } from "../../../../../src/shared/test/test_model";
 import { getPackageTestCapabilitiesForDartProject } from "../../../../../src/shared/test/version";
-import { isWebDevice, notNullOrUndefined } from "../../../../../src/shared/utils";
-import { findCommonAncestorFolder, forceWindowsDriveLetterToUppercase, fsPath, isFlutterProjectFolder, isWithinPath } from "../../../../../src/shared/utils/fs";
+import { isWebDevice } from "../../../../../src/shared/utils";
+import { existsAndIsDirectorySync, findCommonAncestorFolder, forceWindowsDriveLetterToUppercase, fsPath, isFlutterProjectFolder, isWithinPath } from "../../../../../src/shared/utils/fs";
 import { getProgramPath } from "../../../../../src/shared/utils/test";
 import { FlutterDeviceManager } from "../../../../../src/shared/vscode/device_manager";
 import { getActiveRealFileEditor } from "../../../../../src/shared/vscode/editors";
@@ -28,6 +28,38 @@ import { WebDev } from "../pub/webdev";
 import { DevToolsManager } from "../sdk/dev_tools/manager";
 import { ensureDebugLaunchUniqueId, getExcludedFolders, hasTestFilter, insertSessionName, isTestFileOrFolder, isTestFolder, isValidEntryFile, projectCanUsePackageTest } from "../utils";
 import { getGlobalFlutterArgs, getToolEnv } from "../utils/processes";
+
+/**
+ * `dart test` / `flutter test` options that always take a separate value argument
+ * when not written with `=`, so their values are not mistaken for test paths.
+ * Options whose arity differs between tools (such as `--coverage`, which is a
+ * boolean flag in `flutter test` and takes a directory in `dart test`) are omitted.
+ */
+const testOptionsWithValues = new Set([
+	"-c", "--compiler",
+	"-d", "--device-id",
+	"-D", "--dart-define",
+	"-j", "--concurrency",
+	"-n", "--name",
+	"-N", "--plain-name", "--pname",
+	"-p", "--platform",
+	"-P", "--preset",
+	"-r", "--reporter",
+	"-t", "--tags",
+	"-x", "--exclude-tags",
+	"--coverage-package",
+	"--coverage-path",
+	"--dart-define-from-file",
+	"--dds-port",
+	"--device-user",
+	"--file-reporter",
+	"--flavor",
+	"--shard-index",
+	"--suite-load-timeout",
+	"--test-randomize-ordering-seed",
+	"--timeout",
+	"--total-shards",
+]);
 
 export class DebugConfigProvider implements DebugConfigurationProvider {
 	constructor(private readonly logger: Logger, private readonly wsContext: DartWorkspaceContext, private readonly pubGlobal: PubGlobal, private readonly testModel: TestModel, private readonly daemon: IFlutterDaemon | undefined, private readonly deviceManager: FlutterDeviceManager | undefined, private readonly devTools: DevToolsManager, private readonly flutterCapabilities: FlutterCapabilities) { }
@@ -242,16 +274,8 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 		if (!didWarnAboutCwd && debugConfig.program && path.isAbsolute(debugConfig.program))
 			warnIfPathCaseMismatch(logger, debugConfig.program, "the launch script", "check the 'program' field in your launch configuration file (.vscode/launch.json)");
 
-		if (debuggerType === DebuggerType.FlutterTest /* || debuggerType === DebuggerType.WebTest */ || debuggerType === DebuggerType.DartTest) {
-			if (debugConfig.program) {
-				const suites = isTestFolder(debugConfig.program)
-					? Array.from(this.testModel.suites.values())
-						.filter((suite) => suite.path.startsWith(debugConfig.program!))
-					: [this.testModel.suites.getForPath(debugConfig.program)];
-				for (const suite of suites.filter(notNullOrUndefined))
-					this.testModel.flagSuiteStart(suite, !argsHaveTestFilter);
-			}
-		}
+		if (debuggerType === DebuggerType.FlutterTest /* || debuggerType === DebuggerType.WebTest */ || debuggerType === DebuggerType.DartTest)
+			this.flagTestSuiteStarts(debugConfig, argsHaveTestFilter);
 
 		debugConfig.debuggerType = debuggerType;
 		if (debugConfig.programQuery) {
@@ -823,6 +847,75 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 		if (!args.includes(toAdd[0])) {
 			toAdd.forEach((s) => args.push(s));
 		}
+	}
+
+	private flagTestSuiteStarts(debugConfig: DebugConfiguration & DartVsCodeLaunchArgs, argsHaveTestFilter: boolean): void {
+		const targets: Array<{ path: string, isRunningWholeSuite: boolean }> = [];
+
+		if (debugConfig.program)
+			targets.push({ isRunningWholeSuite: !argsHaveTestFilter, path: debugConfig.program });
+
+		const args = debugConfig.args ?? [];
+		let parsingOptions = true;
+		for (let i = 0; i < args.length; i++) {
+			const arg = args[i];
+			if (!arg)
+				continue;
+
+			if (parsingOptions) {
+				if (arg === "--") {
+					parsingOptions = false;
+					continue;
+				}
+				if (arg.startsWith("-")) {
+					if (testOptionsWithValues.has(arg))
+						i++;
+					continue;
+				}
+			}
+
+			const hasQuery = arg.includes("?");
+			const rawPath = getProgramPath(arg);
+			if (!rawPath)
+				continue;
+
+			let resolvedPath: string;
+			if (path.isAbsolute(rawPath))
+				resolvedPath = path.resolve(rawPath);
+			else if (debugConfig.cwd)
+				resolvedPath = path.resolve(debugConfig.cwd, rawPath);
+			else
+				continue;
+
+			targets.push({
+				isRunningWholeSuite: !argsHaveTestFilter && !hasQuery,
+				path: forceWindowsDriveLetterToUppercase(resolvedPath),
+			});
+		}
+
+		const suitesToFlag = new Map<SuiteData, boolean>();
+		const addSuite = (suite: SuiteData, isRunningWholeSuite: boolean) => {
+			const existing = suitesToFlag.get(suite);
+			suitesToFlag.set(suite, existing === true || isRunningWholeSuite);
+		};
+
+		let allSuites: SuiteData[] | undefined;
+		for (const target of targets) {
+			if (existsAndIsDirectorySync(target.path)) {
+				allSuites ??= Array.from(this.testModel.suites.values());
+				for (const suite of allSuites) {
+					if (isWithinPath(suite.path, target.path))
+						addSuite(suite, target.isRunningWholeSuite);
+				}
+			} else {
+				const suite = this.testModel.suites.getForPath(target.path);
+				if (suite)
+					addSuite(suite, target.isRunningWholeSuite);
+			}
+		}
+
+		for (const [suite, isRunningWholeSuite] of suitesToFlag)
+			this.testModel.flagSuiteStart(suite, isRunningWholeSuite);
 	}
 }
 

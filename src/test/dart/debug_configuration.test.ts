@@ -1,11 +1,13 @@
 import { strict as assert } from "assert";
+import * as fs from "fs";
 import * as path from "path";
 import * as vs from "vscode";
 import { runAnywayAction, showErrorsAction } from "../../shared/constants";
 import { DebuggerType } from "../../shared/enums";
+import { TestSource } from "../../shared/test/test_model";
 import { getPackageTestCapabilitiesForDartProject } from "../../shared/test/version";
 import { fsPath } from "../../shared/utils/fs";
-import { activate, closeAllOpenFiles, createTempPubPackage, createTempTestFile, defer, ensureArrayContainsArray, flutterHelloWorldMainFile, getAttachConfiguration, getRandomTempFolder, getResolvedDebugConfiguration, helloWorldFolder, helloWorldMainFile, helloWorldTestMainFile, openFile, privateApi, sb, setConfigForTest, tryDelete, webHelloWorldFolder } from "../helpers";
+import { activate, clearTestTree, closeAllOpenFiles, createTempPubPackage, createTempTestFile, defer, ensureArrayContainsArray, flutterHelloWorldMainFile, getAttachConfiguration, getRandomTempFolder, getResolvedDebugConfiguration, helloWorldFolder, helloWorldMainFile, helloWorldTestMainFile, helloWorldTestSelective1File, helloWorldTestSelective2File, helloWorldTestShortFile, openFile, privateApi, sb, setConfigForTest, tryDelete, webHelloWorldFolder } from "../helpers";
 
 describe("dart cli debugger", () => {
 	before("activate", () => activate(null));
@@ -287,6 +289,169 @@ describe("dart test debugger", () => {
 				ensureArrayContainsArray(resolvedConfig.toolArgs!, ["--ignore-timeouts"]);
 			else
 				ensureArrayContainsArray(resolvedConfig.toolArgs!, ["--timeout"]);
+		});
+	});
+
+	describe("flags test suite starts", () => {
+		beforeEach("clear test tree", async () => {
+			await clearTestTree();
+			defer("clear test tree", () => clearTestTree());
+		});
+
+		function registerSuiteWithTests(suitePath: string) {
+			const model = privateApi.testModel;
+			const suite = model.suiteDiscovered(undefined, suitePath);
+			const outlineTest = model.testDiscovered("init-outline", suitePath, TestSource.Outline, 1, "outline test", undefined, suitePath, undefined, undefined);
+			const resultTest = model.testDiscovered("init-result", suitePath, TestSource.Result, 2, "result test", undefined, suitePath, undefined, undefined, true);
+			model.testDone("init-result", suitePath, 2, "success", undefined);
+			return { suite, outlineTest, resultTest };
+		}
+
+		function setupTempSuites(packageName: string, relativeFilePaths: string[]) {
+			const pkgFolder = path.join(fsPath(helloWorldFolder), `temp_${packageName}`);
+			defer(`delete temp package ${packageName}`, () => tryDelete(pkgFolder));
+			fs.mkdirSync(pkgFolder, { recursive: true });
+			fs.writeFileSync(path.join(pkgFolder, "pubspec.yaml"), `name: ${packageName}\n`);
+
+			const suites = relativeFilePaths.map((relPath) => {
+				const fullPath = path.join(pkgFolder, relPath);
+				createTempTestFile(fullPath, "void main() {}\n");
+				return registerSuiteWithTests(fullPath);
+			});
+			return { pkgFolder, suites };
+		}
+
+		it("flags suites passed in args, deduplicates repeated targets, and prunes deleted result nodes on suiteDone", async () => {
+			const selective1 = registerSuiteWithTests(fsPath(helloWorldTestSelective1File));
+			const selective2 = registerSuiteWithTests(fsPath(helloWorldTestSelective2File));
+			const unselected = registerSuiteWithTests(fsPath(helloWorldTestShortFile));
+
+			const flagSuiteStartSpy = sb.spy(privateApi.testModel, "flagSuiteStart");
+
+			await getResolvedDebugConfiguration({
+				args: ["--no-color", "test/selective2_test.dart", "--", fsPath(helloWorldTestSelective2File)],
+				cwd: fsPath(helloWorldFolder),
+				program: fsPath(helloWorldTestSelective1File),
+			});
+
+			assert.equal(flagSuiteStartSpy.callCount, 2);
+			for (const entry of [selective1, selective2]) {
+				assert.equal(entry.suite.isRunningWholeSuite, true);
+				assert.equal(entry.outlineTest.isStale, true);
+				assert.equal(entry.outlineTest.isPotentiallyDeleted, false);
+				assert.equal(entry.resultTest.isStale, true);
+				assert.equal(entry.resultTest.isPotentiallyDeleted, true);
+			}
+
+			assert.equal(unselected.suite.isRunningWholeSuite, false);
+			assert.equal(unselected.outlineTest.isStale, false);
+			assert.equal(unselected.outlineTest.isPotentiallyDeleted, false);
+			assert.equal(unselected.resultTest.isStale, false);
+			assert.equal(unselected.resultTest.isPotentiallyDeleted, false);
+
+			privateApi.testModel.suiteDone("session-2", fsPath(helloWorldTestSelective2File));
+			const remainingTests = selective2.suite.node.children;
+			assert.ok(remainingTests.includes(selective2.outlineTest));
+			assert.equal(remainingTests.includes(selective2.resultTest), false);
+		});
+
+		it("matches directory targets in program and args without matching sibling prefix directories", async () => {
+			const { pkgFolder, suites: [suiteA, suiteB, siblingSuite, libSuite] } = setupTempSuites("multi_dir_tests", [
+				"test/a_test.dart",
+				"test/sub/b_test.dart",
+				"test_extra/sibling_test.dart",
+				"lib/lib_test.dart",
+			]);
+
+			await getResolvedDebugConfiguration({
+				args: ["lib"],
+				cwd: pkgFolder,
+				program: path.join(pkgFolder, "test"),
+			});
+
+			for (const entry of [suiteA, suiteB, libSuite]) {
+				assert.equal(entry.suite.isRunningWholeSuite, true);
+				assert.equal(entry.resultTest.isStale, true);
+				assert.equal(entry.resultTest.isPotentiallyDeleted, true);
+			}
+
+			assert.equal(siblingSuite.suite.isRunningWholeSuite, false);
+			assert.equal(siblingSuite.resultTest.isStale, false);
+			assert.equal(siblingSuite.resultTest.isPotentiallyDeleted, false);
+		});
+
+		it("skips option values such as --tags test when resolving suite targets", async () => {
+			const { pkgFolder, suites: [suiteA, suiteB, suiteC] } = setupTempSuites("option_value_tests", [
+				"test/a_test.dart",
+				"test/b_test.dart",
+				"test/c_test.dart",
+			]);
+
+			await getResolvedDebugConfiguration({
+				args: ["--tags", "test", "test/b_test.dart"],
+				cwd: pkgFolder,
+				program: suiteA.suite.path,
+			});
+
+			for (const entry of [suiteA, suiteB]) {
+				assert.equal(entry.suite.isRunningWholeSuite, true);
+				assert.equal(entry.resultTest.isStale, true);
+				assert.equal(entry.resultTest.isPotentiallyDeleted, true);
+			}
+
+			assert.equal(suiteC.suite.isRunningWholeSuite, false);
+			assert.equal(suiteC.resultTest.isStale, false);
+			assert.equal(suiteC.resultTest.isPotentiallyDeleted, false);
+		});
+
+		it("respects --name test filter without mistaking its value for a test directory", async () => {
+			const { pkgFolder, suites: [suiteA, suiteB, suiteC] } = setupTempSuites("name_filter_tests", [
+				"test/a_test.dart",
+				"test/b_test.dart",
+				"test/c_test.dart",
+			]);
+
+			await getResolvedDebugConfiguration({
+				args: ["--name", "test", "test/b_test.dart"],
+				cwd: pkgFolder,
+				program: suiteA.suite.path,
+			});
+
+			for (const entry of [suiteA, suiteB]) {
+				assert.equal(entry.suite.isRunningWholeSuite, false);
+				assert.equal(entry.resultTest.isStale, true);
+				assert.equal(entry.resultTest.isPotentiallyDeleted, false);
+			}
+
+			assert.equal(suiteC.suite.isRunningWholeSuite, false);
+			assert.equal(suiteC.resultTest.isStale, false);
+			assert.equal(suiteC.resultTest.isPotentiallyDeleted, false);
+		});
+
+		it("marks per-arg ?line= targets as stale without marking them for deletion", async () => {
+			const { pkgFolder, suites: [suiteA, suiteB, suiteC] } = setupTempSuites("line_query_tests", [
+				"test/a_test.dart",
+				"test/b_test.dart",
+				"test/c_test.dart",
+			]);
+
+			await getResolvedDebugConfiguration({
+				args: ["test/b_test.dart?line=10"],
+				cwd: pkgFolder,
+				program: suiteA.suite.path,
+			});
+
+			assert.equal(suiteA.suite.isRunningWholeSuite, true);
+			assert.equal(suiteA.resultTest.isStale, true);
+			assert.equal(suiteA.resultTest.isPotentiallyDeleted, true);
+
+			assert.equal(suiteB.suite.isRunningWholeSuite, false);
+			assert.equal(suiteB.resultTest.isStale, true);
+			assert.equal(suiteB.resultTest.isPotentiallyDeleted, false);
+
+			assert.equal(suiteC.suite.isRunningWholeSuite, false);
+			assert.equal(suiteC.resultTest.isStale, false);
+			assert.equal(suiteC.resultTest.isPotentiallyDeleted, false);
 		});
 	});
 });
