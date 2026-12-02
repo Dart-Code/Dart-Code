@@ -402,8 +402,9 @@ describe("flutter test debugger", () => {
 		}
 
 		it("respects test filters from dart.flutterTestAdditionalArgs when flagging suites", async () => {
-			for (const filterArgs of [["--tags", "smoke"], ["--total-shards=2", "--shard-index=0"]]) {
-				await clearTestTree();
+			for (const [index, filterArgs] of [["--tags", "smoke"], ["--total-shards=2", "--shard-index=0"]].entries()) {
+				if (index > 0)
+					await clearTestTree();
 				await setConfigForTest("dart", "flutterTestAdditionalArgs", filterArgs);
 				const selective1 = registerSuiteWithTests(fsPath(flutterTestSelective1File));
 				const selective2 = registerSuiteWithTests(fsPath(flutterTestSelective2File));

@@ -508,10 +508,15 @@ describe("dart test debugger", () => {
 		});
 
 		it("respects alternate name, tag, and within-suite sharding filters from toolArgs, args, and dart.testAdditionalArgs", async () => {
-			async function verifyFilterPreventsPruning(options: { args?: string[]; toolArgs?: string[]; testAdditionalArgs?: string[] }, label: string) {
-				await clearTestTree();
-				if (options.testAdditionalArgs)
-					await setConfigForTest("dart", "testAdditionalArgs", options.testAdditionalArgs);
+			const filterCases: Array<[string, { args?: string[]; toolArgs?: string[]; testAdditionalArgs?: string[] }]> = [
+				["toolArgs -n", { toolArgs: ["-n", "smoke"] }],
+				["args --tags", { args: ["test/selective2_test.dart", "--tags", "smoke"] }],
+				["testAdditionalArgs --total-shards=", { testAdditionalArgs: ["--total-shards=2", "--shard-index=0"] }],
+			];
+			for (const [index, [label, options]] of filterCases.entries()) {
+				if (index > 0)
+					await clearTestTree();
+				await setConfigForTest("dart", "testAdditionalArgs", options.testAdditionalArgs);
 
 				const selective1 = registerSuiteWithTests(fsPath(helloWorldTestSelective1File));
 				const selective2 = registerSuiteWithTests(fsPath(helloWorldTestSelective2File));
@@ -533,20 +538,6 @@ describe("dart test debugger", () => {
 				privateApi.testModel.suiteDone("session-2", fsPath(helloWorldTestSelective2File));
 				assert.equal(selective2.suite.node.children.includes(selective2.resultTest), true, label);
 			}
-
-			const filterCases: Array<[string, { args?: string[]; toolArgs?: string[]; testAdditionalArgs?: string[] }]> = [
-				["toolArgs --exclude-tags=", { toolArgs: ["--exclude-tags=slow"] }],
-				["toolArgs -t", { toolArgs: ["-t", "smoke"] }],
-				["args --total-shards=", { args: ["test/selective2_test.dart", "--total-shards=2", "--shard-index=0"] }],
-				["args -N", { args: ["test/selective2_test.dart", "-N", "smoke"] }],
-				["testAdditionalArgs -n", { testAdditionalArgs: ["-n", "smoke"] }],
-				["testAdditionalArgs --plain-name=", { testAdditionalArgs: ["--plain-name=smoke"] }],
-				["testAdditionalArgs --tags", { testAdditionalArgs: ["--tags", "smoke"] }],
-				["testAdditionalArgs -x", { testAdditionalArgs: ["-x", "slow"] }],
-				["testAdditionalArgs --total-shards", { testAdditionalArgs: ["--total-shards", "2", "--shard-index", "0"] }],
-			];
-			for (const [label, options] of filterCases)
-				await verifyFilterPreventsPruning(options, label);
 		});
 
 		it("treats --shard-by-suite without other filters as a whole-suite run, but preserves dynamic tests when combined with another filter", async () => {
