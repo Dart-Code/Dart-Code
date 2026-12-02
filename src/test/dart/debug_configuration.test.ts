@@ -417,6 +417,26 @@ describe("dart test debugger", () => {
 			}
 		});
 
+		it("normalizes unnormalized absolute program paths before suite lookup", async () => {
+			const selective1 = registerSuiteWithTests(fsPath(helloWorldTestSelective1File));
+			const selective2 = registerSuiteWithTests(fsPath(helloWorldTestSelective2File));
+			const valuesSpy = sb.spy(privateApi.testModel.suites, "values");
+
+			await getResolvedDebugConfiguration({
+				cwd: fsPath(helloWorldFolder),
+				program: `${fsPath(helloWorldFolder)}${path.sep}.${path.sep}test${path.sep}selective1_test.dart`,
+			});
+
+			assert.ok(valuesSpy.notCalled);
+			assert.equal(selective1.suite.isRunningWholeSuite, true);
+			assert.equal(selective1.resultTest.isStale, true);
+			assert.equal(selective1.resultTest.isPotentiallyDeleted, true);
+
+			assert.equal(selective2.suite.isRunningWholeSuite, false);
+			assert.equal(selective2.resultTest.isStale, false);
+			assert.equal(selective2.resultTest.isPotentiallyDeleted, false);
+		});
+
 		it("flags all suites launched via _dart.runAllTestsWithoutDebugging", async () => {
 			const selective1 = registerSuiteWithTests(fsPath(helloWorldTestSelective1File));
 			const selective2 = registerSuiteWithTests(fsPath(helloWorldTestSelective2File));

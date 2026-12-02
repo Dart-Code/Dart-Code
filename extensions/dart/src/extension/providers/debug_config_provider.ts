@@ -13,7 +13,7 @@ import { DartWorkspaceContext, IFlutterDaemon, Logger } from "../../../../../src
 import { SuiteData, TestModel } from "../../../../../src/shared/test/test_model";
 import { getPackageTestCapabilitiesForDartProject } from "../../../../../src/shared/test/version";
 import { isWebDevice } from "../../../../../src/shared/utils";
-import { findCommonAncestorFolder, forceWindowsDriveLetterToUppercase, fsPath, isFlutterProjectFolder, isWithinPath } from "../../../../../src/shared/utils/fs";
+import { findCommonAncestorFolder, forceWindowsDriveLetterToUppercase, fsPath, isFlutterProjectFolder, isWithinPath, isWithinPathOrEqual } from "../../../../../src/shared/utils/fs";
 import { getProgramPath } from "../../../../../src/shared/utils/test";
 import { FlutterDeviceManager } from "../../../../../src/shared/vscode/device_manager";
 import { getActiveRealFileEditor } from "../../../../../src/shared/vscode/editors";
@@ -251,7 +251,8 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 			// We intentionally do not parse arbitrary `args` for extra paths to avoid having to
 			// know about all `dart test` / `flutter test` CLI flags and their values.
 			const targetPaths = [debugConfig.program, ...(debugConfig.additionalTestPaths ?? [])]
-				.filter((p): p is string => !!p);
+				.filter((p): p is string => !!p)
+				.map((p) => path.normalize(p));
 			// Look up exact file targets via O(1) map lookups first so large multi-file
 			// runs (e.g. subset runs or runs with suite exclusions) avoid quadratic
 			// path.relative scans across all discovered suites, falling back to
@@ -267,7 +268,7 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 			}
 			if (targetFolders.length) {
 				for (const suite of this.testModel.suites.values()) {
-					if (targetFolders.some((folderPath) => isWithinPath(suite.path, folderPath)))
+					if (!suitesToFlag.has(suite) && targetFolders.some((folderPath) => isWithinPathOrEqual(suite.path, folderPath)))
 						suitesToFlag.add(suite);
 				}
 			}
