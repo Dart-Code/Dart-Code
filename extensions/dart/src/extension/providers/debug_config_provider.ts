@@ -12,7 +12,7 @@ import { getFutterWebRenderer } from "../../../../../src/shared/flutter/utils";
 import { DartWorkspaceContext, IFlutterDaemon, Logger } from "../../../../../src/shared/interfaces";
 import { SuiteData, TestModel } from "../../../../../src/shared/test/test_model";
 import { getPackageTestCapabilitiesForDartProject } from "../../../../../src/shared/test/version";
-import { isWebDevice, notNullOrUndefined } from "../../../../../src/shared/utils";
+import { isWebDevice } from "../../../../../src/shared/utils";
 import { existsAndIsDirectorySync, findCommonAncestorFolder, forceWindowsDriveLetterToUppercase, fsPath, isFlutterProjectFolder, isWithinPath } from "../../../../../src/shared/utils/fs";
 import { getProgramPath } from "../../../../../src/shared/utils/test";
 import { FlutterDeviceManager } from "../../../../../src/shared/vscode/device_manager";
@@ -243,12 +243,15 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 			warnIfPathCaseMismatch(logger, debugConfig.program, "the launch script", "check the 'program' field in your launch configuration file (.vscode/launch.json)");
 
 		if (debuggerType === DebuggerType.FlutterTest /* || debuggerType === DebuggerType.WebTest */ || debuggerType === DebuggerType.DartTest) {
+			// Recompute filter status after setupDebugConfig has appended settings-based
+			// args (such as dart.testAdditionalArgs / dart.flutterTestAdditionalArgs).
+			const isRunningWholeSuite = !debugConfig.programQuery && !hasTestFilter((debugConfig.toolArgs ?? []).concat(debugConfig.args ?? []));
 			// Flag suite starts for `program` plus any additional test file/folder paths supplied
 			// internally by multi-suite runs (TestCommands.runAllTestsWithoutDebugging).
 			// We intentionally do not parse arbitrary `args` for extra paths to avoid having to
 			// know about all `dart test` / `flutter test` CLI flags and their values.
 			const targetPaths = [debugConfig.program, ...(debugConfig.additionalTestPaths ?? [])]
-				.filter(notNullOrUndefined)
+				.filter((p): p is string => !!p)
 				.map((p) => forceWindowsDriveLetterToUppercase(path.isAbsolute(p) || !debugConfig.cwd ? p : path.join(debugConfig.cwd, p)));
 			const suitesToFlag = new Set<SuiteData>();
 			for (const targetPath of targetPaths) {
@@ -266,7 +269,7 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 				}
 			}
 			for (const suite of suitesToFlag)
-				this.testModel.flagSuiteStart(suite, !argsHaveTestFilter);
+				this.testModel.flagSuiteStart(suite, isRunningWholeSuite);
 		}
 
 		debugConfig.debuggerType = debuggerType;

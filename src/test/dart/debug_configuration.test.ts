@@ -441,6 +441,28 @@ describe("dart test debugger", () => {
 			assert.equal(selective2.resultTest.isStale, false);
 			assert.equal(selective2.resultTest.isPotentiallyDeleted, false);
 		});
+
+		it("respects test filters from dart.testAdditionalArgs when flagging suites", async () => {
+			await setConfigForTest("dart", "testAdditionalArgs", ["--name", "foo"]);
+			const selective1 = registerSuiteWithTests(fsPath(helloWorldTestSelective1File));
+			const selective2 = registerSuiteWithTests(fsPath(helloWorldTestSelective2File));
+
+			await getResolvedDebugConfiguration({
+				additionalTestPaths: [fsPath(helloWorldTestSelective2File)],
+				args: ["test/selective2_test.dart"],
+				cwd: fsPath(helloWorldFolder),
+				program: fsPath(helloWorldTestSelective1File),
+			});
+
+			for (const entry of [selective1, selective2]) {
+				assert.equal(entry.suite.isRunningWholeSuite, false);
+				assert.equal(entry.resultTest.isStale, true);
+				assert.equal(entry.resultTest.isPotentiallyDeleted, false);
+			}
+
+			privateApi.testModel.suiteDone("session-2", fsPath(helloWorldTestSelective2File));
+			assert.equal(selective2.suite.node.children.includes(selective2.resultTest), true);
+		});
 	});
 });
 
