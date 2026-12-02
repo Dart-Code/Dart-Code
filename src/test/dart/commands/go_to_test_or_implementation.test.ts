@@ -5,7 +5,7 @@ import * as sinon from "sinon";
 import * as vs from "vscode";
 import { createFolderForFile, fsPath } from "../../../shared/utils/fs";
 import { createTestFileAction, defaultTestFileContents } from "../../../shared/utils/test";
-import { activate, createTempTestFile, currentDoc, currentEditor, defer, emptyFile, helloWorldFolder, helloWorldGoToLibFile, helloWorldGoToLibSrcFile, helloWorldGoToTestFile, helloWorldGoToTestSrcFile, helloWorldMainLibFile, helloWorldTestEmptyFile, helloWorldTestMainFile, helloWorldTestTreeFile, openFile, privateApi, sb, tryDelete, waitForResult } from "../../helpers";
+import { activate, createTempTestFile, currentDoc, currentEditor, defer, emptyFile, helloWorldFolder, helloWorldGoToLibFile, helloWorldGoToLibSrcFile, helloWorldGoToTestFile, helloWorldGoToTestSrcFile, helloWorldMainFile, helloWorldMainLibFile, helloWorldTestEmptyFile, helloWorldTestMainFile, helloWorldTestTreeFile, openFile, privateApi, sb, setConfigForTest, tryDelete, waitForResult } from "../../helpers";
 
 for (const commandName of ["dart.goToTestOrImplementationFile", "dart.findTestOrImplementationFile"] as const) {
 	describe(commandName, () => {
@@ -250,6 +250,248 @@ for (const commandName of ["dart.goToTestOrImplementationFile", "dart.findTestOr
 		}
 	});
 }
+
+describe("dart.testFileMappings", () => {
+	const projectRoot = fsPath(helloWorldFolder);
+	const customLibDir = path.join(projectRoot, "lib", "goto_custom");
+	const customUnitTestsDir = path.join(projectRoot, "test", "unit_tests");
+	const customGoldenTestsDir = path.join(projectRoot, "test", "golden_tests");
+	const customSpecsDir = path.join(projectRoot, "tests");
+
+	beforeEach("activate", () => activate());
+
+	it("can jump between lib/ and a custom nested test directory", async () => {
+		await setConfigForTest("dart", "testFileMappings", {
+			"lib/${dir}/${name}.dart": ["test/unit_tests/${dir}/${name}_test.dart"],
+		});
+
+		const implFile = vs.Uri.file(path.join(customLibDir, "nested", "widget.dart"));
+		const testFile = vs.Uri.file(path.join(customUnitTestsDir, "goto_custom", "nested", "widget_test.dart"));
+		defer("Delete custom lib folder", () => tryDelete(customLibDir));
+		defer("Delete custom unit tests folder", () => tryDelete(customUnitTestsDir));
+		createTempTestFile(fsPath(implFile));
+		createTempTestFile(fsPath(testFile));
+
+		await openFile(implFile);
+		await waitForResult(() => privateApi.isInTestFileThatHasImplementation === false && privateApi.isInImplementationFileThatCanHaveTest === true);
+		await vs.commands.executeCommand("dart.goToTestOrImplementationFile");
+		assert.equal(currentDoc().uri.toString(), testFile.toString());
+
+		await waitForResult(() => privateApi.isInTestFileThatHasImplementation === true && privateApi.isInImplementationFileThatCanHaveTest === false);
+		await vs.commands.executeCommand("dart.goToTestOrImplementationFile");
+		assert.equal(currentDoc().uri.toString(), implFile.toString());
+	});
+
+	it("can create a missing test file in a custom test directory", async () => {
+		await setConfigForTest("dart", "testFileMappings", {
+			"lib/${dir}/${name}.dart": ["test/unit_tests/${dir}/${name}_test.dart"],
+		});
+
+		const implFile = vs.Uri.file(path.join(customLibDir, "created_widget.dart"));
+		const testFile = vs.Uri.file(path.join(customUnitTestsDir, "goto_custom", "created_widget_test.dart"));
+		const testFilePath = fsPath(testFile);
+		const testFileRelativePath = "test/unit_tests/goto_custom/created_widget_test.dart";
+
+		defer("Delete custom lib folder", () => tryDelete(customLibDir));
+		defer("Delete custom unit tests folder", () => tryDelete(customUnitTestsDir));
+		createTempTestFile(fsPath(implFile));
+		tryDelete(testFilePath);
+
+		const showInformationMessage = sb.stub(vs.window, "showInformationMessage");
+		const createNewTestFilePrompt = showInformationMessage
+			.withArgs(`Would you like to create a test file at ${testFileRelativePath}?`, sinon.match.any)
+			.resolves(createTestFileAction(testFileRelativePath));
+
+		await openFile(implFile);
+		await waitForResult(() => privateApi.isInTestFileThatHasImplementation === false && privateApi.isInImplementationFileThatCanHaveTest === true);
+		await vs.commands.executeCommand("dart.goToTests", implFile);
+
+		assert.ok(createNewTestFilePrompt.calledOnce);
+		assert.ok(fs.existsSync(testFilePath));
+		const expected = defaultTestFileContents(false, "created widget");
+		assert.equal(fs.readFileSync(testFilePath, "utf8"), expected.contents);
+		const editor = currentEditor();
+		assert.equal(editor.document.uri.toString(), testFile.toString());
+		assert.equal(editor.document.offsetAt(editor.selection.start), expected.selectionOffset);
+		assert.equal(editor.document.offsetAt(editor.selection.end) - editor.document.offsetAt(editor.selection.start), expected.selectionLength);
+	});
+
+	it("opens the first existing candidate across multiple test patterns and creates the first when none exist", async () => {
+		await setConfigForTest("dart", "testFileMappings", {
+			"lib/${dir}/${name}.dart": [
+				"test/unit_tests/${dir}/${name}_test.dart",
+				"test/golden_tests/${dir}/${name}_golden_test.dart",
+			],
+		});
+
+		const implFile = vs.Uri.file(path.join(customLibDir, "multi.dart"));
+		const unitTestFile = vs.Uri.file(path.join(customUnitTestsDir, "goto_custom", "multi_test.dart"));
+		const goldenTestFile = vs.Uri.file(path.join(customGoldenTestsDir, "goto_custom", "multi_golden_test.dart"));
+		defer("Delete custom lib folder", () => tryDelete(customLibDir));
+		defer("Delete custom unit tests folder", () => tryDelete(customUnitTestsDir));
+		defer("Delete custom golden tests folder", () => tryDelete(customGoldenTestsDir));
+		createTempTestFile(fsPath(implFile));
+		createTempTestFile(fsPath(unitTestFile));
+		createTempTestFile(fsPath(goldenTestFile));
+
+		// Both exist -> opens first candidate (unit test).
+		await openFile(implFile);
+		await waitForResult(() => privateApi.isInImplementationFileThatCanHaveTest === true);
+		await vs.commands.executeCommand("dart.goToTestOrImplementationFile");
+		assert.equal(currentDoc().uri.toString(), unitTestFile.toString());
+
+		// Delete first -> falls through to second candidate (golden test).
+		tryDelete(unitTestFile);
+		await openFile(implFile);
+		await vs.commands.executeCommand("dart.goToTestOrImplementationFile");
+		assert.equal(currentDoc().uri.toString(), goldenTestFile.toString());
+
+		// Both test files jump back to implementation.
+		await waitForResult(() => privateApi.isInTestFileThatHasImplementation === true && privateApi.isInImplementationFileThatCanHaveTest === false);
+		await vs.commands.executeCommand("dart.goToTestOrImplementationFile");
+		assert.equal(currentDoc().uri.toString(), implFile.toString());
+
+		createTempTestFile(fsPath(unitTestFile));
+		await openFile(unitTestFile);
+		await waitForResult(() => privateApi.isInTestFileThatHasImplementation === true && privateApi.isInImplementationFileThatCanHaveTest === false);
+		await vs.commands.executeCommand("dart.goToTestOrImplementationFile");
+		assert.equal(currentDoc().uri.toString(), implFile.toString());
+
+		// Neither exists -> prompts to create the first candidate.
+		tryDelete(unitTestFile);
+		tryDelete(goldenTestFile);
+		const firstRelativePath = "test/unit_tests/goto_custom/multi_test.dart";
+		const showInformationMessage = sb.stub(vs.window, "showInformationMessage");
+		const createPrompt = showInformationMessage
+			.withArgs(`Would you like to create a test file at ${firstRelativePath}?`, sinon.match.any)
+			.resolves(createTestFileAction(firstRelativePath));
+
+		await openFile(implFile);
+		await vs.commands.executeCommand("dart.goToTestOrImplementationFile");
+		assert.ok(createPrompt.calledOnce);
+		assert.ok(fs.existsSync(fsPath(unitTestFile)));
+	});
+
+	it("supports single string shorthand mapping values", async () => {
+		await setConfigForTest("dart", "testFileMappings", {
+			"lib/${dir}/${name}.dart": "test/unit_tests/${dir}/${name}_test.dart",
+		});
+
+		const implFile = vs.Uri.file(path.join(customLibDir, "shorthand.dart"));
+		const testFile = vs.Uri.file(path.join(customUnitTestsDir, "goto_custom", "shorthand_test.dart"));
+		defer("Delete custom lib folder", () => tryDelete(customLibDir));
+		defer("Delete custom unit tests folder", () => tryDelete(customUnitTestsDir));
+		createTempTestFile(fsPath(implFile));
+		createTempTestFile(fsPath(testFile));
+
+		await openFile(implFile);
+		await waitForResult(() => privateApi.isInImplementationFileThatCanHaveTest === true);
+		await vs.commands.executeCommand("dart.goToTestOrImplementationFile");
+		assert.equal(currentDoc().uri.toString(), testFile.toString());
+	});
+
+	it("detects test direction for custom test filenames not ending with _test.dart", async () => {
+		await setConfigForTest("dart", "testFileMappings", {
+			"lib/${dir}/${name}.dart": ["tests/${dir}/${name}_spec.dart"],
+		});
+
+		const implFile = vs.Uri.file(path.join(customLibDir, "spec_target.dart"));
+		const specFile = vs.Uri.file(path.join(customSpecsDir, "goto_custom", "spec_target_spec.dart"));
+		defer("Delete custom lib folder", () => tryDelete(customLibDir));
+		defer("Delete custom specs folder", () => tryDelete(customSpecsDir));
+		createTempTestFile(fsPath(implFile));
+		createTempTestFile(fsPath(specFile));
+
+		await openFile(specFile);
+		await waitForResult(() => privateApi.isInTestFileThatHasImplementation === true && privateApi.isInImplementationFileThatCanHaveTest === false);
+		await vs.commands.executeCommand("dart.goToTestOrImplementationFile");
+		assert.equal(currentDoc().uri.toString(), implFile.toString());
+	});
+
+	it("does not shallow-merge defaults and allows workspace config to override global config", async () => {
+		await setConfigForTest("dart", "testFileMappings", {
+			"lib/${dir}/${name}.dart": ["test/unit_tests/${dir}/${name}_test.dart"],
+		});
+
+		// bin/main.dart would match default "${dir}/${name}.dart", so it should be unmatched here.
+		await openFile(helloWorldMainFile);
+		await waitForResult(() => privateApi.isInTestFileThatHasImplementation === false && privateApi.isInImplementationFileThatCanHaveTest === false);
+		// Executing the command on an unmatched file should be a safe no-op.
+		await vs.commands.executeCommand("dart.goToTestOrImplementationFile");
+		assert.equal(currentDoc().uri.toString(), helloWorldMainFile.toString());
+
+		// Add a distinct key at global scope and confirm bin/main.dart now matches.
+		await setConfigForTest("dart", "testFileMappings", {
+			"bin/${dir}/${name}.dart": ["test/bin/${dir}/${name}_test.dart"],
+			"lib/${dir}/${name}.dart": ["test/unit_tests/${dir}/${name}_test.dart"],
+		});
+		await waitForResult(() => privateApi.isInImplementationFileThatCanHaveTest === true);
+
+		// Workspace config should replace global config without merging global keys.
+		const conf = vs.workspace.getConfiguration("dart");
+		const previousWorkspaceValue = conf.inspect("testFileMappings")?.workspaceValue;
+		await conf.update("testFileMappings", {
+			"lib/${dir}/${name}.dart": ["test/golden_tests/${dir}/${name}_golden_test.dart"],
+		}, vs.ConfigurationTarget.Workspace);
+		defer("Restore workspace testFileMappings config", () => conf.update("testFileMappings", previousWorkspaceValue, vs.ConfigurationTarget.Workspace));
+
+		// The distinct global "bin/..." key must no longer match once workspace config is set.
+		await waitForResult(() => privateApi.isInTestFileThatHasImplementation === false && privateApi.isInImplementationFileThatCanHaveTest === false);
+
+		const implFile = vs.Uri.file(path.join(customLibDir, "scoped.dart"));
+		const unitTestFile = vs.Uri.file(path.join(customUnitTestsDir, "goto_custom", "scoped_test.dart"));
+		const goldenTestFile = vs.Uri.file(path.join(customGoldenTestsDir, "goto_custom", "scoped_golden_test.dart"));
+		defer("Delete custom lib folder", () => tryDelete(customLibDir));
+		defer("Delete custom unit tests folder", () => tryDelete(customUnitTestsDir));
+		defer("Delete custom golden tests folder", () => tryDelete(customGoldenTestsDir));
+		createTempTestFile(fsPath(implFile));
+		createTempTestFile(fsPath(unitTestFile));
+		createTempTestFile(fsPath(goldenTestFile));
+
+		await openFile(implFile);
+		await waitForResult(() => privateApi.isInImplementationFileThatCanHaveTest === true);
+		await vs.commands.executeCommand("dart.goToTestOrImplementationFile");
+		assert.equal(currentDoc().uri.toString(), goldenTestFile.toString());
+	});
+
+	it("uses configured target filenames when searching with dart.findTestOrImplementationFile", async () => {
+		await setConfigForTest("dart", "testFileMappings", {
+			"lib/${dir}/${name}.dart": ["test/golden_tests/${dir}/${name}_golden_test.dart"],
+		});
+
+		const implFile = vs.Uri.file(path.join(customLibDir, "my_implementation.dart"));
+		const goldenTestFile = vs.Uri.file(path.join(customGoldenTestsDir, "goto_custom", "my_implementation_golden_test.dart"));
+		defer("Delete custom lib folder", () => tryDelete(customLibDir));
+		defer("Delete custom golden tests folder", () => tryDelete(customGoldenTestsDir));
+
+		createTempTestFile(fsPath(implFile));
+		tryDelete(goldenTestFile);
+		const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
+		const quickOpenCommand = executeCommand.withArgs("workbench.action.quickOpen").resolves();
+
+		await openFile(implFile);
+		await vs.commands.executeCommand("dart.findTestOrImplementationFile");
+		assert.ok(quickOpenCommand.calledOnce);
+		assert.equal(quickOpenCommand.args[0][1], "my_implementation_golden_test.dart");
+
+		quickOpenCommand.resetHistory();
+		tryDelete(implFile);
+		createTempTestFile(fsPath(goldenTestFile));
+
+		await openFile(goldenTestFile);
+		await vs.commands.executeCommand("dart.findTestOrImplementationFile");
+		assert.ok(quickOpenCommand.calledOnce);
+		assert.equal(quickOpenCommand.args[0][1], "my_implementation.dart");
+	});
+
+	it("updates editor context live when dart.testFileMappings changes", async () => {
+		await openFile(helloWorldMainFile);
+		await waitForResult(() => privateApi.isInTestFileThatHasImplementation === false && privateApi.isInImplementationFileThatCanHaveTest === true);
+
+		await setConfigForTest("dart", "testFileMappings", {});
+		await waitForResult(() => privateApi.isInTestFileThatHasImplementation === false && privateApi.isInImplementationFileThatCanHaveTest === false);
+	});
+});
 
 
 function setupTestFiles(files?: {

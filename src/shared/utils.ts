@@ -218,7 +218,7 @@ export function notNullOrUndefined<T>(x: T | null | undefined): x is T {
 }
 
 export function generateTestNameFromFileName(input: string) {
-	return path.basename(input).replace("_test.dart", "").replace(/_/g, " ");
+	return path.basename(input).replace(/(_test)?\.dart$/, "").replace(/_/g, " ");
 }
 
 export function escapeDartString(input: string) {

@@ -2,6 +2,7 @@ import { ConfigurationTarget, Uri, workspace, WorkspaceConfiguration } from "vsc
 import { CustomDevToolsConfig, GetSDKCommandConfig } from "../../../../src/shared/interfaces";
 import { NullAsUndefined, nullToUndefined } from "../../../../src/shared/utils";
 import { prepareLogFilePath } from "../../../../src/shared/utils/fs";
+import { defaultTestFileMappings, TestFileMappings } from "../../../../src/shared/utils/test_file_mappings";
 import { resolvePaths } from "../../../../src/shared/vscode/utils";
 import { DevToolsLocations, DevToolsLocationsWithDefault } from "./sdk/dev_tools/manager";
 import { insertWorkspaceName } from "./utils";
@@ -290,6 +291,15 @@ export class ResourceConfig {
 		return prepareLogFilePath(insertWorkspaceName(resolvePaths(this.getConfig<null | string>(key, null))));
 	}
 
+	private getUnmergedObjectConfig<T extends object>(key: string, defaultValue: T): T {
+		const inspected = this.config.inspect<T>(key);
+		for (const candidate of [inspected?.workspaceFolderValue, inspected?.workspaceValue, inspected?.globalValue, inspected?.defaultValue]) {
+			if (candidate && typeof candidate === "object" && !Array.isArray(candidate))
+				return candidate;
+		}
+		return defaultValue;
+	}
+
 	get analysisExcludedFolders(): string[] { return this.getConfig<string[]>("analysisExcludedFolders", []); }
 	get analyzerInstrumentationLogFile(): undefined | string { return this.getLogFileConfig("analyzerInstrumentationLogFile"); }
 	get analyzerSessionLogFile(): undefined | string { return this.getLogFileConfig("analyzerSessionLogFile"); }
@@ -333,6 +343,7 @@ export class ResourceConfig {
 	get showGettersInDebugViews(): boolean { return this.getConfig<boolean>("showGettersInDebugViews", true); }
 	get suppressTestTimeouts(): "never" | "debug" | "always" { return this.getConfig<"never" | "debug" | "always">("suppressTestTimeouts", "debug"); }
 	get testAdditionalArgs(): string[] { return this.getConfig<string[]>("testAdditionalArgs", []); }
+	get testFileMappings(): TestFileMappings { return this.getUnmergedObjectConfig<TestFileMappings>("testFileMappings", defaultTestFileMappings); }
 	get toolingDaemonLogFile(): undefined | string { return this.getLogFileConfig("toolingDaemonLogFile"); }
 	get vmAdditionalArgs(): string[] { return this.getConfig<string[]>("vmAdditionalArgs", []); }
 	get webDaemonLogFile(): undefined | string { return this.getLogFileConfig("webDaemonLogFile"); }
