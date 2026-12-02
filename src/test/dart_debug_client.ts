@@ -3,7 +3,6 @@ import { strict as assert } from "assert";
 import { ChildProcess, spawn } from "child_process";
 import { Writable } from "stream";
 import { DebugAdapterTracker, DebugAdapterTrackerFactory, DebugSession, DebugSessionCustomEvent, window } from "vscode";
-import { DartCapabilities } from "../shared/capabilities/dart";
 import { isWin } from "../shared/constants";
 import { DartVsCodeLaunchArgs } from "../shared/debugging/interfaces";
 import { DebuggerType } from "../shared/enums";
@@ -154,7 +153,7 @@ export class DartDebugClient extends DebugClient {
 	private readonly isProcessGroupLeader: boolean;
 	private stoppingAdapterPromise?: Promise<void>;
 
-	constructor(public readonly debuggerType: DebuggerType, daArgs: DebugClientArgs, private readonly debugCommands: DebugCommandHandler, readonly testCoordinator: TestSessionCoordinator | undefined, private readonly debugTrackerFactories: DebugAdapterTrackerFactory[], private readonly dartCapabitilies: DartCapabilities) {
+	constructor(public readonly debuggerType: DebuggerType, daArgs: DebugClientArgs, private readonly debugCommands: DebugCommandHandler, readonly testCoordinator: TestSessionCoordinator | undefined, private readonly debugTrackerFactories: DebugAdapterTrackerFactory[]) {
 		const useShell = !!daArgs.runtime?.endsWith(".sh") || !!daArgs.runtime?.endsWith(".bat");
 		const runtime = useShell ? `"${daArgs.runtime}"` : daArgs.runtime;
 		const executable = useShell ? `"${daArgs.executable}"` : daArgs.executable;

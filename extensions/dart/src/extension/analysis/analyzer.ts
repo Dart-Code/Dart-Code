@@ -108,7 +108,7 @@ export class LspAnalyzer extends Analyzer {
 			this.disposables.push(this.cachingMiddleware = new CachingMiddlewareFeature(this.client));
 		this.disposables.push(this.refactors = new InteractiveRefactors(logger, this.client));
 		this.disposables.push(this.snippetTextEdits = new SnippetTextEditFeature(this.client));
-		this.disposables.push(this.fileTracker = new FileTracker(logger, this.client, wsContext));
+		this.disposables.push(this.fileTracker = new FileTracker(this.client, wsContext));
 		this.disposables.push(this.updateDiagnosticInformation = new AnalyzerUpdateDiagnosticInformationFeature(logger, this.client));
 
 		// Register all language client features.

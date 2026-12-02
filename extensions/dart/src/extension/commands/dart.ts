@@ -11,13 +11,12 @@ import { getPackageOrFolderDisplayName } from "../../../../../src/shared/vscode/
 import { Context } from "../../../../../src/shared/vscode/workspace";
 import { Analytics } from "../analytics";
 import { config } from "../config";
-import { PubGlobal } from "../pub/global";
 import { DartCreate } from "../sdk/dart/dart_create";
 import { SdkUtils } from "../sdk/utils";
 import { BaseSdkCommands } from "./sdk";
 
 export class DartCommands extends BaseSdkCommands {
-	constructor(logger: Logger, context: Context, workspace: DartWorkspaceContext, private readonly sdkUtils: SdkUtils, private readonly pubGlobal: PubGlobal, dartCapabilities: DartCapabilities, private readonly analytics: Analytics) {
+	constructor(logger: Logger, context: Context, workspace: DartWorkspaceContext, private readonly sdkUtils: SdkUtils, dartCapabilities: DartCapabilities, private readonly analytics: Analytics) {
 		super(logger, context, workspace, dartCapabilities);
 
 		this.disposables.push(vs.commands.registerCommand("dart.createProject", this.createDartProject.bind(this)));

@@ -1,12 +1,10 @@
 import { commands, DiagnosticSeverity, languages, TextDocumentSaveReason, Uri, workspace } from "vscode";
-import { FlutterCapabilities } from "../../../../../src/shared/capabilities/flutter";
 import { restartReasonSave } from "../../../../../src/shared/constants";
 import { IAmDisposable } from "../../../../../src/shared/interfaces";
 import { disposeAll } from "../../../../../src/shared/utils";
 import { fsPath } from "../../../../../src/shared/utils/fs";
 import { isWithinWorkspace } from "../../../../../src/shared/vscode/project";
 import { isInsideFolderNamed } from "../../../../../src/shared/vscode/utils";
-import { DebugCommands } from "../commands/debug";
 import { config } from "../config";
 import { shouldHotReloadFor } from "../utils";
 
@@ -20,7 +18,7 @@ export class HotReloadOnSaveHandler implements IAmDisposable {
 	// And whether any saved file was dirty to support `..ifDirty` settings.
 	private isSavingDirtyFile = false;
 
-	constructor(private readonly debugCommands: DebugCommands, private readonly flutterCapabilities: FlutterCapabilities) {
+	constructor() {
 		// Non-FS-watcher version (onDidSave).
 		this.disposables.push(workspace.onWillSaveTextDocument((e) => {
 			if (!this.isReloadableFile(e.document))

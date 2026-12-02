@@ -3,7 +3,7 @@ import { LanguageClient } from "vscode-languageclient/node";
 import { URI } from "vscode-uri";
 import { FlutterOutline, FlutterOutlineParams, Outline, OutlineParams, PublishFlutterOutlineNotification, PublishOutlineNotification } from "../../../../../src/shared/analysis/lsp/custom_protocol";
 import { EventEmitter } from "../../../../../src/shared/events";
-import { IAmDisposable, Logger } from "../../../../../src/shared/interfaces";
+import { IAmDisposable } from "../../../../../src/shared/interfaces";
 import { disposeAll } from "../../../../../src/shared/utils";
 import { DocumentCache } from "../../../../../src/shared/utils/document_cache";
 import { fsPath } from "../../../../../src/shared/utils/fs";
@@ -24,7 +24,7 @@ export class FileTracker implements IAmDisposable {
 	protected readonly onFlutterOutlineEmitter = new EventEmitter<FlutterOutlineParams>();
 	public readonly onFlutterOutline = this.onFlutterOutlineEmitter.event;
 
-	constructor(private readonly logger: Logger, private readonly analyzer: LanguageClient, private readonly wsContext: WorkspaceContext) {
+	constructor(private readonly analyzer: LanguageClient, private readonly wsContext: WorkspaceContext) {
 		this.disposables.push(this.analyzer.onNotification(PublishOutlineNotification.type, (n) => {
 			const uri = Uri.parse(n.uri);
 			this.outlines.set(uri, n.outline);

@@ -1,5 +1,4 @@
 import * as vs from "vscode";
-import { DartCapabilities } from "../../../../../src/shared/capabilities/dart";
 import { moreInfoAction, noRepeatPromptThreshold, pubGlobalDocsUrl } from "../../../../../src/shared/constants";
 import { LogCategory, VersionStatus } from "../../../../../src/shared/enums";
 import { DartSdks, Logger } from "../../../../../src/shared/interfaces";
@@ -11,7 +10,7 @@ import { Context } from "../../../../../src/shared/vscode/workspace";
 import { runToolProcess } from "../utils/processes";
 
 export class PubGlobal {
-	constructor(private readonly logger: Logger, private readonly dartCapabilities: DartCapabilities, private context: Context, private sdks: DartSdks, private pubApi: PubApi) { }
+	constructor(private readonly logger: Logger, private context: Context, private sdks: DartSdks, private pubApi: PubApi) { }
 
 	public async installIfRequired(options: { packageName?: string; packageID: string; moreInfoLink?: string; requiredVersion?: string; updateSilently?: boolean; skipOptionalUpdates?: boolean; silent?: boolean; }): Promise<string | undefined> {
 		const packageID = options.packageID;

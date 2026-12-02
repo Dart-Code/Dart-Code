@@ -17,7 +17,7 @@ export class DartApi implements IAmDisposable {
 	protected readonly disposables: IAmDisposable[] = [];
 	private apis: Record<string, ToolApi> = {};
 
-	constructor(readonly commandSource: string, onReceiveMessage: vs.Event<unknown>, private readonly post: (message: unknown) => void, private readonly deviceManager: FlutterDeviceManager | undefined) {
+	constructor(readonly commandSource: string, onReceiveMessage: vs.Event<unknown>, private readonly post: (message: unknown) => void, deviceManager: FlutterDeviceManager | undefined) {
 		const addApi = (api: ToolApi) => this.apis[api.apiName] = api;
 		addApi(new VsCodeApiHandler(this, commandSource, deviceManager));
 

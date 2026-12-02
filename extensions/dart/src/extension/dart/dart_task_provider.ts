@@ -1,6 +1,5 @@
 import * as path from "path";
 import * as vs from "vscode";
-import { DartCapabilities } from "../../../../../src/shared/capabilities/dart";
 import { getExecutableName } from "../../../../../src/shared/constants";
 import { DartSdks, Logger } from "../../../../../src/shared/interfaces";
 import { arrayStartsWith } from "../../../../../src/shared/utils/array";
@@ -200,7 +199,7 @@ export abstract class BaseTaskProvider implements vs.TaskProvider {
 export class DartTaskProvider extends BaseTaskProvider {
 	static readonly type = "dart"; // also referenced in package.json
 
-	constructor(logger: Logger, context: vs.ExtensionContext, sdks: DartSdks, private readonly dartCapabilities: DartCapabilities) {
+	constructor(logger: Logger, context: vs.ExtensionContext, sdks: DartSdks) {
 		super(logger, sdks);
 		context.subscriptions.push(vs.commands.registerCommand("dart.task.dartdoc", (uri: vs.Uri) => this.runTask(uri, this.dartDocCommand, this.dartDocArguments)));
 	}
