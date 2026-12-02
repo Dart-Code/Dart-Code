@@ -7,6 +7,7 @@ import { isLinux, isWin, isWSL } from "../../shared/constants";
 import { escapeDartString, generateTestNameFromFileName, isDartSdkFromFlutter, isStableSdk, pubVersionIsAtLeast, versionIsAtLeast } from "../../shared/utils";
 import { arrayContainsArray } from "../../shared/utils/array";
 import { fsPath, homeRelativePath, isWithinPath, isWithinPathOrEqual } from "../../shared/utils/fs";
+import { hasTestFilter } from "../../shared/utils/test";
 import { resolvePaths } from "../../shared/vscode/utils";
 import { emptyFile, everythingFile, flutterEmptyFile, flutterHelloWorldFolder, flutterHelloWorldMainFile, helloWorldFolder, helloWorldMainFile, repoRoot, sb } from "../helpers";
 
@@ -289,5 +290,96 @@ describe("isWSL", () => {
 		const second = isWSL();
 		assert.equal(second, first);
 		assert.equal(readFileSyncSpy.callCount, 0);
+	});
+});
+
+describe("hasTestFilter", () => {
+	it("returns false for empty args and non-filter flags", () => {
+		for (const args of [
+			[],
+			["--reporter", "expanded", "-r", "json", "-j", "4", "-p", "vm", "-c", "kernel", "-P", "ci", "--timeout", "1d", "--no-pub", "--no-retry", "--no-test-assets", "--track-widget-creation", "--test-randomize-ordering-seed", "random"],
+			["--dart-define", "FOO=--name", "--dart-define=FOO=-t"],
+			["--names", "foo", "--plain-names", "foo", "--total-shards-count", "2", "test/foo_test.dart"],
+		])
+			assert.equal(hasTestFilter(args), false, `Expected false for ${JSON.stringify(args)}`);
+	});
+
+	it("returns true for name filter flags", () => {
+		for (const args of [
+			["--name", "foo"],
+			["--name=foo"],
+			["--name="],
+			["--pname", "foo"],
+			["--pname=foo"],
+			["--plain-name", "foo"],
+			["--plain-name=foo"],
+			["-n", "foo"],
+			["-nfoo"],
+			["-n=foo"],
+			["-N", "foo"],
+			["-Nfoo"],
+			["-N=foo"],
+		])
+			assert.equal(hasTestFilter(args), true, `Expected true for ${JSON.stringify(args)}`);
+	});
+
+	it("returns true for tag filter flags", () => {
+		for (const args of [
+			["--tags", "smoke"],
+			["--tags=smoke"],
+			["--tag", "smoke"],
+			["--tag=smoke"],
+			["-t", "smoke"],
+			["-tsmoke"],
+			["-t=smoke"],
+			["--exclude-tags", "slow"],
+			["--exclude-tags=slow"],
+			["--exclude-tag", "slow"],
+			["--exclude-tag=slow"],
+			["-x", "slow"],
+			["-xslow"],
+			["-x=slow"],
+		])
+			assert.equal(hasTestFilter(args), true, `Expected true for ${JSON.stringify(args)}`);
+	});
+
+	it("handles within-suite vs suite-level sharding flags", () => {
+		for (const args of [
+			["--total-shards", "2", "--shard-index", "0"],
+			["--total-shards=2", "--shard-index=0"],
+			["--total-shards", "2"],
+			["--total-shards=2"],
+			["--shard-index", "0"],
+			["--shard-index=0"],
+			["--total-shards", "2", "--shard-index", "0", "--shard-by-suite", "--tags", "smoke"],
+			["--shard-by-suite", "--name", "foo"],
+		])
+			assert.equal(hasTestFilter(args), true, `Expected true for ${JSON.stringify(args)}`);
+
+		for (const args of [
+			["--total-shards", "2", "--shard-index", "0", "--shard-by-suite"],
+			["--shard-by-suite", "--total-shards=2", "--shard-index=0"],
+			["--shard-by-suite"],
+		])
+			assert.equal(hasTestFilter(args), false, `Expected false for ${JSON.stringify(args)}`);
+	});
+
+	it("stops parsing flags at --", () => {
+		for (const args of [
+			["--", "--name", "foo"],
+			["--", "-n", "foo"],
+			["--", "--tags", "smoke"],
+			["--", "-t", "smoke"],
+			["--", "--exclude-tags", "slow"],
+			["--", "-x", "slow"],
+			["--", "--total-shards", "2"],
+		])
+			assert.equal(hasTestFilter(args), false, `Expected false for ${JSON.stringify(args)}`);
+
+		for (const args of [
+			["--name", "--"],
+			["--total-shards", "2", "--", "--shard-by-suite"],
+		])
+			assert.equal(hasTestFilter(args), true, `Expected true for ${JSON.stringify(args)}`);
 	});
 });

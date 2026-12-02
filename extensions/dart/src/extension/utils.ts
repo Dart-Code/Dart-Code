@@ -135,10 +135,6 @@ export function isDartFile(file: string): boolean {
 	return !!file && path.extname(file).toLowerCase() === ".dart" && existsAndIsFileSync(file);
 }
 
-export function hasTestFilter(args: string[]) {
-	return args.includes("--name") || args.includes("--pname");
-}
-
 /// Ensures a debug config always has a unique ID we can use to match things up.
 ///
 /// Although VS Code assigns an ID, we cannot get at it until after the debug session starts

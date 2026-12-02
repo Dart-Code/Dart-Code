@@ -506,6 +506,89 @@ describe("dart test debugger", () => {
 			privateApi.testModel.suiteDone("session-2", fsPath(helloWorldTestSelective2File));
 			assert.equal(selective2.suite.node.children.includes(selective2.resultTest), true);
 		});
+
+		it("respects alternate name, tag, and within-suite sharding filters from toolArgs, args, and dart.testAdditionalArgs", async () => {
+			async function verifyFilterPreventsPruning(options: { args?: string[]; toolArgs?: string[]; testAdditionalArgs?: string[] }, label: string) {
+				await clearTestTree();
+				if (options.testAdditionalArgs)
+					await setConfigForTest("dart", "testAdditionalArgs", options.testAdditionalArgs);
+
+				const selective1 = registerSuiteWithTests(fsPath(helloWorldTestSelective1File));
+				const selective2 = registerSuiteWithTests(fsPath(helloWorldTestSelective2File));
+
+				await getResolvedDebugConfiguration({
+					additionalTestPaths: [fsPath(helloWorldTestSelective2File)],
+					args: options.args ?? ["test/selective2_test.dart"],
+					cwd: fsPath(helloWorldFolder),
+					program: fsPath(helloWorldTestSelective1File),
+					toolArgs: options.toolArgs,
+				});
+
+				for (const entry of [selective1, selective2]) {
+					assert.equal(entry.suite.isRunningWholeSuite, false, label);
+					assert.equal(entry.resultTest.isStale, true, label);
+					assert.equal(entry.resultTest.isPotentiallyDeleted, false, label);
+				}
+
+				privateApi.testModel.suiteDone("session-2", fsPath(helloWorldTestSelective2File));
+				assert.equal(selective2.suite.node.children.includes(selective2.resultTest), true, label);
+			}
+
+			const filterCases: Array<[string, { args?: string[]; toolArgs?: string[]; testAdditionalArgs?: string[] }]> = [
+				["toolArgs --exclude-tags=", { toolArgs: ["--exclude-tags=slow"] }],
+				["toolArgs -t", { toolArgs: ["-t", "smoke"] }],
+				["args --total-shards=", { args: ["test/selective2_test.dart", "--total-shards=2", "--shard-index=0"] }],
+				["args -N", { args: ["test/selective2_test.dart", "-N", "smoke"] }],
+				["testAdditionalArgs -n", { testAdditionalArgs: ["-n", "smoke"] }],
+				["testAdditionalArgs --plain-name=", { testAdditionalArgs: ["--plain-name=smoke"] }],
+				["testAdditionalArgs --tags", { testAdditionalArgs: ["--tags", "smoke"] }],
+				["testAdditionalArgs -x", { testAdditionalArgs: ["-x", "slow"] }],
+				["testAdditionalArgs --total-shards", { testAdditionalArgs: ["--total-shards", "2", "--shard-index", "0"] }],
+			];
+			for (const [label, options] of filterCases)
+				await verifyFilterPreventsPruning(options, label);
+		});
+
+		it("treats --shard-by-suite without other filters as a whole-suite run, but preserves dynamic tests when combined with another filter", async () => {
+			const selective1 = registerSuiteWithTests(fsPath(helloWorldTestSelective1File));
+			await getResolvedDebugConfiguration({
+				args: ["--total-shards", "2", "--shard-index", "0", "--shard-by-suite"],
+				cwd: fsPath(helloWorldFolder),
+				program: fsPath(helloWorldTestSelective1File),
+			});
+
+			assert.equal(selective1.suite.isRunningWholeSuite, true);
+			assert.equal(selective1.resultTest.isPotentiallyDeleted, true);
+			privateApi.testModel.suiteDone("session-1", fsPath(helloWorldTestSelective1File));
+			assert.equal(selective1.suite.node.children.includes(selective1.resultTest), false);
+
+			await clearTestTree();
+			const selective1WithTag = registerSuiteWithTests(fsPath(helloWorldTestSelective1File));
+			await getResolvedDebugConfiguration({
+				args: ["--total-shards", "2", "--shard-index", "0", "--shard-by-suite", "--tags", "smoke"],
+				cwd: fsPath(helloWorldFolder),
+				program: fsPath(helloWorldTestSelective1File),
+			});
+
+			assert.equal(selective1WithTag.suite.isRunningWholeSuite, false);
+			assert.equal(selective1WithTag.resultTest.isPotentiallyDeleted, false);
+			privateApi.testModel.suiteDone("session-2", fsPath(helloWorldTestSelective1File));
+			assert.equal(selective1WithTag.suite.node.children.includes(selective1WithTag.resultTest), true);
+		});
+
+		it("ignores filter-like tokens after -- when flagging suites", async () => {
+			const selective1 = registerSuiteWithTests(fsPath(helloWorldTestSelective1File));
+			await getResolvedDebugConfiguration({
+				args: ["--", "--tags", "smoke"],
+				cwd: fsPath(helloWorldFolder),
+				program: fsPath(helloWorldTestSelective1File),
+			});
+
+			assert.equal(selective1.suite.isRunningWholeSuite, true);
+			assert.equal(selective1.resultTest.isPotentiallyDeleted, true);
+			privateApi.testModel.suiteDone("session-1", fsPath(helloWorldTestSelective1File));
+			assert.equal(selective1.suite.node.children.includes(selective1.resultTest), false);
+		});
 	});
 });
 

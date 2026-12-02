@@ -234,3 +234,50 @@ export function isSetupOrTeardownTestName(testName: string | undefined): boolean
 	const trimmed = testName?.trim();
 	return !!(trimmed && (trimmed.startsWith("(setUp") || trimmed.startsWith("(tearDown")) && trimmed.endsWith(")"));
 }
+
+const testFilterLongOptions = [
+	"--name",
+	"--plain-name",
+	"--pname",
+	"--tags",
+	"--tag",
+	"--exclude-tags",
+	"--exclude-tag",
+];
+const testFilterShortOptions = ["-n", "-N", "-t", "-x"];
+const testShardLongOptions = ["--total-shards", "--shard-index"];
+
+function matchesLongOption(arg: string, option: string): boolean {
+	return arg === option || arg.startsWith(`${option}=`);
+}
+
+/**
+ * Returns whether the given `dart test` / `flutter test` CLI arguments filter tests within a suite
+ * (by name, tag, or within-suite sharding), stopping at `--`.
+ */
+export function hasTestFilter(args: string[]): boolean {
+	let hasSharding = false;
+	let hasShardBySuite = false;
+
+	for (const arg of args) {
+		if (arg === "--")
+			break;
+
+		// In Dart's package:args, short value-taking options (-n, -N, -t, -x) accept both
+		// space-separated (`-n foo`) and attached (`-nfoo` / `-n=foo`) values, and cannot appear
+		// inside collapsed boolean flag clusters, so `startsWith(option)` matches all valid forms
+		// without matching long `--...` flags.
+		if (
+			testFilterLongOptions.some((option) => matchesLongOption(arg, option))
+			|| testFilterShortOptions.some((option) => arg.startsWith(option))
+		)
+			return true;
+
+		if (testShardLongOptions.some((option) => matchesLongOption(arg, option)))
+			hasSharding = true;
+		else if (arg === "--shard-by-suite")
+			hasShardBySuite = true;
+	}
+
+	return hasSharding && !hasShardBySuite;
+}
