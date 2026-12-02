@@ -134,7 +134,8 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 			return null; // null means open launch.json.
 		}
 
-		const argsHaveTestFilter = (!!debugConfig.programQuery) || hasTestFilter((debugConfig.toolArgs ?? []).concat(debugConfig.args ?? []));
+		const argsHaveCliTestFilter = hasTestFilter(debugConfig.toolArgs ?? []) || hasTestFilter(debugConfig.args ?? []);
+		const argsHaveTestFilter = (!!debugConfig.programQuery) || argsHaveCliTestFilter;
 		const isTest = !!debugConfig.program && isTestFileOrFolder(debugConfig.program);
 		const { debuggerType, projectRoot } = this.selectDebuggerType(debugConfig, argsHaveTestFilter, isTest, logger);
 		const isFlutter = debuggerType === DebuggerType.Flutter || debuggerType === DebuggerType.FlutterTest;
@@ -275,7 +276,7 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 			warnIfPathCaseMismatch(logger, debugConfig.program, "the launch script", "check the 'program' field in your launch configuration file (.vscode/launch.json)");
 
 		if (debuggerType === DebuggerType.FlutterTest /* || debuggerType === DebuggerType.WebTest */ || debuggerType === DebuggerType.DartTest)
-			this.flagTestSuiteStarts(debugConfig, argsHaveTestFilter);
+			this.flagTestSuiteStarts(debugConfig, argsHaveCliTestFilter);
 
 		debugConfig.debuggerType = debuggerType;
 		if (debugConfig.programQuery) {
@@ -849,11 +850,11 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 		}
 	}
 
-	private flagTestSuiteStarts(debugConfig: DebugConfiguration & DartVsCodeLaunchArgs, argsHaveTestFilter: boolean): void {
+	private flagTestSuiteStarts(debugConfig: DebugConfiguration & DartVsCodeLaunchArgs, hasCliTestFilter: boolean): void {
 		const targets: Array<{ path: string, isRunningWholeSuite: boolean }> = [];
 
 		if (debugConfig.program)
-			targets.push({ isRunningWholeSuite: !argsHaveTestFilter, path: debugConfig.program });
+			targets.push({ isRunningWholeSuite: !hasCliTestFilter && !debugConfig.programQuery, path: debugConfig.program });
 
 		const args = debugConfig.args ?? [];
 		let parsingOptions = true;
@@ -888,7 +889,7 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 				continue;
 
 			targets.push({
-				isRunningWholeSuite: !argsHaveTestFilter && !hasQuery,
+				isRunningWholeSuite: !hasCliTestFilter && !hasQuery,
 				path: forceWindowsDriveLetterToUppercase(resolvedPath),
 			});
 		}

@@ -307,6 +307,9 @@ describe("dart test debugger", () => {
 			return { suite, outlineTest, resultTest };
 		}
 
+		// Create temporary packages inside helloWorldFolder rather than os.tmpdir() via createTempPubPackage
+		// because isInsideFolderNamed requires paths inside a workspace folder for DebugConfigProvider to
+		// resolve them as DebuggerType.DartTest.
 		function setupTempSuites(packageName: string, relativeFilePaths: string[]) {
 			const pkgFolder = path.join(fsPath(helloWorldFolder), `temp_${packageName}`);
 			defer(`delete temp package ${packageName}`, () => tryDelete(pkgFolder));
@@ -404,28 +407,49 @@ describe("dart test debugger", () => {
 			assert.equal(suiteC.resultTest.isPotentiallyDeleted, false);
 		});
 
-		it("respects --name test filter without mistaking its value for a test directory", async () => {
+		it("respects test filter flags without mistaking their values for a test directory", async () => {
 			const { pkgFolder, suites: [suiteA, suiteB, suiteC] } = setupTempSuites("name_filter_tests", [
 				"test/a_test.dart",
 				"test/b_test.dart",
 				"test/c_test.dart",
 			]);
+			const suiteAPath = suiteA.suite.path;
+			const suiteBPath = suiteB.suite.path;
+			const suiteCPath = suiteC.suite.path;
 
-			await getResolvedDebugConfiguration({
-				args: ["--name", "test", "test/b_test.dart"],
-				cwd: pkgFolder,
-				program: suiteA.suite.path,
-			});
+			const filterArgsCases: string[][] = [
+				["-n", "test"],
+				["-N", "test"],
+				["--name", "test"],
+				["--pname", "test"],
+				["--plain-name", "test"],
+				["--name=test"],
+				["--pname=test"],
+				["--plain-name=test"],
+			];
 
-			for (const entry of [suiteA, suiteB]) {
-				assert.equal(entry.suite.isRunningWholeSuite, false);
-				assert.equal(entry.resultTest.isStale, true);
-				assert.equal(entry.resultTest.isPotentiallyDeleted, false);
+			for (const filterArgs of filterArgsCases) {
+				await clearTestTree();
+				const registeredA = registerSuiteWithTests(suiteAPath);
+				const registeredB = registerSuiteWithTests(suiteBPath);
+				const registeredC = registerSuiteWithTests(suiteCPath);
+
+				await getResolvedDebugConfiguration({
+					args: [...filterArgs, "test/b_test.dart"],
+					cwd: pkgFolder,
+					program: suiteAPath,
+				});
+
+				for (const entry of [registeredA, registeredB]) {
+					assert.equal(entry.suite.isRunningWholeSuite, false);
+					assert.equal(entry.resultTest.isStale, true);
+					assert.equal(entry.resultTest.isPotentiallyDeleted, false);
+				}
+
+				assert.equal(registeredC.suite.isRunningWholeSuite, false);
+				assert.equal(registeredC.resultTest.isStale, false);
+				assert.equal(registeredC.resultTest.isPotentiallyDeleted, false);
 			}
-
-			assert.equal(suiteC.suite.isRunningWholeSuite, false);
-			assert.equal(suiteC.resultTest.isStale, false);
-			assert.equal(suiteC.resultTest.isPotentiallyDeleted, false);
 		});
 
 		it("marks per-arg ?line= targets as stale without marking them for deletion", async () => {
@@ -448,6 +472,32 @@ describe("dart test debugger", () => {
 			assert.equal(suiteB.suite.isRunningWholeSuite, false);
 			assert.equal(suiteB.resultTest.isStale, true);
 			assert.equal(suiteB.resultTest.isPotentiallyDeleted, false);
+
+			assert.equal(suiteC.suite.isRunningWholeSuite, false);
+			assert.equal(suiteC.resultTest.isStale, false);
+			assert.equal(suiteC.resultTest.isPotentiallyDeleted, false);
+		});
+
+		it("marks ?line= program target as stale without disabling whole-suite pruning for args targets", async () => {
+			const { pkgFolder, suites: [suiteA, suiteB, suiteC] } = setupTempSuites("program_line_query_tests", [
+				"test/a_test.dart",
+				"test/b_test.dart",
+				"test/c_test.dart",
+			]);
+
+			await getResolvedDebugConfiguration({
+				args: ["test/b_test.dart"],
+				cwd: pkgFolder,
+				program: `${suiteA.suite.path}?line=10`,
+			});
+
+			assert.equal(suiteA.suite.isRunningWholeSuite, false);
+			assert.equal(suiteA.resultTest.isStale, true);
+			assert.equal(suiteA.resultTest.isPotentiallyDeleted, false);
+
+			assert.equal(suiteB.suite.isRunningWholeSuite, true);
+			assert.equal(suiteB.resultTest.isStale, true);
+			assert.equal(suiteB.resultTest.isPotentiallyDeleted, true);
 
 			assert.equal(suiteC.suite.isRunningWholeSuite, false);
 			assert.equal(suiteC.resultTest.isStale, false);
