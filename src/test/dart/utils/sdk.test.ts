@@ -6,9 +6,10 @@ import * as sinon from "sinon";
 import * as vs from "vscode";
 import { addSdkToPathPrompt, addToPathInstructionsUrl, analyzerSnapshotPath, cloningFlutterMessage, copySdkBinPathToClipboardAction, DART_DOWNLOAD_URL, dartAotRuntimePath, dartVMPath, executableNames, ExtensionRestartReason, FLUTTER_CREATE_PROJECT_TRIGGER_FILE, FLUTTER_DOWNLOAD_URL, flutterPath, isWin, MISSING_VERSION_FILE_VERSION, noThanksAction, openInstructionsAction, openSettingsAction, showLogAction } from "../../../shared/constants";
 import { GetSDKCommandConfig } from "../../../shared/interfaces";
+import { PromiseCompleter } from "../../../shared/utils";
 import { fsPath, pubspecContentReferencesFlutter } from "../../../shared/utils/fs";
 import { WorkspaceContext } from "../../../shared/workspace";
-import { activate, defer, deferUntilLast, extApi, getRandomTempFolder, helloWorldFolder, privateApi, sb, setConfigForTest, tryDelete } from "../../helpers";
+import { activate, activateWithoutAnalysis, defer, deferUntilLast, delay, extApi, getRandomTempFolder, helloWorldFolder, privateApi, sb, setConfigForTest, tryDelete, waitForResult } from "../../helpers";
 import { ChildProcessSpawnStub, FakeSpawnResult } from "../../mocks/child_process_spawn_stub";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -657,6 +658,50 @@ describe("SdkUtils", () => {
 			assert.ok((showErrorMessage.firstCall.args[0] as string).startsWith("Could not find a Dart SDK."));
 			assert.equal(showErrorMessage.secondCall.args[0], "That folder does not appear to be a Dart SDK.");
 			assert.ok(saveSdkPath.calledOnceWithExactly(fsPath(validFolder)));
+			assert.ok(reloadExtensionStub.calledOnceWith("_dart.reloadExtension", ExtensionRestartReason.LocatedSdk));
+			assert.ok(rerunStub.calledOnceWithExactly("dart.createProject"));
+		});
+
+		it("Locate SDK awaits extension reload before re-running commandToReRun", async () => {
+			// Re-running commandToReRun must wait for _dart.reloadExtension to finish, not only for
+			// promptToReloadExtension to fire it.
+			const validFolder = vs.Uri.file("/valid/sdk");
+			const reloadStarted = new PromiseCompleter<void>();
+			const reloadCompleter = new PromiseCompleter<void>();
+			reloadExtensionStub.callsFake(() => {
+				reloadStarted.resolve();
+				return reloadCompleter.promise;
+			});
+
+			sb.stub(vs.window, "showErrorMessage").resolves("Locate SDK");
+			sb.stub(vs.window, "showOpenDialog").resolves([validFolder]);
+
+			const search = sb.stub().returns({
+				candidatePaths: [fsPath(validFolder)],
+				sdkInitScript: undefined,
+				sdkPath: fsPath(validFolder),
+			});
+			const saveSdkPath = sb.stub().resolves();
+			const rerunStub = executeCommandStub.withArgs("dart.createProject").resolves();
+
+			let finished = false;
+			const promise = privateApi.sdkUtils!.showSdkActivationFailure(
+				"Dart",
+				search,
+				DART_DOWNLOAD_URL,
+				saveSdkPath,
+				"dart.createProject",
+			).then(() => { finished = true; });
+
+			await reloadStarted.promise;
+			await delay(50);
+
+			assert.equal(rerunStub.called, false);
+			assert.equal(finished, false);
+
+			reloadCompleter.resolve();
+			await promise;
+
 			assert.ok(reloadExtensionStub.calledOnceWith("_dart.reloadExtension", ExtensionRestartReason.LocatedSdk));
 			assert.ok(rerunStub.calledOnceWithExactly("dart.createProject"));
 		});
@@ -1555,5 +1600,63 @@ describe("SdkUtils", () => {
 			// The cache must have been invalidated so pubspec-only discovery finds the new project immediately.
 			assert.deepStrictEqual(await extApi.workspace.findProjectFolders(), [tempDir]);
 		});
+	});
+});
+
+describe("showSdkActivationFailure real reload", () => {
+	it("Locate SDK awaits real _dart.reloadExtension and runs commandToReRun on the reloaded extension", async () => {
+		await activateWithoutAnalysis();
+
+		const initialAnalyzer = privateApi.analyzer;
+		const initialWorkspaceContext = privateApi.workspaceContext;
+		const initialDartCommands = privateApi.dartCommands;
+		const realDartSdkPath = initialWorkspaceContext.sdks.dart;
+		assert.ok(realDartSdkPath);
+
+		defer("Ensure extension is activated after reload", () => activate());
+
+		// Simulate a stale pre-reload command handler without a Dart SDK.
+		sb.stub(initialWorkspaceContext.sdks, "dart").value(undefined);
+
+		const showErrorMessage = sb.stub(vs.window, "showErrorMessage");
+		showErrorMessage.onFirstCall().resolves("Locate SDK");
+		showErrorMessage.resolves(undefined);
+
+		sb.stub(vs.window, "showOpenDialog").resolves([vs.Uri.file(realDartSdkPath)]);
+		ChildProcessSpawnStub.dartCreate({
+			stdout: JSON.stringify([
+				{
+					categories: ["dart"],
+					description: "A command-line application.",
+					entrypoint: "bin/__projectName__.dart",
+					label: "Console app",
+					name: "console",
+				},
+			]),
+		});
+		const showQuickPick = sb.stub(vs.window, "showQuickPick").resolves(undefined);
+		const executeCommandSpy = sb.spy(vs.commands, "executeCommand");
+
+		// Use a no-op saveSdkPath to avoid mutating global dart.sdkPath and scheduling a config reload.
+		await privateApi.sdkUtils!.showSdkActivationFailure(
+			"Dart",
+			(p) => privateApi.sdkUtils!.findDartSdk(p),
+			DART_DOWNLOAD_URL,
+			() => Promise.resolve(),
+			"dart.createProject",
+		);
+
+		assert.equal(initialAnalyzer.isDisposed, true);
+		assert.notStrictEqual(privateApi.analyzer, initialAnalyzer);
+		assert.notStrictEqual(privateApi.workspaceContext, initialWorkspaceContext);
+		assert.notStrictEqual(privateApi.dartCommands, initialDartCommands);
+		assert.equal(privateApi.workspaceContext.sdks.dart, realDartSdkPath);
+
+		await waitForResult(() => showQuickPick.calledOnce);
+
+		assert.equal(showErrorMessage.callCount, 1, "Expected missing-SDK error prompt only once (not re-triggered by stale handler)");
+		assert.ok(executeCommandSpy.calledWith("_dart.reloadExtension", ExtensionRestartReason.LocatedSdk, undefined));
+		assert.ok(executeCommandSpy.calledWith("dart.createProject"));
+		assert.equal(showQuickPick.callCount, 1);
 	});
 });

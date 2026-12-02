@@ -198,7 +198,7 @@ export async function promptToReloadExtension(
 			showPromptAgain = true;
 			showLog(specificLog, ringLogContents, tempLogPath);
 		} else if (!prompt || chosenAction === restartAction) {
-			void commands.executeCommand("_dart.reloadExtension", restartReason, restartData);
+			await commands.executeCommand("_dart.reloadExtension", restartReason, restartData);
 		}
 	}
 }
