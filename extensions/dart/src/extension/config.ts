@@ -53,15 +53,6 @@ class Config {
 		return prepareLogFilePath(insertWorkspaceName(resolvePaths(this.getConfig<null | string>(key, null))));
 	}
 
-	private getUnmergedObjectConfig<T extends object>(key: string, defaultValue: T): T {
-		const inspected = this.config.inspect<T>(key);
-		for (const candidate of [inspected?.workspaceFolderValue, inspected?.workspaceValue, inspected?.globalValue, inspected?.defaultValue]) {
-			if (candidate && typeof candidate === "object" && !Array.isArray(candidate))
-				return candidate;
-		}
-		return defaultValue;
-	}
-
 	get addSdkToTerminalPath(): boolean { return this.getConfig<boolean>("addSdkToTerminalPath", true); }
 	get allowAnalytics(): boolean { return this.getConfig<boolean>("allowAnalytics", true); }
 	get allowFlutterForcedDebugMode(): boolean { return this.getConfig<boolean>("allowFlutterForcedDebugMode", true); }
