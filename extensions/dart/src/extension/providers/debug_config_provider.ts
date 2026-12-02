@@ -10,10 +10,10 @@ import { DebuggerType, debuggerTypeFromString, VmServiceExtension } from "../../
 import { Device } from "../../../../../src/shared/flutter/daemon_interfaces";
 import { getFutterWebRenderer } from "../../../../../src/shared/flutter/utils";
 import { DartWorkspaceContext, IFlutterDaemon, Logger } from "../../../../../src/shared/interfaces";
-import { SuiteData, TestModel } from "../../../../../src/shared/test/test_model";
+import { TestModel } from "../../../../../src/shared/test/test_model";
 import { getPackageTestCapabilitiesForDartProject } from "../../../../../src/shared/test/version";
 import { isWebDevice } from "../../../../../src/shared/utils";
-import { existsAndIsDirectorySync, findCommonAncestorFolder, forceWindowsDriveLetterToUppercase, fsPath, isFlutterProjectFolder, isWithinPath } from "../../../../../src/shared/utils/fs";
+import { findCommonAncestorFolder, forceWindowsDriveLetterToUppercase, fsPath, isFlutterProjectFolder, isWithinPath, isWithinPathOrEqual } from "../../../../../src/shared/utils/fs";
 import { getProgramPath } from "../../../../../src/shared/utils/test";
 import { FlutterDeviceManager } from "../../../../../src/shared/vscode/device_manager";
 import { getActiveRealFileEditor } from "../../../../../src/shared/vscode/editors";
@@ -251,25 +251,11 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 			// We intentionally do not parse arbitrary `args` for extra paths to avoid having to
 			// know about all `dart test` / `flutter test` CLI flags and their values.
 			const targetPaths = [debugConfig.program, ...(debugConfig.additionalTestPaths ?? [])]
-				.filter((p): p is string => !!p)
-				.map((p) => forceWindowsDriveLetterToUppercase(path.isAbsolute(p) || !debugConfig.cwd ? p : path.join(debugConfig.cwd, p)));
-			const suitesToFlag = new Set<SuiteData>();
-			for (const targetPath of targetPaths) {
-				// Use existsAndIsDirectorySync + isWithinPath (rather than isTestFolder + startsWith)
-				// so non-`test/` directories such as `lib/` match while sibling prefix folders do not.
-				if (existsAndIsDirectorySync(targetPath)) {
-					for (const suite of this.testModel.suites.values()) {
-						if (isWithinPath(suite.path, targetPath))
-							suitesToFlag.add(suite);
-					}
-				} else {
-					const suite = this.testModel.suites.getForPath(targetPath);
-					if (suite)
-						suitesToFlag.add(suite);
-				}
+				.filter((p): p is string => !!p);
+			for (const suite of this.testModel.suites.values()) {
+				if (targetPaths.some((targetPath) => isWithinPathOrEqual(suite.path, targetPath)))
+					this.testModel.flagSuiteStart(suite, isRunningWholeSuite);
 			}
-			for (const suite of suitesToFlag)
-				this.testModel.flagSuiteStart(suite, isRunningWholeSuite);
 		}
 
 		debugConfig.debuggerType = debuggerType;
