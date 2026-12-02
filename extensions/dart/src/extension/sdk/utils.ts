@@ -499,11 +499,11 @@ export class SdkUtils {
 		// Since we just blocked on a lot of sync FS, yield.
 		await resolvedPromise;
 
-		// If we still don't have a Dart SDK, but we do have a Flutter SDK and we did not already try to initialize, then
-		// try again here. This could happen if we were not in a Flutter project (so didn't try to initialize before) but
-		// still need a Dart SDK (for example, we were activated by running Flutter: Create New Project in an empty workspace.. we
-		// wouldn't trigger the code above).
-		if (!hasAttemptedFlutterInitialization && flutterSdkPath && !dartSdkPath) {
+		// If we still don't have a Dart SDK, but we do have a Flutter SDK and we did not already try to initialize
+		// (and initialization is not skipped), then try again here. This could happen if we were not in a Flutter
+		// project (so didn't try to initialize before) but still need a Dart SDK (for example, we were activated by
+		// running Flutter: Create New Project in an empty workspace.. we wouldn't trigger the code above).
+		if (!hasAttemptedFlutterInitialization && flutterSdkPath && !dartSdkPath && !workspaceConfig.skipFlutterInitialization) {
 			await ensureFlutterInitialized(this.logger, path.join(flutterSdkPath, flutterPath));
 			dartSdkPath = this.findDartSdk([path.join(flutterSdkPath, "bin/cache/dart-sdk")]).sdkPath;
 		}
