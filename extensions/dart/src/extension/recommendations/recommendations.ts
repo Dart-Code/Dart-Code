@@ -9,7 +9,7 @@ import { ArbExtensionRecommentation } from "./arb";
 
 export class ExtensionRecommentations {
 	constructor(private readonly logger: Logger, private readonly analytics: Analytics, private readonly context: Context) {
-		new ArbExtensionRecommentation(this, context);
+		context.subscriptions.push(new ArbExtensionRecommentation(this, context));
 	}
 
 	public async promptToInstallFlutterExtension(): Promise<boolean> {
