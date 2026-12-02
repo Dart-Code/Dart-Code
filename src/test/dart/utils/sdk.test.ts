@@ -6,7 +6,7 @@ import * as sinon from "sinon";
 import * as vs from "vscode";
 import { addSdkToPathPrompt, addToPathInstructionsUrl, analyzerSnapshotPath, cloningFlutterMessage, copySdkBinPathToClipboardAction, DART_DOWNLOAD_URL, dartAotRuntimePath, dartVMPath, executableNames, ExtensionRestartReason, FLUTTER_CREATE_PROJECT_TRIGGER_FILE, FLUTTER_DOWNLOAD_URL, flutterPath, isWin, MISSING_VERSION_FILE_VERSION, noThanksAction, openInstructionsAction, openSettingsAction, showLogAction } from "../../../shared/constants";
 import { GetSDKCommandConfig } from "../../../shared/interfaces";
-import { PromiseCompleter } from "../../../shared/utils";
+import { PromiseCompleter, withTimeout } from "../../../shared/utils";
 import { fsPath, pubspecContentReferencesFlutter } from "../../../shared/utils/fs";
 import { WorkspaceContext } from "../../../shared/workspace";
 import { activate, activateWithoutAnalysis, defer, deferUntilLast, delay, extApi, getRandomTempFolder, helloWorldFolder, privateApi, sb, setConfigForTest, tryDelete, waitForResult } from "../../helpers";
@@ -1613,7 +1613,12 @@ describe("showSdkActivationFailure real reload", () => {
 		const realDartSdkPath = initialWorkspaceContext.sdks.dart;
 		assert.ok(realDartSdkPath);
 
-		defer("Ensure extension is activated after reload", () => activate());
+		defer("Wait for analyzer after reload", async () => {
+			if (!privateApi.analyzer.isDisposed) {
+				await withTimeout(privateApi.initialAnalysis, "Initial analysis did not complete", 120);
+				await privateApi.currentAnalysis();
+			}
+		});
 
 		// Simulate a stale pre-reload command handler without a Dart SDK.
 		sb.stub(initialWorkspaceContext.sdks, "dart").value(undefined);
