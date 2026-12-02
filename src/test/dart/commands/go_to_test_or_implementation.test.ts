@@ -420,6 +420,13 @@ describe("dart.testFileMappings", () => {
 		await vs.commands.executeCommand("dart.goToTestOrImplementationFile");
 		assert.equal(currentDoc().uri.toString(), helloWorldMainFile.toString());
 
+		// Add a distinct key at global scope and confirm bin/main.dart now matches.
+		await setConfigForTest("dart", "testFileMappings", {
+			"bin/${dir}/${name}.dart": ["test/bin/${dir}/${name}_test.dart"],
+			"lib/${dir}/${name}.dart": ["test/unit_tests/${dir}/${name}_test.dart"],
+		});
+		await waitForResult(() => privateApi.isInImplementationFileThatCanHaveTest === true);
+
 		// Workspace config should replace global config without merging global keys.
 		const conf = vs.workspace.getConfiguration("dart");
 		const previousWorkspaceValue = conf.inspect("testFileMappings")?.workspaceValue;
@@ -427,6 +434,9 @@ describe("dart.testFileMappings", () => {
 			"lib/${dir}/${name}.dart": ["test/golden_tests/${dir}/${name}_golden_test.dart"],
 		}, vs.ConfigurationTarget.Workspace);
 		defer("Restore workspace testFileMappings config", () => conf.update("testFileMappings", previousWorkspaceValue, vs.ConfigurationTarget.Workspace));
+
+		// The distinct global "bin/..." key must no longer match once workspace config is set.
+		await waitForResult(() => privateApi.isInTestFileThatHasImplementation === false && privateApi.isInImplementationFileThatCanHaveTest === false);
 
 		const implFile = vs.Uri.file(path.join(customLibDir, "scoped.dart"));
 		const unitTestFile = vs.Uri.file(path.join(customUnitTestsDir, "goto_custom", "scoped_test.dart"));
