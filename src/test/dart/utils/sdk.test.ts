@@ -1124,37 +1124,37 @@ describe("SdkUtils", () => {
 	});
 
 	describe("scanWorkspace", () => {
+		// Clears the environment variables that can affect SDK searching so tests are
+		// independent of the machine they're run on. Callers should still set
+		// process.env.PATH and stub workspace folders as required.
+		function useIsolatedSdkSearch(): void {
+			const originalPath = process.env.PATH;
+			const originalFlutterRoot = process.env.FLUTTER_ROOT;
+			process.env.PATH = "";
+			delete process.env.FLUTTER_ROOT;
+			defer("restore PATH and FLUTTER_ROOT", () => {
+				if (originalPath === undefined)
+					delete process.env.PATH;
+				else
+					process.env.PATH = originalPath;
+				if (originalFlutterRoot === undefined)
+					delete process.env.FLUTTER_ROOT;
+				else
+					process.env.FLUTTER_ROOT = originalFlutterRoot;
+			});
+		}
+
+		function setWorkspaceFolders(folderPaths: string[]): void {
+			sb.stub(vs.workspace, "workspaceFolders").get(() => folderPaths.map((folder, index) => ({
+				uri: vs.Uri.file(folder),
+				name: path.basename(folder),
+				index,
+			})));
+			privateApi.clearCaches();
+			defer("clear caches", () => privateApi.clearCaches());
+		}
+
 		describe("Dart SDK search precedence", () => {
-			// Clears the environment variables that can affect SDK searching so tests are
-			// independent of the machine they're run on. Callers should still set
-			// process.env.PATH and stub workspace folders as required.
-			function useIsolatedSdkSearch(): void {
-				const originalPath = process.env.PATH;
-				const originalFlutterRoot = process.env.FLUTTER_ROOT;
-				process.env.PATH = "";
-				delete process.env.FLUTTER_ROOT;
-				defer("restore PATH and FLUTTER_ROOT", () => {
-					if (originalPath === undefined)
-						delete process.env.PATH;
-					else
-						process.env.PATH = originalPath;
-					if (originalFlutterRoot === undefined)
-						delete process.env.FLUTTER_ROOT;
-					else
-						process.env.FLUTTER_ROOT = originalFlutterRoot;
-				});
-			}
-
-			function setWorkspaceFolders(folderPaths: string[]): void {
-				sb.stub(vs.workspace, "workspaceFolders").get(() => folderPaths.map((folder, index) => ({
-					uri: vs.Uri.file(folder),
-					name: path.basename(folder),
-					index,
-				})));
-				privateApi.clearCaches();
-				defer("clear caches", () => privateApi.clearCaches());
-			}
-
 			function createDartProject(parent: string, name = "dart_proj"): string {
 				const projectDir = path.join(parent, name);
 				touchFile(path.join(projectDir, "pubspec.yaml"), `name: ${name}\n`);
@@ -1410,6 +1410,35 @@ describe("SdkUtils", () => {
 				assert.equal(wcBazel.hasAnyFlutterProjects, true);
 				assert.equal(wcBazel.sdks.flutter, flutterSdk);
 			}
+		});
+
+		it("skips post-lookup Flutter initialization fallback when skipFlutterInitialization is set in a Bazel workspace", async function () {
+			// Bazel flutter.json is not supported on Windows (tryProcessBazelFlutterConfig is a no-op there).
+			if (isWin)
+				return this.skip();
+
+			useIsolatedSdkSearch();
+			await setConfigForTest("dart", "sdkPath", undefined);
+			await setConfigForTest("dart", "flutterSdkPath", undefined);
+
+			const tempDir = createTempDir();
+			touchFile(path.join(tempDir, "WORKSPACE"));
+			const flutterSdk = path.join(tempDir, "flutter-sdk");
+			createFakeFlutterSdk(flutterSdk, { withDartSdk: false });
+			touchFile(path.join(tempDir, "dart/config/ide/flutter.json"), JSON.stringify({
+				sdkHome: flutterSdk,
+				defaultDartSdk: path.join(tempDir, "missing-dart-sdk"),
+			}));
+			setWorkspaceFolders([tempDir]);
+
+			const spawn = ChildProcessSpawnStub.flutterHelp(() => createFakeDartSdk(path.join(flutterSdk, "bin", "cache", "dart-sdk")));
+
+			const wc = await privateApi.sdkUtils!.scanWorkspace();
+			assert.equal(wc.config.skipFlutterInitialization, true);
+			assert.equal(wc.hasAnyFlutterProjects, true);
+			assert.equal(wc.sdks.flutter, flutterSdk);
+			assert.equal(wc.sdks.dart, undefined);
+			spawn.assertCalls([]);
 		});
 
 		it("detects Dart SDK repository root from subfolder only when .git exists", async () => {

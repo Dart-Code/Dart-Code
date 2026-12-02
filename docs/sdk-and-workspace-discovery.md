@@ -97,7 +97,7 @@ Dart SDK candidates are searched in order:
 Running `flutter --suppress-analytics --help` downloads or refreshes Flutter's `bin/cache/dart-sdk` and artifacts on fresh installs or channel switches. Dart-Code runs this **before** searching for the Dart SDK and spawning tools so it neither misses `bin/cache/dart-sdk` nor launches tools while Flutter overwrites it:
 
 - **Progress and failures**: Long runs show a cancellable progress notification logged to the `flutter initialization` output channel; failures or cancellations reveal the channel, show an error notification, and continue activation rather than hanging.
-- **Checkpoints**: (1) If Flutter lookup found no real SDK but saw a package-manager init script (e.g., an uninitialized Flutter Snap), initialize that script and re-search; (2) in Flutter workspaces (unless skipped by workspace config), initialize the matched Flutter SDK before searching for Dart; (3) if no Dart SDK matched after searching, a Flutter SDK exists, and initialization has not run, initialize Flutter and re-check `<flutterSdk>/bin/cache/dart-sdk` (supporting empty-workspace commands like `Flutter: Create New Project`).
+- **Checkpoints**: (1) If Flutter lookup found no real SDK but saw a package-manager init script (e.g., an uninitialized Flutter Snap), initialize that script and re-search; (2) in Flutter workspaces (unless skipped by workspace config), initialize the matched Flutter SDK before searching for Dart; (3) if no Dart SDK matched after searching, a Flutter SDK exists, and initialization has neither run nor been skipped by workspace config, initialize Flutter and re-check `<flutterSdk>/bin/cache/dart-sdk` (supporting empty-workspace commands like `Flutter: Create New Project`).
 
 ---
 
