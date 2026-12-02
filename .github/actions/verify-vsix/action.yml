@@ -1,0 +1,84 @@
+name: Verify VSIX packages
+description: Verify packaged Dart and Flutter .vsix archives contain expected files and exclude dev/build files.
+
+inputs:
+  dart-vsix:
+    description: Path to packaged Dart .vsix file
+    required: true
+  flutter-vsix:
+    description: Path to packaged Flutter .vsix file
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Verify VSIX packages
+      shell: bash
+      env:
+        DART_VSIX: ${{ inputs.dart-vsix }}
+        FLUTTER_VSIX: ${{ inputs.flutter-vsix }}
+      run: |
+        set -euo pipefail
+
+        verify_vsix() {
+          local vsix="$1"
+          shift
+          local failed=0
+
+          if [ ! -s "$vsix" ]; then
+            echo "::error::Expected VSIX '$vsix' was not created or is empty."
+            return 1
+          fi
+
+          local entries
+          if ! entries=$(unzip -Z1 "$vsix"); then
+            echo "::error::Failed to list contents of '$vsix'."
+            return 1
+          fi
+
+          for required in "$@"; do
+            if ! grep -Fxq -- "$required" <<< "$entries"; then
+              echo "::error::Expected '$required' to be packaged in '$vsix'."
+              failed=1
+            fi
+          done
+
+          local forbidden
+          forbidden=$(grep -E '(^extension/(src|node_modules|media/screenshots)/|^extension/out/(src|test|tool|extensions)/|(^|/)\.git|\.map$|\.ts$)' <<< "$entries" || true)
+          if [ -n "$forbidden" ]; then
+            echo "::error::Unintended development/build files found in '$vsix':"
+            head -n 20 <<< "$forbidden"
+            failed=1
+          fi
+
+          if [ "$failed" -eq 0 ]; then
+            echo "Verified '$vsix'."
+          fi
+          return "$failed"
+        }
+
+        failed=0
+        verify_vsix "$DART_VSIX" \
+          "extension/package.json" \
+          "extension/LICENSE.txt" \
+          "extension/readme.md" \
+          "extension/changelog.md" \
+          "extension/out/dist/extension.js" \
+          "extension/out/dist/debug.js" \
+          "extension/media/dart.png" \
+          "extension/media/doc-icons/material/ac_unit@2x.png" \
+          "extension/syntaxes/dart.json" \
+          "extension/syntaxes/dart-language-configuration.json" \
+          "extension/snippets/dart.json" \
+          "extension/snippets/flutter.json" \
+          "extension/telemetry.json" || failed=1
+
+        verify_vsix "$FLUTTER_VSIX" \
+          "extension/package.json" \
+          "extension/LICENSE.txt" \
+          "extension/readme.md" \
+          "extension/changelog.md" \
+          "extension/out/dist/extension.js" \
+          "extension/media/flutter.png" || failed=1
+
+        exit "$failed"

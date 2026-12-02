@@ -268,8 +268,11 @@ jobs:
           (cd extensions/dart && ../../node_modules/.bin/vsce package --no-dependencies "${PRE_ARGS[@]}" -o "../../$DART_VSIX")
           (cd extensions/flutter && ../../node_modules/.bin/vsce package --no-dependencies "${PRE_ARGS[@]}" -o "../../$FLUTTER_VSIX")
 
-          test -f "$DART_VSIX"
-          test -f "$FLUTTER_VSIX"
+      - name: Verify VSIX packages
+        uses: ./.github/actions/verify-vsix
+        with:
+          dart-vsix: ${{ steps.version.outputs.dart_vsix }}
+          flutter-vsix: ${{ steps.version.outputs.flutter_vsix }}
 
       # Upload both packaged .vsix files as workflow artifacts so they are preserved for
       # inspection or manual recovery if a later step fails.
