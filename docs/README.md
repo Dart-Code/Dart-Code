@@ -7,6 +7,7 @@ This folder contains maintainer and contributor documentation for the Dart-Code 
 ### Architecture and Subsystems
 
 - **[Extension Architecture, Lifecycle, and Background Services](architecture-and-lifecycle.md)**: Dual-extension monorepo topology, SDK/extension ownership boundaries, activation ordering, internal reloads and shutdown cleanup, and bundle/API boundaries.
+- **[Debugging and Launch Configuration Resolution](debugging.md)**: Launch configuration resolution (`program`, `cwd`, templates, and `null`/`undefined` semantics), debugger type selection, pre-launch checks, SDK vs. legacy DAP and tracker pipeline ordering, and debug session lifecycle.
 - **[SDK Discovery and Workspace Classification](sdk-and-workspace-discovery.md)**: Project scanning and caching, workspace classification (Dart, Flutter, Bazel, Fuchsia, SDK checkouts, remote SSH), Dart/Flutter SDK precedence, Flutter/Snap initialization, and missing-SDK or reload behavior.
 - **[Test Discovery, Test Model, and Test Explorer](test-explorer.md)**: High-level design and behavioral contracts for static and dynamic test discovery, node merging and pruning, synthetic nodes and counts, debug-session ownership, and LCOV coverage integration.
 
