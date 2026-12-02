@@ -15,7 +15,7 @@ export class FlutterTaskProvider extends BaseTaskProvider {
 	get type() { return FlutterTaskProvider.type; }
 
 	constructor(logger: Logger, context: vs.ExtensionContext, sdks: DartSdks, private readonly flutterCapabilities: FlutterCapabilities) {
-		super(logger, context, sdks);
+		super(logger, sdks);
 		context.subscriptions.push(vs.commands.registerCommand("flutter.task.genl10n", (uri: vs.Uri) => this.runProjectTask(uri, "flutter", ["gen-l10n"])));
 	}
 

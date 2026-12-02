@@ -30,7 +30,7 @@ const taskOptions: Array<[string[], DartTaskOptions]> = [
 ];
 
 export abstract class BaseTaskProvider implements vs.TaskProvider {
-	constructor(protected readonly logger: Logger, readonly context: vs.ExtensionContext, private sdks: DartSdks) { }
+	constructor(protected readonly logger: Logger, private sdks: DartSdks) { }
 
 	abstract get type(): string;
 
@@ -201,7 +201,7 @@ export class DartTaskProvider extends BaseTaskProvider {
 	static readonly type = "dart"; // also referenced in package.json
 
 	constructor(logger: Logger, context: vs.ExtensionContext, sdks: DartSdks, private readonly dartCapabilities: DartCapabilities) {
-		super(logger, context, sdks);
+		super(logger, sdks);
 		context.subscriptions.push(vs.commands.registerCommand("dart.task.dartdoc", (uri: vs.Uri) => this.runTask(uri, this.dartDocCommand, this.dartDocArguments)));
 	}
 

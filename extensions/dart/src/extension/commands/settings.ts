@@ -1,12 +1,11 @@
 import * as vs from "vscode";
-import { IAmDisposable, Logger } from "../../../../../src/shared/interfaces";
+import { IAmDisposable } from "../../../../../src/shared/interfaces";
 import { disposeAll } from "../../../../../src/shared/utils";
-import { WorkspaceContext } from "../../../../../src/shared/workspace";
 
 export class SettingsCommands implements IAmDisposable {
 	private disposables: IAmDisposable[] = [];
 
-	constructor(protected readonly logger: Logger, protected readonly wsContext: WorkspaceContext) {
+	constructor() {
 		this.disposables.push(vs.commands.registerCommand("_dart.settings.openDevToolsLocationSetting", () => this.openSettings("dart.devToolsLocation", true)));
 		this.disposables.push(vs.commands.registerCommand("_dart.settings.openDartTestAdditionalArgs", () => this.openSettings("dart.testAdditionalArgs")));
 		this.disposables.push(vs.commands.registerCommand("_dart.settings.openFlutterTestAdditionalArgs", () => this.openSettings("dart.flutterTestAdditionalArgs")));

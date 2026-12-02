@@ -330,7 +330,7 @@ export class TestModel {
 
 		const projectPath = locateBestProjectRoot(suitePath);
 		const parent = projectPath ? this.getOrCreateProjectNode(projectPath) : undefined;
-		const suite = new SuiteData(suitePath, projectPath, parent);
+		const suite = new SuiteData(suitePath, parent);
 
 		if (parent) {
 			parent.children.push(suite.node);
@@ -800,7 +800,7 @@ export class SuiteData {
 	public isRunningWholeSuite = false;
 	public readonly path: string;
 
-	constructor(suitePath: string, public readonly projectPath: string | undefined, parent: ProjectNode | WorkspaceFolderNode | undefined) {
+	constructor(suitePath: string, parent: ProjectNode | WorkspaceFolderNode | undefined) {
 		this.path = suitePath;
 		this.node = new SuiteNode(this, parent);
 	}
@@ -824,9 +824,6 @@ export class SuiteData {
 	}
 	public getMyGroup(sessionID: string, id: number): GroupNode | undefined {
 		return this.groupsById.get(`${sessionID}_${id}`);
-	}
-	public getMyTest(sessionID: string, id: number): TestNode | undefined {
-		return this.testsById.get(`${sessionID}_${id}`);
 	}
 	public storeGroup(sessionID: string, groupID: number, node: GroupNode) {
 		this.groupsByName.set(node.name ?? SuiteData.unnamedItemMarker, node);

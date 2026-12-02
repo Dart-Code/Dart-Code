@@ -121,8 +121,6 @@ export interface InternalExtensionApi {
 	addDependencyCommand: {
 		cache: PackageCacheData | undefined;
 		getPackageEntries(userInput?: string): PickablePackage[];
-		runFlutter(args: string[], selection: Uri | undefined, alwaysShowOutput: boolean, operationProgress?: OperationProgress, options?: { onlyShowWorkspaceRoots?: boolean; }): Promise<RunProcessResult | undefined>;
-		runPub(args: string[], selection: Uri | undefined, alwaysShowOutput: boolean, operationProgress?: OperationProgress, options?: { onlyShowWorkspaceRoots?: boolean; }): Promise<RunProcessResult | undefined>;
 		promptForGitRef(): Promise<string | undefined>;
 		promptForGitUrl(): PromiseLike<string | undefined>;
 		promptForGitPath(): PromiseLike<string | undefined>;
@@ -134,7 +132,6 @@ export interface InternalExtensionApi {
 	clearCaches: () => void;
 	commandState: {
 		numProjectCreationsInProgress: number;
-		promptToReloadOnVersionChanges: boolean;
 	};
 	config: {
 		configChangeDebounceDelayMs: number;
@@ -182,7 +179,6 @@ export interface InternalExtensionApi {
 	};
 	fileTracker: {
 		getOutlineFor(uri: Uri): lsp.Outline | undefined;
-		getFlutterOutlineFor?: (uri: Uri) => lsp.FlutterOutline | undefined;
 		waitForOutlineWithLength(document: TextDocument, token?: CancellationToken): Promise<lsp.Outline | undefined>;
 		waitForFlutterOutlineWithLength?: (document: TextDocument, token?: CancellationToken) => Promise<lsp.FlutterOutline | undefined>;
 	};

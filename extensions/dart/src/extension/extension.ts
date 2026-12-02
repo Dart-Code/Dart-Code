@@ -476,7 +476,7 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 	}
 
 	// Debug commands.
-	const debugCommands = new DebugCommands(logger, analyzer.fileTracker, extContext, workspaceContext, dartCapabilities, flutterCapabilities, devTools, loggingCommands);
+	const debugCommands = new DebugCommands(logger, analyzer.fileTracker, extContext, workspaceContext, flutterCapabilities, devTools, loggingCommands);
 	context.subscriptions.push(debugCommands);
 	dartToolingDaemon?.debugCommandsCompleter.resolve(debugCommands);
 
@@ -587,8 +587,8 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 	context.subscriptions.push(vs.window.registerUriHandler(new DartUriHandler(flutterCapabilities)));
 
 	context.subscriptions.push(new OpenInOtherEditorCommands(logger, sdks));
-	context.subscriptions.push(new SettingsCommands(logger, workspaceContext));
-	context.subscriptions.push(new TestCommands(logger, workspaceContext, vsCodeTestController, dartCapabilities, flutterCapabilities));
+	context.subscriptions.push(new SettingsCommands());
+	context.subscriptions.push(new TestCommands(logger, workspaceContext, vsCodeTestController));
 	context.subscriptions.push(new LspGoToLocationCommand(analyzer));
 	context.subscriptions.push(new LspGoToSuperCommand(analyzer));
 	context.subscriptions.push(new LspGoToAugmentedCommand(analyzer));

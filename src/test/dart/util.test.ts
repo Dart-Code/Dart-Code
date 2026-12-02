@@ -4,7 +4,7 @@ import * as path from "path";
 import * as vs from "vscode";
 import { applyColor, faint } from "../../../extensions/dart/src/debug/colors";
 import { isLinux, isWin, isWSL } from "../../shared/constants";
-import { escapeDartString, generateTestNameFromFileName, isDartSdkFromFlutter, isStableSdk, pubVersionIsAtLeast, versionIsAtLeast } from "../../shared/utils";
+import { escapeDartString, generateTestNameFromFileName, isDartSdkFromFlutter, pubVersionIsAtLeast, versionIsAtLeast } from "../../shared/utils";
 import { arrayContainsArray } from "../../shared/utils/array";
 import { fsPath, homeRelativePath, isWithinPath, isWithinPathOrEqual } from "../../shared/utils/fs";
 import { resolvePaths } from "../../shared/vscode/utils";
@@ -67,25 +67,6 @@ describe("pubVersionIsAtLeast", () => {
 	it("should sort by build metadata if pre-release is equal", () => {
 		assert.equal(pubVersionIsAtLeast("1.2.3-123+123", "1.2.3-123+122"), true);
 		assert.equal(pubVersionIsAtLeast("1.2.3-123+122", "1.2.3-123+123"), false);
-	});
-});
-
-describe("isStableSdk", () => {
-	it("should consider missing versions as unstable", () => {
-		assert.equal(isStableSdk(), false);
-		assert.equal(isStableSdk(undefined), false);
-	});
-	it("should consider anything without a hyphen as stable", () => {
-		assert.equal(isStableSdk("1.0.0"), true);
-		assert.equal(isStableSdk("1.2.0"), true);
-		assert.equal(isStableSdk("1.2.3"), true);
-	});
-	it("should consider anything with a hyphen as unstable", () => {
-		assert.equal(isStableSdk("1.0.0-dev"), false);
-		assert.equal(isStableSdk("1.2.0-beta"), false);
-		assert.equal(isStableSdk("1.2.3-alpha.3"), false);
-		assert.equal(isStableSdk("0.2.2-pre.55"), false);
-		assert.equal(isStableSdk("2.0.0-dev.37.0.flutter-7328726088"), false);
 	});
 });
 
