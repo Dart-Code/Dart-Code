@@ -115,23 +115,32 @@ export class TestCommands implements IAmDisposable {
 			return;
 		}
 
-		const runProjectTests = (projectWithTests: { projectFolder: string, name: string, relativeTestPaths: string[] }, sessionToken: vs.CancellationToken | undefined = token) => this.runTests({
-			debug: false,
-			includeCoverage,
-			isFlutter: undefined, // unknown, runTests will compute
-			launchTemplate: {
-				args: projectWithTests.relativeTestPaths.slice(1),
-				cwd: projectWithTests.projectFolder,
-				name: projectWithTests.name,
-			},
-			programPath: path.join(projectWithTests.projectFolder, projectWithTests.relativeTestPaths[0]),
-			shouldRunSkippedTests: false,
-			suppressPrompts: suites?.length !== 1,
-			testRun,
-			testSelection: undefined,
-			token: sessionToken,
-			useLaunchJsonTestTemplate: true,
-		});
+		const runProjectTests = (projectWithTests: { projectFolder: string, name: string, relativeTestPaths: string[] }, sessionToken: vs.CancellationToken | undefined = token) => {
+			const extraRelativeTestPaths = projectWithTests.relativeTestPaths.slice(1);
+			return this.runTests({
+				debug: false,
+				includeCoverage,
+				isFlutter: undefined, // unknown, runTests will compute
+				launchTemplate: {
+					// Pass extra test paths via an internal-only property alongside `args` so
+					// DebugConfigProvider can flag their suite starts without parsing CLI flags
+					// out of `args`.
+					additionalTestPaths: extraRelativeTestPaths.length
+						? extraRelativeTestPaths.map((relativePath) => path.join(projectWithTests.projectFolder, relativePath))
+						: undefined,
+					args: extraRelativeTestPaths,
+					cwd: projectWithTests.projectFolder,
+					name: projectWithTests.name,
+				},
+				programPath: path.join(projectWithTests.projectFolder, projectWithTests.relativeTestPaths[0]),
+				shouldRunSkippedTests: false,
+				suppressPrompts: suites?.length !== 1,
+				testRun,
+				testSelection: undefined,
+				token: sessionToken,
+				useLaunchJsonTestTemplate: true,
+			});
+		};
 
 		const totalItems = projectsWithTests.length;
 		if (totalItems === 1) {

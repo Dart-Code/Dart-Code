@@ -1,11 +1,14 @@
 import { strict as assert } from "assert";
+import * as fs from "fs";
 import * as path from "path";
 import * as vs from "vscode";
 import { runAnywayAction, showErrorsAction } from "../../shared/constants";
+import { DartVsCodeLaunchArgs } from "../../shared/debugging/interfaces";
 import { DebuggerType } from "../../shared/enums";
+import { TestSource } from "../../shared/test/test_model";
 import { getPackageTestCapabilitiesForDartProject } from "../../shared/test/version";
 import { fsPath } from "../../shared/utils/fs";
-import { activate, closeAllOpenFiles, createTempPubPackage, createTempTestFile, defer, ensureArrayContainsArray, flutterHelloWorldMainFile, getAttachConfiguration, getRandomTempFolder, getResolvedDebugConfiguration, helloWorldFolder, helloWorldMainFile, helloWorldTestMainFile, openFile, privateApi, sb, setConfigForTest, tryDelete, webHelloWorldFolder } from "../helpers";
+import { activate, clearTestTree, closeAllOpenFiles, createTempPubPackage, createTempTestFile, defer, ensureArrayContainsArray, flutterHelloWorldMainFile, getAttachConfiguration, getRandomTempFolder, getResolvedDebugConfiguration, helloWorldFolder, helloWorldMainFile, helloWorldTestMainFile, helloWorldTestSelective1File, helloWorldTestSelective2File, helloWorldTestShortFile, openFile, privateApi, sb, setConfigForTest, tryDelete, webHelloWorldFolder } from "../helpers";
 
 describe("dart cli debugger", () => {
 	before("activate", () => activate(null));
@@ -287,6 +290,178 @@ describe("dart test debugger", () => {
 				ensureArrayContainsArray(resolvedConfig.toolArgs!, ["--ignore-timeouts"]);
 			else
 				ensureArrayContainsArray(resolvedConfig.toolArgs!, ["--timeout"]);
+		});
+	});
+
+	describe("flags test suite starts", () => {
+		beforeEach("clear test tree", async () => {
+			await clearTestTree();
+			defer("clear test tree", () => clearTestTree());
+		});
+
+		function registerSuiteWithTests(suitePath: string) {
+			const model = privateApi.testModel;
+			const suite = model.suiteDiscovered(undefined, suitePath);
+			const outlineTest = model.testDiscovered("init-outline", suitePath, TestSource.Outline, 1, "outline test", undefined, suitePath, undefined, undefined);
+			const resultTest = model.testDiscovered("init-result", suitePath, TestSource.Result, 2, "result test", undefined, suitePath, undefined, undefined, true);
+			model.testDone("init-result", suitePath, 2, "success", undefined);
+			return { suite, outlineTest, resultTest };
+		}
+
+		// Create temporary packages inside helloWorldFolder rather than os.tmpdir() via createTempPubPackage
+		// because isInsideFolderNamed requires paths inside a workspace folder for DebugConfigProvider to
+		// resolve them as DebuggerType.DartTest.
+		function setupTempSuites(packageName: string, relativeFilePaths: string[]) {
+			const pkgFolder = path.join(fsPath(helloWorldFolder), `temp_${packageName}`);
+			defer(`delete temp package ${packageName}`, () => tryDelete(pkgFolder));
+			fs.mkdirSync(pkgFolder, { recursive: true });
+			fs.writeFileSync(path.join(pkgFolder, "pubspec.yaml"), `name: ${packageName}\n`);
+
+			const suites = relativeFilePaths.map((relPath) => {
+				const fullPath = path.join(pkgFolder, relPath);
+				createTempTestFile(fullPath, "void main() {}\n");
+				return registerSuiteWithTests(fullPath);
+			});
+			return { pkgFolder, suites };
+		}
+
+		it("flags suites from program and additionalTestPaths, deduplicates, preserves reruns, and prunes deleted nodes on suiteDone", async () => {
+			const selective1 = registerSuiteWithTests(fsPath(helloWorldTestSelective1File));
+			const selective2 = registerSuiteWithTests(fsPath(helloWorldTestSelective2File));
+			const unselected = registerSuiteWithTests(fsPath(helloWorldTestShortFile));
+
+			const flagSuiteStartSpy = sb.spy(privateApi.testModel, "flagSuiteStart");
+
+			const resolvedConfig = await getResolvedDebugConfiguration({
+				additionalTestPaths: [fsPath(helloWorldTestSelective2File), fsPath(helloWorldTestSelective2File)],
+				args: ["test/selective2_test.dart"],
+				cwd: fsPath(helloWorldFolder),
+				program: fsPath(helloWorldTestSelective1File),
+			});
+
+			assert.equal("additionalTestPaths" in resolvedConfig, false);
+			assert.equal(flagSuiteStartSpy.callCount, 2);
+			for (const entry of [selective1, selective2]) {
+				assert.equal(entry.suite.isRunningWholeSuite, true);
+				assert.equal(entry.outlineTest.isStale, true);
+				assert.equal(entry.outlineTest.isPotentiallyDeleted, false);
+				assert.equal(entry.resultTest.isStale, true);
+				assert.equal(entry.resultTest.isPotentiallyDeleted, true);
+			}
+
+			assert.equal(unselected.suite.isRunningWholeSuite, false);
+			assert.equal(unselected.outlineTest.isStale, false);
+			assert.equal(unselected.outlineTest.isPotentiallyDeleted, false);
+			assert.equal(unselected.resultTest.isStale, false);
+			assert.equal(unselected.resultTest.isPotentiallyDeleted, false);
+
+			privateApi.testModel.suiteDone("session-2", fsPath(helloWorldTestSelective2File));
+			const remainingTests = selective2.suite.node.children;
+			assert.ok(remainingTests.includes(selective2.outlineTest));
+			assert.equal(remainingTests.includes(selective2.resultTest), false);
+
+			const startDebugging = sb.stub(vs.debug, "startDebugging").resolves(true);
+			await vs.commands.executeCommand("dart.rerunLastTestDebugSession");
+			assert.ok(startDebugging.calledOnce);
+			const rerunConfig = startDebugging.firstCall.args[1] as DartVsCodeLaunchArgs;
+			assert.deepStrictEqual(rerunConfig.additionalTestPaths, [fsPath(helloWorldTestSelective2File), fsPath(helloWorldTestSelective2File)]);
+		});
+
+		it("matches directory targets in program and additionalTestPaths without matching sibling prefix directories", async () => {
+			const { pkgFolder, suites: [suiteA, suiteB, siblingSuite, libSuite] } = setupTempSuites("multi_dir_tests", [
+				"test/a_test.dart",
+				"test/sub/b_test.dart",
+				"test_extra/sibling_test.dart",
+				"lib/lib_test.dart",
+			]);
+
+			const resolvedConfig = await getResolvedDebugConfiguration({
+				additionalTestPaths: [path.join(pkgFolder, "lib")],
+				args: ["lib"],
+				cwd: pkgFolder,
+				program: path.join(pkgFolder, "test"),
+			});
+
+			assert.equal("additionalTestPaths" in resolvedConfig, false);
+			for (const entry of [suiteA, suiteB, libSuite]) {
+				assert.equal(entry.suite.isRunningWholeSuite, true);
+				assert.equal(entry.resultTest.isStale, true);
+				assert.equal(entry.resultTest.isPotentiallyDeleted, true);
+			}
+
+			assert.equal(siblingSuite.suite.isRunningWholeSuite, false);
+			assert.equal(siblingSuite.resultTest.isStale, false);
+			assert.equal(siblingSuite.resultTest.isPotentiallyDeleted, false);
+		});
+
+		it("flags all suites launched via _dart.runAllTestsWithoutDebugging", async () => {
+			const selective1 = registerSuiteWithTests(fsPath(helloWorldTestSelective1File));
+			const selective2 = registerSuiteWithTests(fsPath(helloWorldTestSelective2File));
+			const unselected = registerSuiteWithTests(fsPath(helloWorldTestShortFile));
+
+			const startDebugging = sb.stub(vs.debug, "startDebugging").resolves(false);
+			await vs.commands.executeCommand("_dart.runAllTestsWithoutDebugging", [selective1.suite.node, selective2.suite.node], undefined, false, undefined, false);
+
+			assert.ok(startDebugging.calledOnce);
+			const capturedFolder = startDebugging.firstCall.args[0];
+			const capturedConfig = startDebugging.firstCall.args[1] as vs.DebugConfiguration & DartVsCodeLaunchArgs;
+			assert.equal(capturedConfig.program, fsPath(helloWorldTestSelective1File));
+			assert.deepStrictEqual(capturedConfig.args, [path.join("test", "selective2_test.dart")]);
+			assert.deepStrictEqual(capturedConfig.additionalTestPaths, [fsPath(helloWorldTestSelective2File)]);
+
+			const resolvedConfig = await privateApi.debugProvider.resolveDebugConfigurationWithSubstitutedVariables!(capturedFolder, capturedConfig);
+			assert.ok(resolvedConfig);
+			assert.equal("additionalTestPaths" in resolvedConfig, false);
+			for (const entry of [selective1, selective2]) {
+				assert.equal(entry.suite.isRunningWholeSuite, true);
+				assert.equal(entry.resultTest.isStale, true);
+				assert.equal(entry.resultTest.isPotentiallyDeleted, true);
+			}
+
+			assert.equal(unselected.suite.isRunningWholeSuite, false);
+			assert.equal(unselected.resultTest.isStale, false);
+			assert.equal(unselected.resultTest.isPotentiallyDeleted, false);
+		});
+
+		it("respects test filters and intentionally does not parse arbitrary args for suite paths", async () => {
+			const selective1 = registerSuiteWithTests(fsPath(helloWorldTestSelective1File));
+			const selective2 = registerSuiteWithTests(fsPath(helloWorldTestSelective2File));
+
+			await getResolvedDebugConfiguration({
+				args: ["test/selective2_test.dart", "--name", "foo"],
+				cwd: fsPath(helloWorldFolder),
+				program: fsPath(helloWorldTestSelective1File),
+			});
+
+			assert.equal(selective1.suite.isRunningWholeSuite, false);
+			assert.equal(selective1.resultTest.isStale, true);
+			assert.equal(selective1.resultTest.isPotentiallyDeleted, false);
+
+			assert.equal(selective2.suite.isRunningWholeSuite, false);
+			assert.equal(selective2.resultTest.isStale, false);
+			assert.equal(selective2.resultTest.isPotentiallyDeleted, false);
+		});
+
+		it("respects test filters from dart.testAdditionalArgs when flagging suites", async () => {
+			await setConfigForTest("dart", "testAdditionalArgs", ["--name", "foo"]);
+			const selective1 = registerSuiteWithTests(fsPath(helloWorldTestSelective1File));
+			const selective2 = registerSuiteWithTests(fsPath(helloWorldTestSelective2File));
+
+			await getResolvedDebugConfiguration({
+				additionalTestPaths: [fsPath(helloWorldTestSelective2File)],
+				args: ["test/selective2_test.dart"],
+				cwd: fsPath(helloWorldFolder),
+				program: fsPath(helloWorldTestSelective1File),
+			});
+
+			for (const entry of [selective1, selective2]) {
+				assert.equal(entry.suite.isRunningWholeSuite, false);
+				assert.equal(entry.resultTest.isStale, true);
+				assert.equal(entry.resultTest.isPotentiallyDeleted, false);
+			}
+
+			privateApi.testModel.suiteDone("session-2", fsPath(helloWorldTestSelective2File));
+			assert.equal(selective2.suite.node.children.includes(selective2.resultTest), true);
 		});
 	});
 });

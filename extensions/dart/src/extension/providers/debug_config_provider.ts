@@ -12,8 +12,8 @@ import { getFutterWebRenderer } from "../../../../../src/shared/flutter/utils";
 import { DartWorkspaceContext, IFlutterDaemon, Logger } from "../../../../../src/shared/interfaces";
 import { TestModel } from "../../../../../src/shared/test/test_model";
 import { getPackageTestCapabilitiesForDartProject } from "../../../../../src/shared/test/version";
-import { isWebDevice, notNullOrUndefined } from "../../../../../src/shared/utils";
-import { findCommonAncestorFolder, forceWindowsDriveLetterToUppercase, fsPath, isFlutterProjectFolder, isWithinPath } from "../../../../../src/shared/utils/fs";
+import { isWebDevice } from "../../../../../src/shared/utils";
+import { findCommonAncestorFolder, forceWindowsDriveLetterToUppercase, fsPath, isFlutterProjectFolder, isWithinPath, isWithinPathOrEqual } from "../../../../../src/shared/utils/fs";
 import { getProgramPath } from "../../../../../src/shared/utils/test";
 import { FlutterDeviceManager } from "../../../../../src/shared/vscode/device_manager";
 import { getActiveRealFileEditor } from "../../../../../src/shared/vscode/editors";
@@ -243,13 +243,18 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 			warnIfPathCaseMismatch(logger, debugConfig.program, "the launch script", "check the 'program' field in your launch configuration file (.vscode/launch.json)");
 
 		if (debuggerType === DebuggerType.FlutterTest /* || debuggerType === DebuggerType.WebTest */ || debuggerType === DebuggerType.DartTest) {
-			if (debugConfig.program) {
-				const suites = isTestFolder(debugConfig.program)
-					? Array.from(this.testModel.suites.values())
-						.filter((suite) => suite.path.startsWith(debugConfig.program!))
-					: [this.testModel.suites.getForPath(debugConfig.program)];
-				for (const suite of suites.filter(notNullOrUndefined))
-					this.testModel.flagSuiteStart(suite, !argsHaveTestFilter);
+			// Recompute filter status after setupDebugConfig has appended settings-based
+			// args (such as dart.testAdditionalArgs / dart.flutterTestAdditionalArgs).
+			const isRunningWholeSuite = !debugConfig.programQuery && !hasTestFilter((debugConfig.toolArgs ?? []).concat(debugConfig.args ?? []));
+			// Flag suite starts for `program` plus any additional test file/folder paths supplied
+			// internally by multi-suite runs (TestCommands.runAllTestsWithoutDebugging).
+			// We intentionally do not parse arbitrary `args` for extra paths to avoid having to
+			// know about all `dart test` / `flutter test` CLI flags and their values.
+			const targetPaths = [debugConfig.program, ...(debugConfig.additionalTestPaths ?? [])]
+				.filter((p): p is string => !!p);
+			for (const suite of this.testModel.suites.values()) {
+				if (targetPaths.some((targetPath) => isWithinPathOrEqual(suite.path, targetPath)))
+					this.testModel.flagSuiteStart(suite, isRunningWholeSuite);
 			}
 		}
 
@@ -259,9 +264,8 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 			delete debugConfig.programQuery;
 		}
 
-		logger.info(`Debug session starting...\n    ${JSON.stringify(debugConfig, undefined, 4).replace(/\n/g, "\n    ")}`);
-
-		// Stash the config to support the "rerun last debug session" command.
+		// Stash configs (preserving internal additionalTestPaths so reruns still flag extra suites)
+		// before stripping internal-only properties not understood by the debug adapter.
 		LastDebugSession.workspaceFolder = folder;
 		LastDebugSession.debugConfig = Object.assign({}, debugConfig);
 		void vs.commands.executeCommand("setContext", HAS_LAST_DEBUG_CONFIG, true);
@@ -272,6 +276,10 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 			LastTestDebugSession.debugConfig = Object.assign({}, debugConfig);
 			void vs.commands.executeCommand("setContext", HAS_LAST_TEST_DEBUG_CONFIG, true);
 		}
+
+		delete debugConfig.additionalTestPaths;
+
+		logger.info(`Debug session starting...\n    ${JSON.stringify(debugConfig, undefined, 4).replace(/\n/g, "\n    ")}`);
 
 		return debugConfig;
 	}
