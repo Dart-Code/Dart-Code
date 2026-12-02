@@ -54,13 +54,13 @@ When triggered manually and approved in the `release` environment, the workflow 
 3. **Verify the Merge Queue is empty**:
    - Checks that no pull requests are currently queued in the target branch's Merge Queue so a release isn't cut while changes are mid-merge.
 4. **Verify CI passed on the target commit**:
-   - Unless bypassed via the `skip_ci_check` input, verifies that the test workflow (`build-and-test.yml`) has completed and passed on the target commit.
+   - Unless bypassed via the `skip_ci_check` input, verifies that a non-merge-queue run of the test workflow ([`.github/workflows/build-and-test.yml`](../.github/workflows/build-and-test.yml)) has completed and passed on the target commit.
    - For patch releases, this is why the branch name **must** match `patch-*` (so the test workflow runs automatically when the branch is pushed).
 5. **Install dependencies, lint, build, and package both `.vsix` files**:
    - Installs dependencies, runs the linter, verifies the icon submodule and builds production bundles for both extensions, updates both extension manifests (`extensions/*/package.json`) to the release version, and builds both `.vsix` packages (flagged as pre-release when appropriate).
    - Uploads both packaged `.vsix` files as workflow artifacts so they are preserved for inspection or manual recovery if a later step fails.
 6. **Publish Dart and Flutter to the VS Code Marketplace**:
-   - Publishes the Dart `.vsix` before the Flutter `.vsix` (since the Flutter extension depends on the Dart extension) to the VS Code Marketplace using OIDC Trusted Publishing, or skips Marketplace publication when `dry_run` is enabled (which is the default).
+   - Publishes the Dart `.vsix` before the Flutter `.vsix` (since the Flutter extension depends on the Dart extension) to the VS Code Marketplace using OIDC Trusted Publishing, or skips Marketplace publication when `dry_run` is enabled (the default; `dry_run` only skips registry publishing, not the subsequent tag/release steps).
    - Duplicate version errors are ignored so that if a later step fails after Marketplace publication succeeds, the job can be safely re-run without failing on an already-published version.
 7. **Publish Dart and Flutter to Open VSX**:
    - Publishes the Dart `.vsix` before the Flutter `.vsix` to the Open VSX Registry using OIDC Trusted Publishing, or skips Open VSX publication when `dry_run` is enabled.

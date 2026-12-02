@@ -1,4 +1,4 @@
-# Releasing Dart-Code & Flutter Extensions (Step-by-Step Guide)
+# Releasing Dart-Code and Flutter Extensions (Step-by-Step Guide)
 
 This document provides the step-by-step instructions for performing a lock-step pre-release, stable release, or patch release of both the Dart and Flutter extensions from this repository.
 
@@ -12,7 +12,7 @@ This document provides the step-by-step instructions for performing a lock-step 
 
 > **Important:**
 > - **Trigger and approve one release at a time.** Because all runs share the `release` concurrency group and environment, queuing multiple unapproved runs at once will cause newer waiting runs to cancel older waiting runs.
-> - **Uncheck `Dry run` when publishing a real release.** The **Dry run** option defaults to `true` (which runs all steps except publishing to the VS Code Marketplace and Open VSX). You must uncheck **Dry run** to publish to the marketplaces.
+> - **Uncheck `Dry run` when publishing a real release.** The **Dry run** option defaults to `true` (which skips publishing to the VS Code Marketplace and Open VSX, while still committing, pushing the release tag, and for stable releases creating the GitHub Release and version-bump PR). You must uncheck **Dry run** to publish to the marketplaces.
 
 ## 1. Publishing a Pre-Release
 
@@ -30,7 +30,7 @@ This document provides the step-by-step instructions for performing a lock-step 
 
 At the end of a release cycle (for example, when `extensions/*/package.json` on `master` are at `3.150.0-dev`):
 
-1. **Run manual smoke tests & prepare release notes**:
+1. **Run manual smoke tests and prepare release notes**:
    - Run through the [Manual Testing Checklist](#5-manual-testing-checklist) below (automated tests are also verified by CI).
    - Use the `tool/generate_release_notes.dart` script in the [Website](https://github.com/Dart-Code/Website) repo to generate placeholder release notes from the latest GitHub milestone.
    - Review/reword the release notes and add screenshots for any significant features. If the version is not final, set `provisional: true` in the website release notes YAML front matter.
@@ -54,7 +54,7 @@ At the end of a release cycle (for example, when `extensions/*/package.json` on 
      - **Version**: Leave blank (auto-calculates `3.151.YYYYMMDD` from `3.152.0-dev`).
      - **Skip CI check**: Leave unchecked (`false`).
      - **Dry run**: Uncheck (`false`) to publish to the VS Code Marketplace and Open VSX.
-   - *(Tip: If you don't want to wait for the `3.152.0-dev` PR to finish merging first, you can trigger the `pre-release` workflow immediately by typing the explicit version `3.151.YYYYMMDD` into the **Version** input.)*
+   - *(Tip: If you don't want to wait for the `3.152.0-dev` PR to merge first, trigger the `pre-release` workflow with the explicit version `3.151.YYYYMMDD` **before** queueing that PR in the Merge Queue—the workflow checks that the Merge Queue is empty before releasing.)*
 5. **Verify and announce**:
    - Open stable VS Code (with the Dart and Flutter extensions installed) and ensure it shows the update/auto-updates (this may take a few minutes due to VS Code Marketplace caching).
    - Do some basic testing of the published release; if significant issues are found, publish a patch release.
@@ -67,7 +67,7 @@ At the end of a release cycle (for example, when `extensions/*/package.json` on 
 To publish a hotfix/patch release (for example, `3.150.1`) without including newer `master` changes:
 
 1. **Create and push a `patch-*` branch from the stable release tag**:
-   - **Important:** The branch name **must** begin with `patch-` (for example, `patch-3-150-1`) so that `.github/workflows/build-and-test.yml` automatically triggers CI on the branch push.
+   - **Important:** The branch name **must** begin with `patch-` (for example, `patch-3-150-1`) so that [`.github/workflows/build-and-test.yml`](../.github/workflows/build-and-test.yml) automatically triggers CI on the branch push.
    ```bash
    git fetch upstream --tags
    git checkout -b patch-3-150-1 v3.150.0
@@ -95,7 +95,7 @@ To publish a hotfix/patch release (for example, `3.150.1`) without including new
   - The workflow publishes in four separate steps (`Publish Dart to VS Code Marketplace`, `Publish Flutter to VS Code Marketplace`, `Publish Dart to Open VSX`, and `Publish Flutter to Open VSX`).
   - Because both `vsce publish` and `ovsx publish` ignore duplicate versions (`--skip-duplicate`), **it is safe to re-run the workflow job** — any extension/registry combination where the version was already published will be skipped on retry.
   - Clicking **Re-run failed jobs** will package and tag the exact same commit **and version** that were originally triggered, even if new commits have landed on the branch or the UTC day has rolled over in the meantime.
-  - If the failure happened *after* `Commit and push tag` (or `Create GitHub Release`) already ran, delete the partial GitHub Release and/or remote tag first so the duplicate-tag check passes on retry:
+  - If the failure happened *after* `Commit and push tag` (or `Create GitHub Release (stable only)`) already ran, delete the partial GitHub Release and/or remote tag first so the duplicate-tag check passes on retry:
     ```bash
     gh release delete v<VERSION> --yes
     git push --delete upstream v<VERSION>
@@ -110,12 +110,12 @@ Before publishing a stable release, verify locally:
 
 - Ensure you have run `npm install` recently, all local changes are committed, and all automated tests pass.
 - Ensure the extension behaves correctly for a Dart project:
-  - Activates correctly (SDK version appears in the status bar)
+  - Activates correctly (with a Dart file open, the `Dart SDK` version appears in the `{}` Language Status hover in the status bar)
   - No errors in dev console (**Help → Toggle Developer Tools**)
   - Code completion, go-to-definition, and other basic functionality work
   - Able to launch a simple Dart script inside a `bin/` folder with a breakpoint in user code (`F5`) and ensure the breakpoint is hit
 - Ensure the extension behaves correctly for a Flutter project:
-  - Activates correctly (SDK version appears in the status bar and tooltip shows `"(Flutter)"`)
+  - Activates correctly (with a Dart file open, the `{}` Language Status hover in the status bar shows both `Dart SDK` with `"(Flutter)"` and `Flutter SDK`)
   - No errors in dev console (**Help → Toggle Developer Tools**)
   - Code completion, go-to-definition, and other basic functionality work
   - Able to launch a simple Flutter app with a breakpoint in user code (`F5`), ensure the breakpoint is hit, and hot reload to ensure the breakpoint is hit again

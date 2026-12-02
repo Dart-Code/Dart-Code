@@ -21,11 +21,11 @@ This document explains how Dart-Code scans workspace folders, classifies workspa
 Project discovery finds Dart and Flutter project roots within local (`file:`) workspace folders without scanning dependency trees or stalling startup:
 
 - **Bounded breadth-first discovery**: Walks down to `dart.projectSearchDepth` levels (default `5`, workspace roots as level 1) with bounded concurrency so startup does not contend with VS Code or exhaust file descriptors.
-- **Project folder criteria**: Primarily folders containing `pubspec.yaml`. During general workspace scanning, folders with a `flutter.create` trigger file or matching a Flutter SDK checkout (`bin/cache/dart-sdk` alongside `bin/flutter` or `bin/flutter.bat`) also match.
+- **Project folder criteria**: Primarily folders containing `pubspec.yaml`. During general workspace scanning, folders with a `flutter.create` trigger file or matching a Flutter SDK checkout (`bin/cache/dart-sdk` alongside `bin/flutter`, or `bin/flutter.bat` on Windows) also match.
 - **Exclusions**:
   - Prunes child folders starting with `.` (`.git`, `.dart_tool`, `.fvm`, `.gradle`), plus `bin`, `cache`, and `node_modules`. Matching only child folder names ensures hidden ancestors *above* a workspace root never exclude the workspace itself.
   - `build/` folders are skipped *unless* they directly contain `pubspec.yaml`, ignoring build outputs while preserving real packages named `build` (such as `dart-lang/build`).
-  - `dart.analysisExcludedFolders` prunes during traversal; whole-folder `analyzer.exclude` entries in discovered `analysis_options.yaml` files (ignoring wildcards) filter results afterward.
+  - `dart.analysisExcludedFolders` prunes during traversal; whole-folder `analyzer.exclude` entries in discovered projects' `analysis_options.yaml` files (allowing a trailing `/**` while ignoring other wildcards) filter results afterward.
 - **Slow-scan progress and caching**: Long scans show a cancellable progress notification; cancelling skips remaining candidates while keeping already-found folders without caching partial results. Completed scans are cached in memory for a short period, coalescing concurrent callers onto any in-progress walk. All-projects scans satisfy subsequent pubspec-only queries (not the reverse), and caches clear on activation/reload, `**/.dart_tool/package_config.json` changes, and project creation.
 
 ---
@@ -41,8 +41,8 @@ Workspace scanning classifies the open workspace into `WorkspaceContext` with re
   - Detecting Flutter projects also gates non-awaited activation of `Dart-Code.flutter` (see [`architecture-and-lifecycle.md`](architecture-and-lifecycle.md)).
 - **Special repository and build-system workspaces**: Walking upward from each workspace folder applies workspace overrides:
   - **Dart SDK repo** (git root with `README.dart-sdk` and `DEPS`): Disables automatic `pub get` so the SDK checkout is not mutated.
-  - **Bazel workspace** (ancestor with `WORKSPACE`): Disables automatic `pub get`, SDK update checks, and DTD. On non-Windows platforms, if `dart/config/ide/flutter.json` exists under the Bazel root, Dart-Code forces Flutter mode, skips standard Flutter initialization, treats the Flutter SDK version as latest, and loads custom SDK paths, wrapper scripts, and capability overrides from that file.
-  - **Fuchsia workspace** (ancestor with `.jiri_root`): Disables automatic `pub get`, SDK update checks, and DTD, and prepends Fuchsia-tree SDK paths.
+  - **Bazel workspace** (ancestor with `WORKSPACE`): Disables automatic `pub get`, SDK update checks, and DTD. On non-Windows platforms, if `dart/config/ide/flutter.json` exists under the Bazel root, Dart-Code forces Flutter mode, skips standard Flutter initialization, treats the Flutter SDK version as latest, applies Bazel capability overrides, and loads custom SDK paths, wrapper scripts, and user messages from that file.
+  - **Fuchsia workspace** (ancestor with `.jiri_root`): Disables automatic `pub get`, SDK update checks, and DTD, and includes Fuchsia-tree SDK paths in SDK discovery.
 - **Fallback detection without `pubspec.yaml`**: If no projects are found, a shallow top-level/standard-folder `.dart` probe checks for standalone scripts without a full scan. If still no Dart or Flutter code is found (e.g., coarse activation in an unrelated workspace), Dart-Code suppresses analytics, startup prompts, and SDK update checks.
 
 ---
@@ -51,7 +51,7 @@ Workspace scanning classifies the open workspace into `WorkspaceContext` with re
 
 ### Path Normalization, Symlinks, and Validation
 
-- **Path expansion and `/bin` probing**: Candidate paths expand `~/` and resolve relative paths against the `.code-workspace` directory (for multi-root workspaces) or first workspace folder, building and deduplicating `<path>` and `<path>/bin` candidates before probing disk.
+- **Path expansion and `/bin` probing**: Candidate paths expand `~/` and resolve relative paths against the saved `.code-workspace` directory (when present) or first workspace folder, building and deduplicating `<path>` and `<path>/bin` candidates before probing disk.
 - **Symlinks and package manager init scripts**: Symlinks resolve on the executable (`realpath`), stepping up two levels (`<sdk>/bin/<exe>` → `<sdk>`). If resolving a symlink changes the executable basename (e.g., a `flutter` shim pointing to `snap` or `hermit`), Dart-Code treats it as an init script rather than an SDK root.
 - **Marker checks and custom commands**: Candidate roots must pass SDK marker checks (executable plus SDK-specific artifacts) so system folders like `/usr` (via `/usr/bin/flutter`) never match. `dart.getFlutterSdkCommand` and `dart.getDartSdkCommand` run when a workspace is open and must print an existing path (warning with a settings shortcut on failure). When `dart.flutterSdkPath` (Flutter workspaces) or `dart.sdkPath` (non-Flutter, non-Fuchsia workspaces) is set but another SDK is matched instead, Dart-Code warns that the configured path is invalid.
 
@@ -82,7 +82,7 @@ Dart SDK candidates are searched in order:
 7. Default Dart SDK configured by Bazel `flutter.json` (if present).
 
 > **Why Flutter's embedded Dart SDK appears before and after `PATH`:**
-> - **Before `dart.sdkPath` and `PATH` in Flutter workspaces:** Flutter requires the exact Dart SDK bundled in `bin/cache/dart-sdk`; a mismatched standalone SDK breaks `dart:ui`, the analyzer, and Flutter tooling.
+> - **Before `dart.sdkPath` and `PATH` when a Flutter project is detected:** Flutter requires the exact Dart SDK bundled in `bin/cache/dart-sdk`; a mismatched standalone SDK breaks `dart:ui`, the analyzer, and Flutter tooling.
 > - **After `PATH` in non-Flutter workspaces:** Standard Dart projects should use the configured or `PATH` Dart SDK rather than Flutter's bundled copy, while keeping it as a fallback lets Flutter-only setups activate in empty workspaces or standalone scripts.
 
 ### Versions and Environment Propagation
@@ -96,8 +96,8 @@ Dart SDK candidates are searched in order:
 
 Running `flutter --suppress-analytics --help` downloads or refreshes Flutter's `bin/cache/dart-sdk` and artifacts on fresh installs or channel switches. Dart-Code runs this **before** searching for the Dart SDK and spawning tools so it neither misses `bin/cache/dart-sdk` nor launches tools while Flutter overwrites it:
 
-- **Progress and failures**: Long runs show a cancellable progress notification logged to `flutter initialization`; failures or cancellations warn and continue rather than hanging activation.
-- **Checkpoints**: (1) If Flutter lookup found no real SDK but saw a package-manager init script (e.g., an uninitialized Flutter Snap), initialize that script and re-search; (2) in Flutter workspaces (unless skipped by workspace config), initialize the matched Flutter SDK before searching for Dart; (3) if no Dart SDK matched after searching, a Flutter SDK exists, and initialization has not run, initialize Flutter and re-check `<flutterSdk>/bin/cache/dart-sdk` (supporting empty-workspace commands like `Flutter: New Project`).
+- **Progress and failures**: Long runs show a cancellable progress notification logged to the `flutter initialization` output channel; failures or cancellations reveal the channel, show an error notification, and continue activation rather than hanging.
+- **Checkpoints**: (1) If Flutter lookup found no real SDK but saw a package-manager init script (e.g., an uninitialized Flutter Snap), initialize that script and re-search; (2) in Flutter workspaces (unless skipped by workspace config), initialize the matched Flutter SDK before searching for Dart; (3) if no Dart SDK matched after searching, a Flutter SDK exists, and initialization has not run, initialize Flutter and re-check `<flutterSdk>/bin/cache/dart-sdk` (supporting empty-workspace commands like `Flutter: Create New Project`).
 
 ---
 
@@ -105,7 +105,7 @@ Running `flutter --suppress-analytics --help` downloads or refreshes Flutter's `
 
 - **Activation gate**: Activation returns `undefined` early—without starting LSP, Flutter Daemon, DTD, or language/debug providers—if **either** no Dart SDK was found **or** Flutter projects exist without a Flutter SDK (allowing [`extensions/flutter/src/extension.ts`](../extensions/flutter/src/extension.ts) to exit cleanly; see [`architecture-and-lifecycle.md`](architecture-and-lifecycle.md)).
 - **Non-Flutter workspaces without Flutter**: Activate normally; Flutter commands (`flutter.doctor`, `flutter.upgrade`, `flutter.createProject`, `_dart.flutter.createSampleProject`) check for Flutter on demand and prompt when run.
-- **Prompting vs. suppression**: Minimal fallback handlers on key entry commands (`flutter.createProject`, `dart.createProject`, `_dart.flutter.createSampleProject`, `flutter.doctor`, `flutter.upgrade`) immediately show the missing-SDK prompt and re-run the command once resolved. After a brief startup delay (so activating commands prompt first), Flutter workspaces prompt for Flutter (or `flutter doctor` in terminal if only embedded Dart is missing), standard Dart workspaces prompt for Dart, and workspaces with neither suppress prompts and log an error.
+- **Prompting vs. suppression**: Minimal fallback handlers on key entry commands (`flutter.createProject`, `dart.createProject`, `_dart.flutter.createSampleProject`, `flutter.doctor`, `flutter.upgrade`) immediately show the missing-SDK prompt and re-run the command once resolved. After a brief startup delay (so activating commands prompt first), Flutter workspaces prompt for Flutter (or prompt the user to run `flutter doctor` in a terminal and reload if only embedded Dart is missing), standard Dart workspaces prompt for Dart, and workspaces with neither suppress prompts and log an error.
 - **Recovery actions**: **Locate SDK** (validates and saves global `dart.sdkPath` / `dart.flutterSdkPath`, reloads, and re-runs any pending command), **Download SDK** (opens Dart download instructions, or clones Flutter `stable` via `git` if available and offers to update `PATH`), and **Show Log** (opens the ring log).
 
 ---
@@ -116,5 +116,5 @@ Because SDKs and classification are bound at activation in `WorkspaceContext`, c
 
 - **Workspace folder changes**: Re-scans the workspace and triggers an **automatic silent reload** if Flutter or Fuchsia classification changed; otherwise clears caches and re-checks packages.
 - **Flutter added to Dart-only workspace (`FlutterProjectWatcher`)**: Watches `**/pubspec.yaml` creations/edits (excluding hidden folders and `build/`), prompting at most once per session to reload if Flutter dependencies appear.
-- **SDK setting changes**: Changes to `dart.sdkPath`, `dart.flutterSdkPath`, or `dart.sdkPaths`/`dart.flutterSdkPaths` lengths debounce and trigger an **automatic silent reload**. Interactive switching (`dart.changeSdk` in non-Flutter workspaces, `dart.changeFlutterSdk` in Flutter workspaces, respecting `dart.sdkSwitchingTarget`) uses this same path. Immediate post-activation `sdkPath`/`flutterSdkPath` changes warn users to check logs for external tools causing startup restart churn.
+- **SDK setting changes**: Changes to `dart.sdkPath`, `dart.flutterSdkPath`, or `dart.sdkPaths`/`dart.flutterSdkPaths` lengths debounce and trigger an **automatic silent reload**. Interactive switching (`dart.changeSdk` in non-Flutter workspaces, `dart.changeFlutterSdk` in Flutter workspaces, respecting `dart.sdkSwitchingTarget`) uses this same path. Changes to `dart.sdkPath`/`dart.flutterSdkPath` right after activation starts warn users to check logs and report an issue (helping surface external tools causing startup restart churn).
 - **In-place SDK upgrades**: Watches `<dartSdk>/version` for actual `mtime` changes—ignoring raw `fs.watch` events alone (which fire on Windows file access) and without requiring recent timestamps (since archive extraction preserves older timestamps)—issuing rate-limited reload prompts.
