@@ -56,8 +56,9 @@ When triggered manually and approved in the `release` environment, the workflow 
 4. **Verify CI passed on the target commit**:
    - Unless bypassed via the `skip_ci_check` input, verifies that a non-merge-queue run of the test workflow ([`.github/workflows/build-and-test.yml`](../.github/workflows/build-and-test.yml)) has completed and passed on the target commit.
    - For patch releases, this is why the branch name **must** match `patch-*` (so the test workflow runs automatically when the branch is pushed).
-5. **Install dependencies, lint, build, and package both `.vsix` files**:
+5. **Install dependencies, lint, build, package, and verify both `.vsix` files**:
    - Installs dependencies, runs the linter, verifies the icon submodule and builds production bundles for both extensions, updates both extension manifests (`extensions/*/package.json`) to the release version, and builds both `.vsix` packages (flagged as pre-release when appropriate).
+   - Verifies both packaged `.vsix` archives via [`.github/actions/verify-vsix/action.yml`](../.github/actions/verify-vsix/action.yml) (shared with [`.github/workflows/nightly-build.yml`](../.github/workflows/nightly-build.yml)) to confirm required files (such as `extension/LICENSE.txt`, entry points, and assets) are present and unintended development or build files are excluded before uploading or publishing.
    - Uploads both packaged `.vsix` files as workflow artifacts so they are preserved for inspection or manual recovery if a later step fails.
 6. **Publish Dart and Flutter to the VS Code Marketplace**:
    - Publishes the Dart `.vsix` before the Flutter `.vsix` (since the Flutter extension depends on the Dart extension) to the VS Code Marketplace using OIDC Trusted Publishing, or skips Marketplace publication when `dry_run` is enabled (the default; `dry_run` only skips registry publishing, not the subsequent tag/release steps).

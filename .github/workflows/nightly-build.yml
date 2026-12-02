@@ -54,23 +54,18 @@ jobs:
         # extensions/*/package.json are pure manifests whose runtime dependencies
         # live in the root workspace package.json and are bundled by Webpack, so pass
         # --no-dependencies to skip vsce's unnecessary `npm list` check.
-        # Explicitly verify extension/LICENSE.txt is packaged because vsce only warns
-        # and auto-confirms when stdout is not a TTY.
-        env:
-          NEW_VERSION: ${{ steps.version.outputs.new_version }}
         run: |
           (cd extensions/dart && ../../node_modules/.bin/vsce package --no-dependencies -o ../..)
           (cd extensions/flutter && ../../node_modules/.bin/vsce package --no-dependencies -o ../..)
-          for vsix in "dart-code-$NEW_VERSION.vsix" "flutter-$NEW_VERSION.vsix"; do
-            if [ ! -s "$vsix" ]; then
-              echo "::error::Expected VSIX '$vsix' was not created or is empty."
-              exit 1
-            fi
-            if ! unzip -Z1 "$vsix" "extension/LICENSE.txt" >/dev/null 2>&1; then
-              echo "::error::Expected 'extension/LICENSE.txt' to be packaged in '$vsix'."
-              exit 1
-            fi
-          done
+
+      - name: Verify VSIX packages
+        # Explicitly verify both packaged archives (including extension/LICENSE.txt,
+        # expected entry points/assets, and exclusion of dev/build files) because vsce
+        # only warns and auto-confirms when stdout is not a TTY.
+        uses: ./.github/actions/verify-vsix
+        with:
+          dart-vsix: dart-code-${{ steps.version.outputs.new_version }}.vsix
+          flutter-vsix: flutter-${{ steps.version.outputs.new_version }}.vsix
 
       - name: Store vsix
         uses: actions/upload-artifact@v7
