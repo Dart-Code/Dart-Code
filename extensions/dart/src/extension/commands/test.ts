@@ -2,9 +2,7 @@ import * as fs from "fs";
 import * as path from "path";
 import * as vs from "vscode";
 import { URI } from "vscode-uri";
-import { DartCapabilities } from "../../../../../src/shared/capabilities/dart";
 import { DartTestCapabilities } from "../../../../../src/shared/capabilities/dart_test";
-import { FlutterCapabilities } from "../../../../../src/shared/capabilities/flutter";
 import { noAction } from "../../../../../src/shared/constants";
 import { IAmDisposable, Logger } from "../../../../../src/shared/interfaces";
 import { RunnableTreeNode, SuiteData, SuiteNode, TestNode, TreeNode } from "../../../../../src/shared/test/test_model";
@@ -32,7 +30,7 @@ export let isInImplementationFileThatCanHaveTest = false;
 export class TestCommands implements IAmDisposable {
 	private disposables: IAmDisposable[] = [];
 
-	constructor(protected readonly logger: Logger, protected readonly wsContext: WorkspaceContext, private readonly vsCodeTestController: VsCodeTestController | undefined, protected readonly dartCapabilities: DartCapabilities, protected readonly flutterCapabilities: FlutterCapabilities) {
+	constructor(protected readonly logger: Logger, protected readonly wsContext: WorkspaceContext, private readonly vsCodeTestController: VsCodeTestController | undefined) {
 		this.disposables.push(
 			vs.commands.registerCommand("_dart.startDebuggingTestFromOutline", (test: TestOutlineInfo, launchTemplate: Record<string, unknown> | undefined) => this.startTestFromOutline(false, test, launchTemplate)),
 			vs.commands.registerCommand("_dart.startWithoutDebuggingTestFromOutline", (test: TestOutlineInfo, launchTemplate: Record<string, unknown> | undefined) => this.startTestFromOutline(true, test, launchTemplate)),

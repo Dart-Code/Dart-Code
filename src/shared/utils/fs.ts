@@ -195,15 +195,6 @@ export async function existsAndIsFileAsync(file: string): Promise<boolean> {
 	}
 }
 
-export async function existsAndIsDirectoryAsync(file: string): Promise<boolean> {
-	try {
-		const stat = await fs.promises.stat(file);
-		return stat?.isDirectory() ?? false;
-	} catch {
-		return false;
-	}
-}
-
 export function hasPackageMapFile(folder: string): boolean {
 	return existsAndIsFileSync(path.join(folder, ".dart_tool", "package_config.json"));
 }
@@ -612,7 +603,7 @@ export function mkDirRecursive(folder: string) {
 // Matches a file path ending with a non-dot/non-separator character followed by a 3 or 4 character
 // alphanumeric extension (e.g. `.txt` or `.log`).
 // IMPORTANT: This pattern is duplicated in `package.json` for `dart.*LogFile` settings and must be kept in sync.
-export const validLogFilePattern = /[^.\\/]\.[a-zA-Z0-9]{3,4}$/;
+const validLogFilePattern = /[^.\\/]\.[a-zA-Z0-9]{3,4}$/;
 
 /**
  * Validates that a configured log file path is an absolute file path (with a 3 or 4 character

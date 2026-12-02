@@ -3,7 +3,7 @@ import * as os from "os";
 import * as path from "path";
 import { URL } from "url";
 import * as vs from "vscode";
-import { CodeActionKind, ExtensionKind, Position, Range, Selection, TextDocument, TextEditor, TextEditorRevealType, Uri, WorkspaceFolder, extensions, env as vsEnv, workspace } from "vscode";
+import { CodeActionKind, ExtensionKind, Position, Range, Selection, TextEditor, TextEditorRevealType, Uri, WorkspaceFolder, extensions, env as vsEnv, workspace } from "vscode";
 import * as lsp from "vscode-languageclient";
 import * as YAML from "yaml";
 import { dartCodeExtensionIdentifier, projectSearchCacheTimeInMs, projectSearchProgressNotificationDelayInMs, projectSearchProgressText } from "../constants";
@@ -338,10 +338,6 @@ export function isInHiddenFolder(fileOrUri: Uri | string | undefined): boolean {
 	// `..` segments (eg. for files outside the workspace folder) are not
 	// hidden folders.
 	return segments.some((segment) => segment !== ".." && segment.startsWith("."));
-}
-
-export function toRange(document: TextDocument, offset: number, length: number): Range {
-	return new Range(document.positionAt(offset), document.positionAt(offset + length));
 }
 
 export function lspToRange(range: lsp.Range): Range {

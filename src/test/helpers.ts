@@ -29,7 +29,6 @@ export const ext = vs.extensions.getExtension<PublicDartExtensionApi & { [intern
 export let privateApi: InternalExtensionApi;
 export let extApi: PublicDartExtensionApi;
 export let logger: Logger = new BufferedLogger();
-export const threeMinutesInMilliseconds = 1000 * 60 * 3;
 export const fakeCancellationToken: vs.CancellationToken = {
 	isCancellationRequested: false,
 	onCancellationRequested: () => ({ dispose: () => undefined }),
@@ -45,11 +44,8 @@ export const repoRoot = path.resolve(ext.extensionPath, "../..");
 const testFolder = path.join(repoRoot, "src/test");
 export const testProjectsFolder = path.join(testFolder, "test_projects");
 
-const packageConfigPath = ".dart_tool/package_config.json";
-
 // Dart
 export const helloWorldFolder = vs.Uri.file(path.join(testProjectsFolder, "hello_world"));
-export const helloWorldPackageConfigFile = vs.Uri.file(path.join(fsPath(helloWorldFolder), packageConfigPath));
 export const helloWorldMainFile = vs.Uri.file(path.join(fsPath(helloWorldFolder), "bin/main.dart"));
 export const helloWorldDotDartCodeFolder = vs.Uri.file(path.join(fsPath(helloWorldFolder), ".dart_code"));
 export const helloWorldAutoLaunchFile = vs.Uri.file(path.join(fsPath(helloWorldDotDartCodeFolder), "autolaunch.json"));
@@ -82,7 +78,6 @@ export const helloWorldPrinterFile = vs.Uri.file(path.join(fsPath(helloWorldFold
 export const everythingFile = vs.Uri.file(path.join(fsPath(helloWorldFolder), "lib/everything.dart"));
 export const helloWorldExampleSubFolder = vs.Uri.file(path.join(fsPath(helloWorldFolder), "example"));
 export const helloWorldExampleSubFolderMainFile = vs.Uri.file(path.join(fsPath(helloWorldExampleSubFolder), "bin/main.dart"));
-export const helloWorldExampleSubFolderPubspecFile = vs.Uri.file(path.join(fsPath(helloWorldExampleSubFolder), "pubspec.yaml"));
 export const helloWorldExampleSubFolderPrinterFile = vs.Uri.file(path.join(fsPath(helloWorldExampleSubFolder), "lib/printer.dart"));
 // Package
 export const myPackageFolder = vs.Uri.file(path.join(testProjectsFolder, "my_package"));
@@ -117,19 +112,14 @@ export const dartNested2Folder = vs.Uri.file(path.join(fsPath(dartNested1Folder)
 // Flutter
 export const flutterHelloWorldFolder = vs.Uri.file(path.join(testProjectsFolder, "flutter_hello_world"));
 export const flutterEmptyFile = vs.Uri.file(path.join(fsPath(flutterHelloWorldFolder), "lib/empty.dart"));
-export const flutterHelloWorldPackageConfigFile = vs.Uri.file(path.join(fsPath(flutterHelloWorldFolder), packageConfigPath));
 export const flutterHelloWorldMainFile = vs.Uri.file(path.join(fsPath(flutterHelloWorldFolder), "lib/main.dart"));
 export const flutterHelloWorldReadmeFile = vs.Uri.file(path.join(fsPath(flutterHelloWorldFolder), "README.md"));
 export const flutterHelloWorldNavigateFromFile = vs.Uri.file(path.join(fsPath(flutterHelloWorldFolder), "lib/navigate_from.dart"));
 export const flutterHelloWorldNavigateToFile = vs.Uri.file(path.join(fsPath(flutterHelloWorldFolder), "lib/navigate_to.dart"));
-export const flutterHelloWorldPubspec = vs.Uri.file(path.join(fsPath(flutterHelloWorldFolder), "pubspec.yaml"));
 export const flutterHelloWorldCounterAppFile = vs.Uri.file(path.join(fsPath(flutterHelloWorldFolder), "lib/counter.dart"));
-export const flutterHelloWorldOutlineFile = vs.Uri.file(path.join(fsPath(flutterHelloWorldFolder), "lib/outline.dart"));
 export const flutterHelloWorldBrokenFile = vs.Uri.file(path.join(fsPath(flutterHelloWorldFolder), "lib/broken.dart"));
 export const flutterHelloWorldOverflowFile = vs.Uri.file(path.join(fsPath(flutterHelloWorldFolder), "lib/overflow.dart"));
-export const flutterHelloWorldHttpFile = vs.Uri.file(path.join(fsPath(flutterHelloWorldFolder), "lib/http.dart"));
 export const flutterHelloWorldGettersFile = vs.Uri.file(path.join(fsPath(flutterHelloWorldFolder), "lib/getters.dart"));
-export const flutterHelloWorldLocalPackageFile = vs.Uri.file(path.join(fsPath(flutterHelloWorldFolder), "lib/local_package.dart"));
 export const flutterHelloWorldThrowInSdkFile = vs.Uri.file(path.join(fsPath(flutterHelloWorldFolder), "lib/throw_in_sdk_code.dart"));
 export const flutterHelloWorldThrowInExternalPackageFile = vs.Uri.file(path.join(fsPath(flutterHelloWorldFolder), "lib/throw_in_external_package.dart"));
 export const flutterHelloWorldThrowInLocalPackageFile = vs.Uri.file(path.join(fsPath(flutterHelloWorldFolder), "lib/throw_in_local_package.dart"));
@@ -1302,7 +1292,7 @@ export async function writeBrokenDartCodeIntoFileForTest(file: vs.Uri): Promise<
 	await privateApi.currentAnalysis();
 }
 
-export function deleteFileIfExists(filePath: string) {
+function deleteFileIfExists(filePath: string) {
 	if (fs.existsSync(filePath)) {
 		fs.unlinkSync(filePath);
 	}

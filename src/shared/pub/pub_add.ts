@@ -2,7 +2,6 @@ export class PackageCacheData {
 	static cacheVersion = 1;
 	static maxCacheAgeHours = 18;
 	static get maxCacheAgeMs() { return PackageCacheData.maxCacheAgeHours * 60 * 60 * 1000; }
-	static maxPackageDetailsRequestsInFlight = 5;
 
 	constructor(
 		private readonly lastUpdated: number,

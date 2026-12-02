@@ -1,6 +1,5 @@
 import * as path from "path";
 import * as vs from "vscode";
-import { DartCapabilities } from "../../../../../src/shared/capabilities/dart";
 import { FlutterCapabilities } from "../../../../../src/shared/capabilities/flutter";
 import { CommandSource, debugLaunchProgressId, debugTerminatingProgressId, devToolsPages, doNotAskAgainAction, doNotShowAgainAction, moreInfoAction, widgetInspectorPage } from "../../../../../src/shared/constants";
 import { isInDartDebugSessionContext, isInFlutterDebugModeDebugSessionContext, isInFlutterProfileModeDebugSessionContext, isInFlutterReleaseModeDebugSessionContext } from "../../../../../src/shared/constants.contexts";
@@ -62,8 +61,6 @@ export class DebugCommands implements IAmDisposable {
 	public currentDebugOption = DebugOption.MyCode;
 	private debugMetrics = vs.window.createStatusBarItem("dartStatusDebugMetrics", vs.StatusBarAlignment.Right, 0);
 	private readonly debugSessionsStatusItem = getLanguageStatusItem("dart.debugSessions", ANALYSIS_FILTERS);
-	private onWillHotReloadEmitter = new vs.EventEmitter<void>();
-	public readonly onWillHotReload = this.onWillHotReloadEmitter.event;
 	private onWillHotRestartEmitter = new vs.EventEmitter<void>();
 	public readonly onWillHotRestart = this.onWillHotRestartEmitter.event;
 	private onDebugSessionVmServiceAvailableEmitter = new vs.EventEmitter<DartDebugSessionInformation>();
@@ -87,7 +84,6 @@ export class DebugCommands implements IAmDisposable {
 		private readonly fileTracker: FileTracker,
 		private context: Context,
 		private workspaceContext: DartWorkspaceContext,
-		readonly dartCapabilities: DartCapabilities,
 		readonly flutterCapabilities: FlutterCapabilities,
 		private readonly devTools: DevToolsManager,
 		private readonly logging: LoggingCommands,
@@ -288,7 +284,6 @@ export class DebugCommands implements IAmDisposable {
 			const onlyDart = !!args?.onlyDart;
 			const onlyFlutter = !!args?.onlyFlutter;
 
-			this.onWillHotReloadEmitter.fire();
 			await Promise.all(debugSessions.map(async (s) => {
 				const shouldReload = onlyDart
 					? (s.debuggerType === DebuggerType.Dart || s.debuggerType === DebuggerType.Web)
@@ -703,11 +698,6 @@ export class DebugCommands implements IAmDisposable {
 			// (eg. it wasn't intiated from our extension, so we don't get to log it
 			// in the command).
 			this.onWillHotRestartEmitter.fire();
-		} else if (event === "dart.hotReloadRequest") {
-			// This event comes back when the user restarts with the Restart button
-			// (eg. it wasn't intiated from our extension, so we don't get to log it
-			// in the command).
-			this.onWillHotReloadEmitter.fire();
 		} else if (event === "dart.debugMetrics") {
 			const memory = body.memory as { current: number, total: number };
 			const message = `${Math.ceil(memory.current / 1024 / 1024)}MB of ${Math.ceil(memory.total / 1024 / 1024)}MB`;

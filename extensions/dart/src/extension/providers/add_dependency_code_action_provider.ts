@@ -1,4 +1,4 @@
-import { CancellationToken, CodeAction, CodeActionContext, CodeActionKind, CodeActionProvider, CodeActionProviderMetadata, Command, Diagnostic, Range, Selection, TextDocument } from "vscode";
+import { CancellationToken, CodeAction, CodeActionContext, CodeActionKind, CodeActionProvider, Command, Diagnostic, Range, Selection, TextDocument } from "vscode";
 import { ClientCapabilities, FeatureState, StaticFeature } from "vscode-languageclient";
 import { LanguageClient } from "vscode-languageclient/node";
 import * as YAML from "yaml";
@@ -13,10 +13,6 @@ const applicableErrorCodes = ["uri_does_not_exist", "conditional_uri_does_not_ex
 const packageUriSourceCodePattern = new RegExp(`r?['"]+package:([\\w\\-]+)\\/`);
 
 export class AddDependencyCodeActionProvider implements CodeActionProvider {
-	public readonly metadata: CodeActionProviderMetadata = {
-		providedCodeActionKinds: [CodeActionKind.QuickFix],
-	};
-
 	constructor(client: LanguageClient) {
 		this.addMiddleware(client);
 	}

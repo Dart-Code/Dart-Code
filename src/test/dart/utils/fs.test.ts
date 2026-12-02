@@ -6,7 +6,7 @@ import * as constants from "../../../shared/constants";
 import { LogCategory } from "../../../shared/enums";
 import { captureLogs, EmittingLogger, nullLogger } from "../../../shared/logging";
 import { sortBy } from "../../../shared/utils/array";
-import { createFolderForFile, existsAndIsDirectoryAsync, existsAndIsDirectorySync, existsAndIsFileAsync, existsAndIsFileSync, extractFlutterSdkPathFromPackagesFile, findCommonAncestorFolder, findProjectFolders, forceWindowsDriveLetterToUppercase, forceWindowsDriveLetterToUppercaseInUriString, fsPath, getDartToolDir, getPackageName, getSdkVersion, hasPackageMapFile, hasPubspec, isFlutterRepo, mkDirRecursive, normalizeSlashes, prepareLogFilePath, projectReferencesFlutter, referencesBuildRunner, tryGetPackageName, tryReadPubspecContent, uriComparisonString } from "../../../shared/utils/fs";
+import { createFolderForFile, existsAndIsDirectorySync, existsAndIsFileAsync, existsAndIsFileSync, extractFlutterSdkPathFromPackagesFile, findCommonAncestorFolder, findProjectFolders, forceWindowsDriveLetterToUppercase, forceWindowsDriveLetterToUppercaseInUriString, fsPath, getDartToolDir, getPackageName, getSdkVersion, hasPackageMapFile, hasPubspec, isFlutterRepo, mkDirRecursive, normalizeSlashes, prepareLogFilePath, projectReferencesFlutter, referencesBuildRunner, tryGetPackageName, tryReadPubspecContent, uriComparisonString } from "../../../shared/utils/fs";
 import { clearCaches, getAllProjectFolders, getAllProjectFoldersAndExclusions } from "../../../shared/vscode/utils";
 import { activateWithoutAnalysis, createTempPubPackage, defer, fakeCancellationToken, fixPath, flutterHelloWorldFolder, getRandomTempFolder, helloWorldExampleSubFolder, helloWorldFolder, helloWorldMainFile, helloWorldTestFolder, logger, privateApi, sb, setConfigForTest, testProjectsFolder, tryDelete, waitForResult } from "../../helpers";
 
@@ -275,26 +275,6 @@ describe("existsAndIsFileAsync", () => {
 	it("should return false for a path that is a subpath of a file", async () => {
 		const fileInsideFile = path.join(fsPath(helloWorldMainFile), "pubspec.yaml");
 		assert.equal(await existsAndIsFileAsync(fileInsideFile), false);
-	});
-});
-
-describe("existsAndIsDirectoryAsync", () => {
-	it("should return true for an existing folder", async () => {
-		assert.equal(await existsAndIsDirectoryAsync(fsPath(helloWorldFolder)), true);
-	});
-
-	it("should return false for a non-existent path", async () => {
-		const missingFile = path.join(fsPath(helloWorldFolder), "does_not_exist");
-		assert.equal(await existsAndIsDirectoryAsync(missingFile), false);
-	});
-
-	it("should return false for a file", async () => {
-		assert.equal(await existsAndIsDirectoryAsync(fsPath(helloWorldMainFile)), false);
-	});
-
-	it("should return false for a path that is a subpath of a file", async () => {
-		const fileInsideFile = path.join(fsPath(helloWorldMainFile), "pubspec.yaml");
-		assert.equal(await existsAndIsDirectoryAsync(fileInsideFile), false);
 	});
 });
 

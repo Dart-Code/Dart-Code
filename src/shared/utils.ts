@@ -65,12 +65,6 @@ export function findFileInAncestor(files: string[], startLocation: string) {
 }
 
 /// Converts a file URI to file path without a dependency on vs.Uri.
-export function maybeUriToFilePath(uri: string | undefined): string | undefined {
-	// TODO(dantup): Review the handling of non-file URIs passed here.
-	return uri === undefined ? uri : uriToFilePath(uri);
-}
-
-/// Converts a file URI to file path without a dependency on vs.Uri.
 export function uriToFilePath(uri: string, returnWindowsPath: boolean = isWin): string {
 	let filePath = uri;
 	if (uri.startsWith("file://"))
@@ -122,12 +116,6 @@ export function pubVersionIsAtLeast(inputVersion: string, requiredVersion: strin
 	inputVersion = inputVersion.replace("+", !inputVersion.includes("-") ? "-" : ".");
 	requiredVersion = requiredVersion.replace("+", !requiredVersion.includes("-") ? "-" : ".");
 	return versionIsAtLeast(inputVersion, requiredVersion);
-}
-
-export function isStableSdk(sdkVersion?: string): boolean {
-	// We'll consider empty versions as dev; stable versions will likely always
-	// be shipped with valid version files.
-	return !!(sdkVersion && !semver.prerelease(sdkVersion));
 }
 
 export function usingCustomScript(binPath: string, binArgs: string[], customScript: CustomScript | undefined): ExecutionInfo {
