@@ -10,7 +10,7 @@ import { DebuggerType, debuggerTypeFromString, VmServiceExtension } from "../../
 import { Device } from "../../../../../src/shared/flutter/daemon_interfaces";
 import { getFutterWebRenderer } from "../../../../../src/shared/flutter/utils";
 import { DartWorkspaceContext, IFlutterDaemon, Logger } from "../../../../../src/shared/interfaces";
-import { TestModel } from "../../../../../src/shared/test/test_model";
+import { SuiteData, TestModel } from "../../../../../src/shared/test/test_model";
 import { getPackageTestCapabilitiesForDartProject } from "../../../../../src/shared/test/version";
 import { isWebDevice } from "../../../../../src/shared/utils";
 import { findCommonAncestorFolder, forceWindowsDriveLetterToUppercase, fsPath, isFlutterProjectFolder, isWithinPath, isWithinPathOrEqual } from "../../../../../src/shared/utils/fs";
@@ -251,11 +251,29 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 			// We intentionally do not parse arbitrary `args` for extra paths to avoid having to
 			// know about all `dart test` / `flutter test` CLI flags and their values.
 			const targetPaths = [debugConfig.program, ...(debugConfig.additionalTestPaths ?? [])]
-				.filter((p): p is string => !!p);
-			for (const suite of this.testModel.suites.values()) {
-				if (targetPaths.some((targetPath) => isWithinPathOrEqual(suite.path, targetPath)))
-					this.testModel.flagSuiteStart(suite, isRunningWholeSuite);
+				.filter((p): p is string => !!p)
+				.map((p) => path.normalize(p));
+			// Look up exact file targets via O(1) map lookups first so large multi-file
+			// runs (e.g. subset runs or runs with suite exclusions) avoid quadratic
+			// path.relative scans across all discovered suites, falling back to
+			// containment checks only for remaining (folder) targets.
+			const targetFolders: string[] = [];
+			const suitesToFlag = new Set<SuiteData>();
+			for (const targetPath of targetPaths) {
+				const exactSuite = this.testModel.suites.getForPath(targetPath);
+				if (exactSuite)
+					suitesToFlag.add(exactSuite);
+				else
+					targetFolders.push(targetPath);
 			}
+			if (targetFolders.length) {
+				for (const suite of this.testModel.suites.values()) {
+					if (!suitesToFlag.has(suite) && targetFolders.some((folderPath) => isWithinPathOrEqual(suite.path, folderPath)))
+						suitesToFlag.add(suite);
+				}
+			}
+			for (const suite of suitesToFlag)
+				this.testModel.flagSuiteStart(suite, isRunningWholeSuite);
 		}
 
 		debugConfig.debuggerType = debuggerType;

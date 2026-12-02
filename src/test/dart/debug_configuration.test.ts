@@ -331,6 +331,7 @@ describe("dart test debugger", () => {
 			const unselected = registerSuiteWithTests(fsPath(helloWorldTestShortFile));
 
 			const flagSuiteStartSpy = sb.spy(privateApi.testModel, "flagSuiteStart");
+			const valuesSpy = sb.spy(privateApi.testModel.suites, "values");
 
 			const resolvedConfig = await getResolvedDebugConfiguration({
 				additionalTestPaths: [fsPath(helloWorldTestSelective2File), fsPath(helloWorldTestSelective2File)],
@@ -340,6 +341,7 @@ describe("dart test debugger", () => {
 			});
 
 			assert.equal("additionalTestPaths" in resolvedConfig, false);
+			assert.ok(valuesSpy.notCalled);
 			assert.equal(flagSuiteStartSpy.callCount, 2);
 			for (const entry of [selective1, selective2]) {
 				assert.equal(entry.suite.isRunningWholeSuite, true);
@@ -392,6 +394,47 @@ describe("dart test debugger", () => {
 			assert.equal(siblingSuite.suite.isRunningWholeSuite, false);
 			assert.equal(siblingSuite.resultTest.isStale, false);
 			assert.equal(siblingSuite.resultTest.isPotentiallyDeleted, false);
+		});
+
+		it("flags overlapping folder and file targets only once", async () => {
+			const { pkgFolder, suites: [suiteA, suiteB] } = setupTempSuites("overlapping_targets_tests", [
+				"test/a_test.dart",
+				"test/sub/b_test.dart",
+			]);
+			const flagSuiteStartSpy = sb.spy(privateApi.testModel, "flagSuiteStart");
+
+			await getResolvedDebugConfiguration({
+				additionalTestPaths: [suiteA.suite.path],
+				cwd: pkgFolder,
+				program: path.join(pkgFolder, "test"),
+			});
+
+			assert.equal(flagSuiteStartSpy.callCount, 2);
+			for (const entry of [suiteA, suiteB]) {
+				assert.equal(entry.suite.isRunningWholeSuite, true);
+				assert.equal(entry.resultTest.isStale, true);
+				assert.equal(entry.resultTest.isPotentiallyDeleted, true);
+			}
+		});
+
+		it("normalizes unnormalized absolute program paths before suite lookup", async () => {
+			const selective1 = registerSuiteWithTests(fsPath(helloWorldTestSelective1File));
+			const selective2 = registerSuiteWithTests(fsPath(helloWorldTestSelective2File));
+			const valuesSpy = sb.spy(privateApi.testModel.suites, "values");
+
+			await getResolvedDebugConfiguration({
+				cwd: fsPath(helloWorldFolder),
+				program: `${fsPath(helloWorldFolder)}${path.sep}.${path.sep}test${path.sep}selective1_test.dart`,
+			});
+
+			assert.ok(valuesSpy.notCalled);
+			assert.equal(selective1.suite.isRunningWholeSuite, true);
+			assert.equal(selective1.resultTest.isStale, true);
+			assert.equal(selective1.resultTest.isPotentiallyDeleted, true);
+
+			assert.equal(selective2.suite.isRunningWholeSuite, false);
+			assert.equal(selective2.resultTest.isStale, false);
+			assert.equal(selective2.resultTest.isPotentiallyDeleted, false);
 		});
 
 		it("flags all suites launched via _dart.runAllTestsWithoutDebugging", async () => {
