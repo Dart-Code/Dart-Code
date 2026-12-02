@@ -9,6 +9,7 @@ This folder contains maintainer and contributor documentation for the Dart-Code 
 - **[Extension Architecture, Lifecycle, and Background Services](architecture-and-lifecycle.md)**: Dual-extension monorepo topology, SDK/extension ownership boundaries, activation ordering, internal reloads and shutdown cleanup, and bundle/API boundaries.
 - **[SDK Discovery and Workspace Classification](sdk-and-workspace-discovery.md)**: Project scanning and caching, workspace classification (Dart, Flutter, Bazel, Fuchsia, SDK checkouts, remote SSH), Dart/Flutter SDK precedence, Flutter/Snap initialization, and missing-SDK or reload behavior.
 - **[Analysis and Language Server Integration](analysis-and-language-server.md)**: SDK server vs. extension responsibilities, LSP client startup and capabilities, crash recovery, URI/path casing normalization, and outline/middleware layering.
+- **[Flutter Device Management and Daemon Lifecycle](flutter-devices.md)**: Flutter daemon startup and remote forwarding, initialization and hang-timeout recovery, device auto-selection and persistence, emulator visibility and custom emulators, and platform enablement.
 - **[Test Discovery, Test Model, and Test Explorer](test-explorer.md)**: High-level design and behavioral contracts for static and dynamic test discovery, node merging and pruning, synthetic nodes and counts, debug-session ownership, and LCOV coverage integration.
 
 ### Release and Maintenance
