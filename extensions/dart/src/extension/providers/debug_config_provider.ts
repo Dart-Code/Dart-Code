@@ -12,7 +12,7 @@ import { getFutterWebRenderer } from "../../../../../src/shared/flutter/utils";
 import { DartWorkspaceContext, IFlutterDaemon, Logger } from "../../../../../src/shared/interfaces";
 import { SuiteData, TestModel } from "../../../../../src/shared/test/test_model";
 import { getPackageTestCapabilitiesForDartProject } from "../../../../../src/shared/test/version";
-import { isWebDevice } from "../../../../../src/shared/utils";
+import { isWebDevice, notNullOrUndefined } from "../../../../../src/shared/utils";
 import { existsAndIsDirectorySync, findCommonAncestorFolder, forceWindowsDriveLetterToUppercase, fsPath, isFlutterProjectFolder, isWithinPath } from "../../../../../src/shared/utils/fs";
 import { getProgramPath } from "../../../../../src/shared/utils/test";
 import { FlutterDeviceManager } from "../../../../../src/shared/vscode/device_manager";
@@ -28,38 +28,6 @@ import { WebDev } from "../pub/webdev";
 import { DevToolsManager } from "../sdk/dev_tools/manager";
 import { ensureDebugLaunchUniqueId, getExcludedFolders, hasTestFilter, insertSessionName, isTestFileOrFolder, isTestFolder, isValidEntryFile, projectCanUsePackageTest } from "../utils";
 import { getGlobalFlutterArgs, getToolEnv } from "../utils/processes";
-
-/**
- * `dart test` / `flutter test` options that always take a separate value argument
- * when not written with `=`, so their values are not mistaken for test paths.
- * Options whose arity differs between tools (such as `--coverage`, which is a
- * boolean flag in `flutter test` and takes a directory in `dart test`) are omitted.
- */
-const testOptionsWithValues = new Set([
-	"-c", "--compiler",
-	"-d", "--device-id",
-	"-D", "--dart-define",
-	"-j", "--concurrency",
-	"-n", "--name",
-	"-N", "--plain-name", "--pname",
-	"-p", "--platform",
-	"-P", "--preset",
-	"-r", "--reporter",
-	"-t", "--tags",
-	"-x", "--exclude-tags",
-	"--coverage-package",
-	"--coverage-path",
-	"--dart-define-from-file",
-	"--dds-port",
-	"--device-user",
-	"--file-reporter",
-	"--flavor",
-	"--shard-index",
-	"--suite-load-timeout",
-	"--test-randomize-ordering-seed",
-	"--timeout",
-	"--total-shards",
-]);
 
 export class DebugConfigProvider implements DebugConfigurationProvider {
 	constructor(private readonly logger: Logger, private readonly wsContext: DartWorkspaceContext, private readonly pubGlobal: PubGlobal, private readonly testModel: TestModel, private readonly daemon: IFlutterDaemon | undefined, private readonly deviceManager: FlutterDeviceManager | undefined, private readonly devTools: DevToolsManager, private readonly flutterCapabilities: FlutterCapabilities) { }
@@ -134,8 +102,7 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 			return null; // null means open launch.json.
 		}
 
-		const argsHaveCliTestFilter = hasTestFilter(debugConfig.toolArgs ?? []) || hasTestFilter(debugConfig.args ?? []);
-		const argsHaveTestFilter = (!!debugConfig.programQuery) || argsHaveCliTestFilter;
+		const argsHaveTestFilter = (!!debugConfig.programQuery) || hasTestFilter((debugConfig.toolArgs ?? []).concat(debugConfig.args ?? []));
 		const isTest = !!debugConfig.program && isTestFileOrFolder(debugConfig.program);
 		const { debuggerType, projectRoot } = this.selectDebuggerType(debugConfig, argsHaveTestFilter, isTest, logger);
 		const isFlutter = debuggerType === DebuggerType.Flutter || debuggerType === DebuggerType.FlutterTest;
@@ -275,8 +242,32 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 		if (!didWarnAboutCwd && debugConfig.program && path.isAbsolute(debugConfig.program))
 			warnIfPathCaseMismatch(logger, debugConfig.program, "the launch script", "check the 'program' field in your launch configuration file (.vscode/launch.json)");
 
-		if (debuggerType === DebuggerType.FlutterTest /* || debuggerType === DebuggerType.WebTest */ || debuggerType === DebuggerType.DartTest)
-			this.flagTestSuiteStarts(debugConfig, argsHaveCliTestFilter);
+		if (debuggerType === DebuggerType.FlutterTest /* || debuggerType === DebuggerType.WebTest */ || debuggerType === DebuggerType.DartTest) {
+			// Flag suite starts for `program` plus any additional test file/folder paths supplied
+			// internally by multi-suite runs (TestCommands.runAllTestsWithoutDebugging).
+			// We intentionally do not parse arbitrary `args` for extra paths to avoid having to
+			// know about all `dart test` / `flutter test` CLI flags and their values.
+			const targetPaths = [debugConfig.program, ...(debugConfig.additionalTestPaths ?? [])]
+				.filter(notNullOrUndefined)
+				.map((p) => forceWindowsDriveLetterToUppercase(path.isAbsolute(p) || !debugConfig.cwd ? p : path.join(debugConfig.cwd, p)));
+			const suitesToFlag = new Set<SuiteData>();
+			for (const targetPath of targetPaths) {
+				// Use existsAndIsDirectorySync + isWithinPath (rather than isTestFolder + startsWith)
+				// so non-`test/` directories such as `lib/` match while sibling prefix folders do not.
+				if (existsAndIsDirectorySync(targetPath)) {
+					for (const suite of this.testModel.suites.values()) {
+						if (isWithinPath(suite.path, targetPath))
+							suitesToFlag.add(suite);
+					}
+				} else {
+					const suite = this.testModel.suites.getForPath(targetPath);
+					if (suite)
+						suitesToFlag.add(suite);
+				}
+			}
+			for (const suite of suitesToFlag)
+				this.testModel.flagSuiteStart(suite, !argsHaveTestFilter);
+		}
 
 		debugConfig.debuggerType = debuggerType;
 		if (debugConfig.programQuery) {
@@ -284,9 +275,8 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 			delete debugConfig.programQuery;
 		}
 
-		logger.info(`Debug session starting...\n    ${JSON.stringify(debugConfig, undefined, 4).replace(/\n/g, "\n    ")}`);
-
-		// Stash the config to support the "rerun last debug session" command.
+		// Stash configs (preserving internal additionalTestPaths so reruns still flag extra suites)
+		// before stripping internal-only properties not understood by the debug adapter.
 		LastDebugSession.workspaceFolder = folder;
 		LastDebugSession.debugConfig = Object.assign({}, debugConfig);
 		void vs.commands.executeCommand("setContext", HAS_LAST_DEBUG_CONFIG, true);
@@ -297,6 +287,10 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 			LastTestDebugSession.debugConfig = Object.assign({}, debugConfig);
 			void vs.commands.executeCommand("setContext", HAS_LAST_TEST_DEBUG_CONFIG, true);
 		}
+
+		delete debugConfig.additionalTestPaths;
+
+		logger.info(`Debug session starting...\n    ${JSON.stringify(debugConfig, undefined, 4).replace(/\n/g, "\n    ")}`);
 
 		return debugConfig;
 	}
@@ -848,75 +842,6 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 		if (!args.includes(toAdd[0])) {
 			toAdd.forEach((s) => args.push(s));
 		}
-	}
-
-	private flagTestSuiteStarts(debugConfig: DebugConfiguration & DartVsCodeLaunchArgs, hasCliTestFilter: boolean): void {
-		const targets: Array<{ path: string, isRunningWholeSuite: boolean }> = [];
-
-		if (debugConfig.program)
-			targets.push({ isRunningWholeSuite: !hasCliTestFilter && !debugConfig.programQuery, path: debugConfig.program });
-
-		const args = debugConfig.args ?? [];
-		let parsingOptions = true;
-		for (let i = 0; i < args.length; i++) {
-			const arg = args[i];
-			if (!arg)
-				continue;
-
-			if (parsingOptions) {
-				if (arg === "--") {
-					parsingOptions = false;
-					continue;
-				}
-				if (arg.startsWith("-")) {
-					if (testOptionsWithValues.has(arg))
-						i++;
-					continue;
-				}
-			}
-
-			const hasQuery = arg.includes("?");
-			const rawPath = getProgramPath(arg);
-			if (!rawPath)
-				continue;
-
-			let resolvedPath: string;
-			if (path.isAbsolute(rawPath))
-				resolvedPath = path.resolve(rawPath);
-			else if (debugConfig.cwd)
-				resolvedPath = path.resolve(debugConfig.cwd, rawPath);
-			else
-				continue;
-
-			targets.push({
-				isRunningWholeSuite: !hasCliTestFilter && !hasQuery,
-				path: forceWindowsDriveLetterToUppercase(resolvedPath),
-			});
-		}
-
-		const suitesToFlag = new Map<SuiteData, boolean>();
-		const addSuite = (suite: SuiteData, isRunningWholeSuite: boolean) => {
-			const existing = suitesToFlag.get(suite);
-			suitesToFlag.set(suite, existing === true || isRunningWholeSuite);
-		};
-
-		let allSuites: SuiteData[] | undefined;
-		for (const target of targets) {
-			if (existsAndIsDirectorySync(target.path)) {
-				allSuites ??= Array.from(this.testModel.suites.values());
-				for (const suite of allSuites) {
-					if (isWithinPath(suite.path, target.path))
-						addSuite(suite, target.isRunningWholeSuite);
-				}
-			} else {
-				const suite = this.testModel.suites.getForPath(target.path);
-				if (suite)
-					addSuite(suite, target.isRunningWholeSuite);
-			}
-		}
-
-		for (const [suite, isRunningWholeSuite] of suitesToFlag)
-			this.testModel.flagSuiteStart(suite, isRunningWholeSuite);
 	}
 }
 

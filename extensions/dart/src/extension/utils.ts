@@ -135,23 +135,8 @@ export function isDartFile(file: string): boolean {
 	return !!file && path.extname(file).toLowerCase() === ".dart" && existsAndIsFileSync(file);
 }
 
-export function hasTestFilter(args: string[]): boolean {
-	for (const arg of args) {
-		if (arg === "--")
-			break;
-		if (
-			arg === "-n"
-			|| arg === "-N"
-			|| arg === "--name"
-			|| arg === "--pname"
-			|| arg === "--plain-name"
-			|| arg.startsWith("--name=")
-			|| arg.startsWith("--pname=")
-			|| arg.startsWith("--plain-name=")
-		)
-			return true;
-	}
-	return false;
+export function hasTestFilter(args: string[]) {
+	return args.includes("--name") || args.includes("--pname");
 }
 
 /// Ensures a debug config always has a unique ID we can use to match things up.

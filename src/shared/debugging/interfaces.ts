@@ -47,6 +47,15 @@ export interface DartLaunchArgs {
 ///
 /// These are not understood by the debug adapters.
 export interface DartVsCodeLaunchArgs extends DartLaunchArgs {
+	/**
+	 * Internal-only list of additional test file or folder paths (beyond `program`)
+	 * passed via `args` during multi-suite non-debug runs so `DebugConfigProvider`
+	 * can flag their suite starts without parsing arbitrary CLI flags from `args`.
+	 *
+	 * Stripped from the resolved debug configuration before launching the debug adapter
+	 * (after stashing the config for "Rerun Last Test(s)").
+	 */
+	additionalTestPaths?: string[];
 	projectRootPath?: string;
 	deviceId?: string;
 	deviceName?: string;

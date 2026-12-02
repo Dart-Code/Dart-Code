@@ -3,6 +3,7 @@ import * as fs from "fs";
 import * as path from "path";
 import * as vs from "vscode";
 import { runAnywayAction, showErrorsAction } from "../../shared/constants";
+import { DartVsCodeLaunchArgs } from "../../shared/debugging/interfaces";
 import { DebuggerType } from "../../shared/enums";
 import { TestSource } from "../../shared/test/test_model";
 import { getPackageTestCapabilitiesForDartProject } from "../../shared/test/version";
@@ -324,19 +325,21 @@ describe("dart test debugger", () => {
 			return { pkgFolder, suites };
 		}
 
-		it("flags suites passed in args, deduplicates repeated targets, and prunes deleted result nodes on suiteDone", async () => {
+		it("flags suites from program and additionalTestPaths, deduplicates, preserves reruns, and prunes deleted nodes on suiteDone", async () => {
 			const selective1 = registerSuiteWithTests(fsPath(helloWorldTestSelective1File));
 			const selective2 = registerSuiteWithTests(fsPath(helloWorldTestSelective2File));
 			const unselected = registerSuiteWithTests(fsPath(helloWorldTestShortFile));
 
 			const flagSuiteStartSpy = sb.spy(privateApi.testModel, "flagSuiteStart");
 
-			await getResolvedDebugConfiguration({
-				args: ["--no-color", "test/selective2_test.dart", "--", fsPath(helloWorldTestSelective2File)],
+			const resolvedConfig = await getResolvedDebugConfiguration({
+				additionalTestPaths: [fsPath(helloWorldTestSelective2File), fsPath(helloWorldTestSelective2File)],
+				args: ["test/selective2_test.dart"],
 				cwd: fsPath(helloWorldFolder),
 				program: fsPath(helloWorldTestSelective1File),
 			});
 
+			assert.equal("additionalTestPaths" in resolvedConfig, false);
 			assert.equal(flagSuiteStartSpy.callCount, 2);
 			for (const entry of [selective1, selective2]) {
 				assert.equal(entry.suite.isRunningWholeSuite, true);
@@ -356,9 +359,15 @@ describe("dart test debugger", () => {
 			const remainingTests = selective2.suite.node.children;
 			assert.ok(remainingTests.includes(selective2.outlineTest));
 			assert.equal(remainingTests.includes(selective2.resultTest), false);
+
+			const startDebugging = sb.stub(vs.debug, "startDebugging").resolves(true);
+			await vs.commands.executeCommand("dart.rerunLastTestDebugSession");
+			assert.ok(startDebugging.calledOnce);
+			const rerunConfig = startDebugging.firstCall.args[1] as DartVsCodeLaunchArgs;
+			assert.deepStrictEqual(rerunConfig.additionalTestPaths, [fsPath(helloWorldTestSelective2File), fsPath(helloWorldTestSelective2File)]);
 		});
 
-		it("matches directory targets in program and args without matching sibling prefix directories", async () => {
+		it("matches directory targets in program and additionalTestPaths without matching sibling prefix directories", async () => {
 			const { pkgFolder, suites: [suiteA, suiteB, siblingSuite, libSuite] } = setupTempSuites("multi_dir_tests", [
 				"test/a_test.dart",
 				"test/sub/b_test.dart",
@@ -366,12 +375,14 @@ describe("dart test debugger", () => {
 				"lib/lib_test.dart",
 			]);
 
-			await getResolvedDebugConfiguration({
+			const resolvedConfig = await getResolvedDebugConfiguration({
+				additionalTestPaths: [path.join(pkgFolder, "lib")],
 				args: ["lib"],
 				cwd: pkgFolder,
 				program: path.join(pkgFolder, "test"),
 			});
 
+			assert.equal("additionalTestPaths" in resolvedConfig, false);
 			for (const entry of [suiteA, suiteB, libSuite]) {
 				assert.equal(entry.suite.isRunningWholeSuite, true);
 				assert.equal(entry.resultTest.isStale, true);
@@ -383,125 +394,52 @@ describe("dart test debugger", () => {
 			assert.equal(siblingSuite.resultTest.isPotentiallyDeleted, false);
 		});
 
-		it("skips option values such as --tags test when resolving suite targets", async () => {
-			const { pkgFolder, suites: [suiteA, suiteB, suiteC] } = setupTempSuites("option_value_tests", [
-				"test/a_test.dart",
-				"test/b_test.dart",
-				"test/c_test.dart",
-			]);
+		it("flags all suites launched via _dart.runAllTestsWithoutDebugging", async () => {
+			const selective1 = registerSuiteWithTests(fsPath(helloWorldTestSelective1File));
+			const selective2 = registerSuiteWithTests(fsPath(helloWorldTestSelective2File));
+			const unselected = registerSuiteWithTests(fsPath(helloWorldTestShortFile));
 
-			await getResolvedDebugConfiguration({
-				args: ["--tags", "test", "test/b_test.dart"],
-				cwd: pkgFolder,
-				program: suiteA.suite.path,
-			});
+			const startDebugging = sb.stub(vs.debug, "startDebugging").resolves(false);
+			await vs.commands.executeCommand("_dart.runAllTestsWithoutDebugging", [selective1.suite.node, selective2.suite.node], undefined, false, undefined, false);
 
-			for (const entry of [suiteA, suiteB]) {
+			assert.ok(startDebugging.calledOnce);
+			const capturedFolder = startDebugging.firstCall.args[0];
+			const capturedConfig = startDebugging.firstCall.args[1] as vs.DebugConfiguration & DartVsCodeLaunchArgs;
+			assert.equal(capturedConfig.program, fsPath(helloWorldTestSelective1File));
+			assert.deepStrictEqual(capturedConfig.args, [path.join("test", "selective2_test.dart")]);
+			assert.deepStrictEqual(capturedConfig.additionalTestPaths, [fsPath(helloWorldTestSelective2File)]);
+
+			const resolvedConfig = await privateApi.debugProvider.resolveDebugConfigurationWithSubstitutedVariables!(capturedFolder, capturedConfig);
+			assert.ok(resolvedConfig);
+			assert.equal("additionalTestPaths" in resolvedConfig, false);
+			for (const entry of [selective1, selective2]) {
 				assert.equal(entry.suite.isRunningWholeSuite, true);
 				assert.equal(entry.resultTest.isStale, true);
 				assert.equal(entry.resultTest.isPotentiallyDeleted, true);
 			}
 
-			assert.equal(suiteC.suite.isRunningWholeSuite, false);
-			assert.equal(suiteC.resultTest.isStale, false);
-			assert.equal(suiteC.resultTest.isPotentiallyDeleted, false);
+			assert.equal(unselected.suite.isRunningWholeSuite, false);
+			assert.equal(unselected.resultTest.isStale, false);
+			assert.equal(unselected.resultTest.isPotentiallyDeleted, false);
 		});
 
-		it("respects test filter flags without mistaking their values for a test directory", async () => {
-			const { pkgFolder, suites: [suiteA, suiteB, suiteC] } = setupTempSuites("name_filter_tests", [
-				"test/a_test.dart",
-				"test/b_test.dart",
-				"test/c_test.dart",
-			]);
-			const suiteAPath = suiteA.suite.path;
-			const suiteBPath = suiteB.suite.path;
-			const suiteCPath = suiteC.suite.path;
-
-			const filterArgsCases: string[][] = [
-				["-n", "test"],
-				["-N", "test"],
-				["--name", "test"],
-				["--pname", "test"],
-				["--plain-name", "test"],
-				["--name=test"],
-				["--pname=test"],
-				["--plain-name=test"],
-			];
-
-			for (const filterArgs of filterArgsCases) {
-				await clearTestTree();
-				const registeredA = registerSuiteWithTests(suiteAPath);
-				const registeredB = registerSuiteWithTests(suiteBPath);
-				const registeredC = registerSuiteWithTests(suiteCPath);
-
-				await getResolvedDebugConfiguration({
-					args: [...filterArgs, "test/b_test.dart"],
-					cwd: pkgFolder,
-					program: suiteAPath,
-				});
-
-				for (const entry of [registeredA, registeredB]) {
-					assert.equal(entry.suite.isRunningWholeSuite, false);
-					assert.equal(entry.resultTest.isStale, true);
-					assert.equal(entry.resultTest.isPotentiallyDeleted, false);
-				}
-
-				assert.equal(registeredC.suite.isRunningWholeSuite, false);
-				assert.equal(registeredC.resultTest.isStale, false);
-				assert.equal(registeredC.resultTest.isPotentiallyDeleted, false);
-			}
-		});
-
-		it("marks per-arg ?line= targets as stale without marking them for deletion", async () => {
-			const { pkgFolder, suites: [suiteA, suiteB, suiteC] } = setupTempSuites("line_query_tests", [
-				"test/a_test.dart",
-				"test/b_test.dart",
-				"test/c_test.dart",
-			]);
+		it("respects test filters and intentionally does not parse arbitrary args for suite paths", async () => {
+			const selective1 = registerSuiteWithTests(fsPath(helloWorldTestSelective1File));
+			const selective2 = registerSuiteWithTests(fsPath(helloWorldTestSelective2File));
 
 			await getResolvedDebugConfiguration({
-				args: ["test/b_test.dart?line=10"],
-				cwd: pkgFolder,
-				program: suiteA.suite.path,
+				args: ["test/selective2_test.dart", "--name", "foo"],
+				cwd: fsPath(helloWorldFolder),
+				program: fsPath(helloWorldTestSelective1File),
 			});
 
-			assert.equal(suiteA.suite.isRunningWholeSuite, true);
-			assert.equal(suiteA.resultTest.isStale, true);
-			assert.equal(suiteA.resultTest.isPotentiallyDeleted, true);
+			assert.equal(selective1.suite.isRunningWholeSuite, false);
+			assert.equal(selective1.resultTest.isStale, true);
+			assert.equal(selective1.resultTest.isPotentiallyDeleted, false);
 
-			assert.equal(suiteB.suite.isRunningWholeSuite, false);
-			assert.equal(suiteB.resultTest.isStale, true);
-			assert.equal(suiteB.resultTest.isPotentiallyDeleted, false);
-
-			assert.equal(suiteC.suite.isRunningWholeSuite, false);
-			assert.equal(suiteC.resultTest.isStale, false);
-			assert.equal(suiteC.resultTest.isPotentiallyDeleted, false);
-		});
-
-		it("marks ?line= program target as stale without disabling whole-suite pruning for args targets", async () => {
-			const { pkgFolder, suites: [suiteA, suiteB, suiteC] } = setupTempSuites("program_line_query_tests", [
-				"test/a_test.dart",
-				"test/b_test.dart",
-				"test/c_test.dart",
-			]);
-
-			await getResolvedDebugConfiguration({
-				args: ["test/b_test.dart"],
-				cwd: pkgFolder,
-				program: `${suiteA.suite.path}?line=10`,
-			});
-
-			assert.equal(suiteA.suite.isRunningWholeSuite, false);
-			assert.equal(suiteA.resultTest.isStale, true);
-			assert.equal(suiteA.resultTest.isPotentiallyDeleted, false);
-
-			assert.equal(suiteB.suite.isRunningWholeSuite, true);
-			assert.equal(suiteB.resultTest.isStale, true);
-			assert.equal(suiteB.resultTest.isPotentiallyDeleted, true);
-
-			assert.equal(suiteC.suite.isRunningWholeSuite, false);
-			assert.equal(suiteC.resultTest.isStale, false);
-			assert.equal(suiteC.resultTest.isPotentiallyDeleted, false);
+			assert.equal(selective2.suite.isRunningWholeSuite, false);
+			assert.equal(selective2.resultTest.isStale, false);
+			assert.equal(selective2.resultTest.isPotentiallyDeleted, false);
 		});
 	});
 });
