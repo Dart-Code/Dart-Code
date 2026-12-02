@@ -331,6 +331,7 @@ describe("dart test debugger", () => {
 			const unselected = registerSuiteWithTests(fsPath(helloWorldTestShortFile));
 
 			const flagSuiteStartSpy = sb.spy(privateApi.testModel, "flagSuiteStart");
+			const valuesSpy = sb.spy(privateApi.testModel.suites, "values");
 
 			const resolvedConfig = await getResolvedDebugConfiguration({
 				additionalTestPaths: [fsPath(helloWorldTestSelective2File), fsPath(helloWorldTestSelective2File)],
@@ -340,6 +341,7 @@ describe("dart test debugger", () => {
 			});
 
 			assert.equal("additionalTestPaths" in resolvedConfig, false);
+			assert.ok(valuesSpy.notCalled);
 			assert.equal(flagSuiteStartSpy.callCount, 2);
 			for (const entry of [selective1, selective2]) {
 				assert.equal(entry.suite.isRunningWholeSuite, true);
@@ -392,6 +394,27 @@ describe("dart test debugger", () => {
 			assert.equal(siblingSuite.suite.isRunningWholeSuite, false);
 			assert.equal(siblingSuite.resultTest.isStale, false);
 			assert.equal(siblingSuite.resultTest.isPotentiallyDeleted, false);
+		});
+
+		it("flags overlapping folder and file targets only once", async () => {
+			const { pkgFolder, suites: [suiteA, suiteB] } = setupTempSuites("overlapping_targets_tests", [
+				"test/a_test.dart",
+				"test/sub/b_test.dart",
+			]);
+			const flagSuiteStartSpy = sb.spy(privateApi.testModel, "flagSuiteStart");
+
+			await getResolvedDebugConfiguration({
+				additionalTestPaths: [suiteA.suite.path],
+				cwd: pkgFolder,
+				program: path.join(pkgFolder, "test"),
+			});
+
+			assert.equal(flagSuiteStartSpy.callCount, 2);
+			for (const entry of [suiteA, suiteB]) {
+				assert.equal(entry.suite.isRunningWholeSuite, true);
+				assert.equal(entry.resultTest.isStale, true);
+				assert.equal(entry.resultTest.isPotentiallyDeleted, true);
+			}
 		});
 
 		it("flags all suites launched via _dart.runAllTestsWithoutDebugging", async () => {
