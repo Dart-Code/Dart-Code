@@ -48,7 +48,9 @@ export default defineConfig([
 		languageOptions: {
 			parser: tseslint.parser,
 			parserOptions: {
-				projectService: true,
+				projectService: {
+					allowDefaultProject: ["build/*.js"],
+				},
 				tsconfigRootDir: import.meta.dirname,
 			},
 		},
@@ -267,6 +269,17 @@ export default defineConfig([
 				// top-level rule.
 				"patterns": restrictedExtensionImportPatterns,
 			}],
+		},
+	},
+	{
+		// Allow CommonJS webpack/build helper scripts to be linted without tsconfig inclusion.
+		files: ["build/**/*.js"],
+		languageOptions: {
+			sourceType: "commonjs",
+		},
+		rules: {
+			...tseslint.configs.disableTypeChecked.rules,
+			"@typescript-eslint/no-require-imports": "off",
 		},
 	},
 ]);

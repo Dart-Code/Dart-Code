@@ -109,6 +109,7 @@ jobs:
 
     env:
       RUN_TESTS: ${{ needs.build_exclusions.outputs.run_tests }}
+      INCLUDE_COVERAGE: ${{ needs.build_exclusions.outputs.run_tests == 'true' && matrix.build-version == 'stable' && matrix.bot != 'flutter_repo' }}
       # Both dart* and misc bots need the standalone Dart SDK.
       NEEDS_DART: ${{ needs.build_exclusions.outputs.run_tests == 'true' && (startsWith(matrix.bot, 'dart') || matrix.bot == 'misc') }}
       # Both flutter* (except flutter_snap, which installs via snap) and misc bots need the Flutter SDK.
@@ -298,9 +299,9 @@ jobs:
         if: matrix.os != 'windows-latest'
         run: ps -x
 
-      - name: npm run test:with-coverage
+      - name: Run tests
         if: env.RUN_TESTS == 'true'
-        run: npm run test:with-coverage
+        run: "${{ env.INCLUDE_COVERAGE == 'true' && 'npm run test:with-coverage' || 'npm test' }}"
         env:
           CI: true
           ELECTRON_NO_ATTACH_CONSOLE: 1
@@ -338,7 +339,7 @@ jobs:
 
       - name: Store coverage
         uses: actions/upload-artifact@v7
-        if: success() && matrix.build-version == 'stable'
+        if: success() && env.INCLUDE_COVERAGE == 'true'
         with:
           name: coverage-${{ matrix.build-version }}-${{ matrix.os }}-${{ matrix.bot }}
           path: coverage

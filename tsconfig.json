@@ -29,6 +29,7 @@
 		"extensions/dart/out",
 		"extensions/flutter/out",
 		"src/test/test_projects",
+		"build",
 		"eslint.config.js",
 		"webpack.config.js"
 		// tsconfig.build.json excludes additional paths
