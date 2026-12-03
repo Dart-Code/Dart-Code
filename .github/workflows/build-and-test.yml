@@ -28,12 +28,13 @@ jobs:
   build_exclusions:
 
     permissions:
-      contents: none
+      contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       excludes: ${{ join(steps.*.outputs.excludes) }}
-      run_tests: ${{ github.event_name != 'merge_group' }}
+      run_build: ${{ steps.docs_check.outputs.docs_only != 'true' }}
+      run_tests: ${{ github.event_name != 'merge_group' && steps.docs_check.outputs.docs_only != 'true' }}
       check_links: ${{ github.event_name != 'merge_group' }}
     steps:
       - id: no_exclude
@@ -70,6 +71,24 @@ jobs:
         # ubuntu-latest), which will just run lint/build/grammar tests, and let the full Linux
         # stable suite run once on the combined push to master.
         run: echo 'excludes=[{"build-version":"beta"},{"os":"windows-latest"},{"os":"macos-latest"},{"bot":"flutter_debug"},{"bot":"flutter_debug_chrome"},{"bot":"flutter_test_debug"},{"bot":"dart_web_debug"},{"bot":"flutter_repo"},{"bot":"dart_debug"},{"bot":"dart"},{"bot":"flutter"},{"bot":"flutter_snap"},{"bot":"dart-antigravity"},{"bot":"dart_debug-antigravity"}]' >> $GITHUB_OUTPUT
+      - name: Checkout PR merge commit
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+
+      - id: docs_check
+        name: Check if PR is docs-only
+        if: github.event_name == 'pull_request'
+        # Skip the build/test matrix on PRs that only touch top-level Markdown files, docs/, or
+        # extension README/CHANGELOG files (while still running Check Links and Merge Guard).
+        # Non-PR events (push, merge_group, schedule, workflow_dispatch, tags) skip this step
+        # so docs_only != 'true' and builds run normally (also required by release.yml on master).
+        run: |
+          files=$(git diff --name-only --no-renames HEAD^1 HEAD)
+          if [ -n "$files" ] && ! echo "$files" | grep -qvE '^(docs/.*\.md|[^/]+\.md|extensions/[^/]+/(README|CHANGELOG)\.md)$'; then
+            echo "docs_only=true" >> "$GITHUB_OUTPUT"
+          fi
 
   build:
 
@@ -77,6 +96,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     needs: build_exclusions
+    if: needs.build_exclusions.outputs.run_build == 'true'
 
     strategy:
       fail-fast: false
@@ -410,16 +430,17 @@ jobs:
     permissions:
       contents: none
     name: Merge Guard
-    needs: build
+    needs: [build_exclusions, build]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      # Fail if the build check did not pass.
+      # Fail if build_exclusions did not succeed, or if build did not succeed (allowing
+      # build to be skipped only when build_exclusions intentionally disabled it, e.g. docs-only PRs).
       - name: Check results
-        if: needs.build.result != 'success'
+        if: needs.build_exclusions.result != 'success' || (needs.build.result != 'success' && !(needs.build_exclusions.outputs.run_build != 'true' && needs.build.result == 'skipped'))
         run: |
-          echo "::error title=Merge Guard::One or more build jobs did not succeed (${{ needs.build.result }})."
+          echo "::error title=Merge Guard::Build checks did not succeed (build_exclusions=${{ needs.build_exclusions.result }}, build=${{ needs.build.result }}, run_build=${{ needs.build_exclusions.outputs.run_build }})."
           exit 1
 
   merge_artifacts:
