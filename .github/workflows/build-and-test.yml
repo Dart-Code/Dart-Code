@@ -17,6 +17,11 @@ on:
      - cron: '50 1 * * 1'
   workflow_dispatch:
 
+concurrency:
+  # Cancel superseded runs on pull_request events only; non-PR runs use a unique run_id and never cancel.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
 
 
