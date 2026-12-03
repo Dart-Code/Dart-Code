@@ -31,7 +31,7 @@ export function getExperiments(logger: Logger, workspaceContext: WorkspaceContex
 
 class Experiment {
 	private readonly randomNumber: number;
-	constructor(protected readonly logger: Logger, protected readonly workspaceContext: WorkspaceContext, private readonly context: Context, private readonly id: string, private readonly currentPercent: number) {
+	constructor(protected readonly logger: Logger, protected readonly workspaceContext: WorkspaceContext, context: Context, id: string, private readonly currentPercent: number) {
 		// If this is the first time we've seen this experiment, generate a random number
 		// from 1-100.
 		if (clearAllExperiments) {

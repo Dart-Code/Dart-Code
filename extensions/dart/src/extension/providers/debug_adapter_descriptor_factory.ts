@@ -1,7 +1,5 @@
 import * as path from "path";
 import { DebugAdapterDescriptor, DebugAdapterDescriptorFactory, DebugAdapterExecutable, DebugAdapterExecutableOptions, DebugSession } from "vscode";
-import { DartCapabilities } from "../../../../../src/shared/capabilities/dart";
-import { FlutterCapabilities } from "../../../../../src/shared/capabilities/flutter";
 import { dartVMPath, debugAdapterPath, executableNames, flutterPath } from "../../../../../src/shared/constants";
 import { DebuggerType } from "../../../../../src/shared/enums";
 import { DartSdks, Logger } from "../../../../../src/shared/interfaces";
@@ -10,11 +8,10 @@ import { Context } from "../../../../../src/shared/vscode/workspace";
 import { WorkspaceContext } from "../../../../../src/shared/workspace";
 import { Analytics } from "../analytics";
 import { config } from "../config";
-import { KnownExperiments } from "../experiments";
 import { getToolEnv } from "../utils/processes";
 
 export class DartDebugAdapterDescriptorFactory implements DebugAdapterDescriptorFactory {
-	constructor(private readonly analytics: Analytics, private readonly sdks: DartSdks, private readonly logger: Logger, private readonly extensionContext: Context, private readonly dartCapabilities: DartCapabilities, private readonly flutterCapabilities: FlutterCapabilities, private readonly workspaceContext: WorkspaceContext, private readonly experiments: KnownExperiments) { }
+	constructor(private readonly analytics: Analytics, private readonly sdks: DartSdks, private readonly logger: Logger, private readonly extensionContext: Context, private readonly workspaceContext: WorkspaceContext) { }
 
 	public createDebugAdapterDescriptor(session: DebugSession): DebugAdapterDescriptor {
 		return this.descriptorForType(session.configuration.debuggerType as DebuggerType, !!session.configuration.noDebug);

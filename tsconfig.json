@@ -12,6 +12,7 @@
 		"sourceMap": true,
 		"rootDir": ".",
 		"strict": true,
+		"noUnusedLocals": true,
 		"skipLibCheck": true,
 		"types": [
 			"node"

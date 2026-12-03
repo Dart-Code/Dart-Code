@@ -1,14 +1,18 @@
 import * as path from "path";
 import * as vs from "vscode";
+import { IAmDisposable } from "../../../../../src/shared/interfaces";
+import { disposeAll } from "../../../../../src/shared/utils";
 import { fsPath } from "../../../../../src/shared/utils/fs";
 import { Context } from "../../../../../src/shared/vscode/workspace";
 import { ExtensionRecommentations } from "./recommendations";
 
 const arbExtensionIdentifier = "Google.arb-editor";
 
-export class ArbExtensionRecommentation {
+export class ArbExtensionRecommentation implements IAmDisposable {
+	private readonly disposables: IAmDisposable[] = [];
+
 	constructor(private readonly recommendations: ExtensionRecommentations, private readonly context: Context) {
-		context.subscriptions.push(vs.window.onDidChangeActiveTextEditor((e) => this.maybePrompt(e?.document)));
+		this.disposables.push(vs.window.onDidChangeActiveTextEditor((e) => this.maybePrompt(e?.document)));
 	}
 
 	private hasShownPromptThisSession = false;
@@ -35,5 +39,9 @@ export class ArbExtensionRecommentation {
 			message: "The Google ARB Editor extension can provide validation and completion for ARB files.",
 		});
 
+	}
+
+	public dispose(): void {
+		disposeAll(this.disposables);
 	}
 }

@@ -59,7 +59,6 @@ describe("helpers", () => {
 			privateApi.debugCommands,
 			privateApi.testCoordinator,
 			[],
-			privateApi.dartCapabilities,
 		);
 		const onWillStopSession = sb.stub();
 		dc.currentTrackers.push({ onWillStopSession });
@@ -134,7 +133,6 @@ describe("helpers", () => {
 			privateApi.debugCommands,
 			privateApi.testCoordinator,
 			[],
-			privateApi.dartCapabilities,
 		);
 		dc.defaultTimeout = 500;
 		defer("Stop adapter if still alive", () => dc.stopAdapter());

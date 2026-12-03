@@ -8,10 +8,8 @@ import { promptToReloadExtension } from "../utils";
 import { ArbExtensionRecommentation } from "./arb";
 
 export class ExtensionRecommentations {
-	private readonly arb: ArbExtensionRecommentation;
-
 	constructor(private readonly logger: Logger, private readonly analytics: Analytics, private readonly context: Context) {
-		this.arb = new ArbExtensionRecommentation(this, context);
+		context.subscriptions.push(new ArbExtensionRecommentation(this, context));
 	}
 
 	public async promptToInstallFlutterExtension(): Promise<boolean> {

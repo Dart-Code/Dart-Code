@@ -1,6 +1,5 @@
 import * as path from "path";
 import { CancellationToken, CompletionContext, CompletionItem, CompletionItemKind, CompletionItemProvider, CompletionList, Position, SnippetString, TextDocument, Uri } from "vscode";
-import { DartCapabilities } from "../../../../../src/shared/capabilities/dart";
 import { createMarkdownString, extensionPath, readJson } from "../../../../../src/shared/vscode/extension_utils";
 import { config } from "../config";
 
@@ -9,7 +8,7 @@ export class SnippetCompletionItemProvider implements CompletionItemProvider {
 	private readonly filename: string;
 	private readonly shouldRender: (uri: Uri) => boolean;
 
-	constructor(private readonly dartCapabilities: DartCapabilities, filename: string, shouldRender: (uri: Uri) => boolean) {
+	constructor(filename: string, shouldRender: (uri: Uri) => boolean) {
 		this.filename = filename;
 		this.shouldRender = shouldRender;
 	}

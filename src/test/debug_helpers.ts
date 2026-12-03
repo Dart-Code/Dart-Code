@@ -115,7 +115,6 @@ export function createDebugClient(debuggerType: DebuggerType) {
 			privateApi.debugCommands,
 			privateApi.testCoordinator,
 			trackerFactories,
-			privateApi.dartCapabilities,
 		)
 		: undefined;
 	if (!dc)

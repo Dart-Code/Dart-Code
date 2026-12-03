@@ -9,8 +9,8 @@ export class McpTools implements IAmDisposable {
 	private readonly disposables: IAmDisposable[] = [];
 
 	constructor(
-		private readonly dartCapabilities: DartCapabilities,
-		private readonly dartToolingDaemon: DartToolingDaemon | undefined,
+		dartCapabilities: DartCapabilities,
+		dartToolingDaemon: DartToolingDaemon | undefined,
 	) {
 		this.disposables.push(vs.lm.registerTool("get_dart_tooling_daemon_dtd_uri", {
 			invoke: async () => {

@@ -363,9 +363,9 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 	context.subscriptions.push(addSdkToPathCommands);
 	const projectFinder = new ProjectFinder(logger, util.getExcludedFolders);
 	const pubApi = new PubApi(webClient);
-	const pubGlobal = new PubGlobal(logger, dartCapabilities, extContext, sdks, pubApi);
+	const pubGlobal = new PubGlobal(logger, extContext, sdks, pubApi);
 	const sdkCommands = new SdkCommands(logger, extContext, workspaceContext, dartCapabilities);
-	const dartCommands = new DartCommands(logger, extContext, workspaceContext, sdkUtils, pubGlobal, dartCapabilities, analytics);
+	const dartCommands = new DartCommands(logger, extContext, workspaceContext, sdkUtils, dartCapabilities, analytics);
 	const flutterCommands = new FlutterCommands(logger, extContext, workspaceContext, sdkUtils, dartCapabilities, flutterCapabilities, deviceManager, analytics);
 	const packageCommands = new PackageCommands(logger, extContext, workspaceContext, dartCapabilities);
 	const addDependencyCommand = new AddDependencyCommand(logger, extContext, workspaceContext, dartCapabilities, pubApi, analytics);
@@ -481,13 +481,13 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 	dartToolingDaemon?.debugCommandsCompleter.resolve(debugCommands);
 
 	// Task handlers.
-	context.subscriptions.push(vs.tasks.registerTaskProvider(DartTaskProvider.type, new DartTaskProvider(logger, context, sdks, dartCapabilities)));
+	context.subscriptions.push(vs.tasks.registerTaskProvider(DartTaskProvider.type, new DartTaskProvider(logger, context, sdks)));
 	if (workspaceContext.hasAnyFlutterProjects)
 		context.subscriptions.push(vs.tasks.registerTaskProvider(FlutterTaskProvider.type, new FlutterTaskProvider(logger, context, sdks, flutterCapabilities)));
 
 	// Snippets are language-specific
-	context.subscriptions.push(vs.languages.registerCompletionItemProvider(DART_MODE, new SnippetCompletionItemProvider(dartCapabilities, "snippets/dart.json", () => true)));
-	context.subscriptions.push(vs.languages.registerCompletionItemProvider(DART_MODE, new SnippetCompletionItemProvider(dartCapabilities, "snippets/flutter.json", (uri) => util.isInsideFlutterProject(uri))));
+	context.subscriptions.push(vs.languages.registerCompletionItemProvider(DART_MODE, new SnippetCompletionItemProvider("snippets/dart.json", () => true)));
+	context.subscriptions.push(vs.languages.registerCompletionItemProvider(DART_MODE, new SnippetCompletionItemProvider("snippets/flutter.json", (uri) => util.isInsideFlutterProject(uri))));
 
 	context.subscriptions.push(DartLanguageConfiguration.register(DART_LANGUAGE));
 
@@ -554,7 +554,7 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 	context.subscriptions.push(vs.debug.registerDebugAdapterTrackerFactory("dart", debugLogger));
 	const trackerFactories = [globalEvaluationContext, hexFormatter, forcedDebugMode, forcedAnsiColors, forcedSingleThread, removeErrorShowUser, launchStatus, defaultExceptionPauseMode, debugLogger];
 
-	const debugAdapterDescriptorFactory = new DartDebugAdapterDescriptorFactory(analytics, sdks, logger, extContext, dartCapabilities, flutterCapabilities, workspaceContext, experiments);
+	const debugAdapterDescriptorFactory = new DartDebugAdapterDescriptorFactory(analytics, sdks, logger, extContext, workspaceContext);
 	context.subscriptions.push(vs.debug.registerDebugAdapterDescriptorFactory("dart", debugAdapterDescriptorFactory));
 	// Also the providers for the initial configs.
 	const initialDebugProvider = new InitialLaunchJsonDebugConfigProvider(logger, workspaceContext);
@@ -577,7 +577,7 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 	context.subscriptions.push(vs.workspace.onDidChangeConfiguration((e) => debouncedHandleConfigurationChange(e)));
 
 	// Wire up handling of On-Save handlers.
-	const hotReloadOnSaveHandler = new HotReloadOnSaveHandler(debugCommands, flutterCapabilities);
+	const hotReloadOnSaveHandler = new HotReloadOnSaveHandler();
 	context.subscriptions.push(hotReloadOnSaveHandler);
 	if (workspaceContext.hasAnyFlutterProjects && sdks.flutter) {
 		context.subscriptions.push(new GenerateLocalizationsOnSaveHandler());
