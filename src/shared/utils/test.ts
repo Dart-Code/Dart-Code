@@ -245,7 +245,6 @@ const testFilterLongOptions = [
 	"--exclude-tag",
 ];
 const testFilterShortOptions = ["-n", "-N", "-t", "-x"];
-const testShardLongOptions = ["--total-shards", "--shard-index"];
 
 function matchesLongOption(arg: string, option: string): boolean {
 	return arg === option || arg.startsWith(`${option}=`);
@@ -253,12 +252,9 @@ function matchesLongOption(arg: string, option: string): boolean {
 
 /**
  * Returns whether the given `dart test` / `flutter test` CLI arguments filter tests within a suite
- * (by name, tag, or within-suite sharding), stopping at `--`.
+ * (by name or tag), stopping at `--`.
  */
 export function hasTestFilter(args: string[]): boolean {
-	let hasSharding = false;
-	let hasShardBySuite = false;
-
 	for (const arg of args) {
 		if (arg === "--")
 			break;
@@ -272,12 +268,7 @@ export function hasTestFilter(args: string[]): boolean {
 			|| testFilterShortOptions.some((option) => arg.startsWith(option))
 		)
 			return true;
-
-		if (testShardLongOptions.some((option) => matchesLongOption(arg, option)))
-			hasSharding = true;
-		else if (arg === "--shard-by-suite")
-			hasShardBySuite = true;
 	}
 
-	return hasSharding && !hasShardBySuite;
+	return false;
 }

@@ -507,11 +507,11 @@ describe("dart test debugger", () => {
 			assert.equal(selective2.suite.node.children.includes(selective2.resultTest), true);
 		});
 
-		it("respects alternate name, tag, and within-suite sharding filters from toolArgs, args, and dart.testAdditionalArgs", async () => {
+		it("respects alternate name and tag filters from toolArgs, args, and dart.testAdditionalArgs", async () => {
 			const filterCases: Array<[string, { args?: string[]; toolArgs?: string[]; testAdditionalArgs?: string[] }]> = [
 				["toolArgs -n", { toolArgs: ["-n", "smoke"] }],
 				["args --tags", { args: ["test/selective2_test.dart", "--tags", "smoke"] }],
-				["testAdditionalArgs --total-shards=", { testAdditionalArgs: ["--total-shards=2", "--shard-index=0"] }],
+				["testAdditionalArgs --exclude-tags=", { testAdditionalArgs: ["--exclude-tags=slow"] }],
 			];
 			for (const [index, [label, options]] of filterCases.entries()) {
 				if (index > 0)
@@ -538,33 +538,6 @@ describe("dart test debugger", () => {
 				privateApi.testModel.suiteDone("session-2", fsPath(helloWorldTestSelective2File));
 				assert.equal(selective2.suite.node.children.includes(selective2.resultTest), true, label);
 			}
-		});
-
-		it("treats --shard-by-suite without other filters as a whole-suite run, but preserves dynamic tests when combined with another filter", async () => {
-			const selective1 = registerSuiteWithTests(fsPath(helloWorldTestSelective1File));
-			await getResolvedDebugConfiguration({
-				args: ["--total-shards", "2", "--shard-index", "0", "--shard-by-suite"],
-				cwd: fsPath(helloWorldFolder),
-				program: fsPath(helloWorldTestSelective1File),
-			});
-
-			assert.equal(selective1.suite.isRunningWholeSuite, true);
-			assert.equal(selective1.resultTest.isPotentiallyDeleted, true);
-			privateApi.testModel.suiteDone("session-1", fsPath(helloWorldTestSelective1File));
-			assert.equal(selective1.suite.node.children.includes(selective1.resultTest), false);
-
-			await clearTestTree();
-			const selective1WithTag = registerSuiteWithTests(fsPath(helloWorldTestSelective1File));
-			await getResolvedDebugConfiguration({
-				args: ["--total-shards", "2", "--shard-index", "0", "--shard-by-suite", "--tags", "smoke"],
-				cwd: fsPath(helloWorldFolder),
-				program: fsPath(helloWorldTestSelective1File),
-			});
-
-			assert.equal(selective1WithTag.suite.isRunningWholeSuite, false);
-			assert.equal(selective1WithTag.resultTest.isPotentiallyDeleted, false);
-			privateApi.testModel.suiteDone("session-2", fsPath(helloWorldTestSelective1File));
-			assert.equal(selective1WithTag.suite.node.children.includes(selective1WithTag.resultTest), true);
 		});
 
 		it("ignores filter-like tokens after -- when flagging suites", async () => {

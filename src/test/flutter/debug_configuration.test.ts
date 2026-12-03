@@ -402,7 +402,7 @@ describe("flutter test debugger", () => {
 		}
 
 		it("respects test filters from dart.flutterTestAdditionalArgs when flagging suites", async () => {
-			for (const [index, filterArgs] of [["--tags", "smoke"], ["--total-shards=2", "--shard-index=0"]].entries()) {
+			for (const [index, filterArgs] of [["--tags", "smoke"], ["--plain-name=smoke"]].entries()) {
 				if (index > 0)
 					await clearTestTree();
 				await setConfigForTest("dart", "flutterTestAdditionalArgs", filterArgs);
