@@ -360,4 +360,28 @@ describe("hasTestFilter", () => {
 		])
 			assert.equal(hasTestFilter(args), true, `Expected true for ${JSON.stringify(args)}`);
 	});
+
+	it("respects flutter run options when allowFlutterRunArgs is enabled", () => {
+		for (const args of [
+			["-t", "test/widget_test.dart"],
+			["-ttest/widget_test.dart"],
+			["-t=test/widget_test.dart"],
+			["--target", "-n"],
+			["--dart-entrypoint-args", "--tags", "--dart-entrypoint-args", "smoke"],
+			["-a", "--name", "-a", "foo"],
+			["--dart-entrypoint-args=--tags"],
+			["-a--tags"],
+		])
+			assert.equal(hasTestFilter(args, { allowFlutterRunArgs: true }), false, `Expected false for ${JSON.stringify(args)}`);
+
+		for (const args of [
+			["--tags", "smoke"],
+			["-t", "test/widget_test.dart", "--tags", "smoke"],
+			["--dart-entrypoint-args", "--", "--tags", "smoke"],
+			["-a", "-a", "--name", "foo"],
+			["--plain-name=foo"],
+			["-x", "slow"],
+		])
+			assert.equal(hasTestFilter(args, { allowFlutterRunArgs: true }), true, `Expected true for ${JSON.stringify(args)}`);
+	});
 });

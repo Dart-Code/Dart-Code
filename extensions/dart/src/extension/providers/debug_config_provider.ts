@@ -102,7 +102,9 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 			return null; // null means open launch.json.
 		}
 
-		const argsHaveTestFilter = (!!debugConfig.programQuery) || hasTestFilter((debugConfig.toolArgs ?? []).concat(debugConfig.args ?? []));
+		// Used by selectDebuggerType to decide whether a runTestsOnDevice launch can stay on `flutter run`,
+		// so allow `flutter run`-specific flags such as `-t` (`--target`) and `-a`/`--dart-entrypoint-args`.
+		const argsHaveTestFilter = (!!debugConfig.programQuery) || hasTestFilter((debugConfig.toolArgs ?? []).concat(debugConfig.args ?? []), { allowFlutterRunArgs: true });
 		const isTest = !!debugConfig.program && isTestFileOrFolder(debugConfig.program);
 		const { debuggerType, projectRoot } = this.selectDebuggerType(debugConfig, argsHaveTestFilter, isTest, logger);
 		const isFlutter = debuggerType === DebuggerType.Flutter || debuggerType === DebuggerType.FlutterTest;
