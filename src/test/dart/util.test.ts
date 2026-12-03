@@ -298,8 +298,8 @@ describe("hasTestFilter", () => {
 		for (const args of [
 			[],
 			["--reporter", "expanded", "-r", "json", "-j", "4", "-p", "vm", "-c", "kernel", "-P", "ci", "--timeout", "1d", "--no-pub", "--no-retry", "--no-test-assets", "--track-widget-creation", "--test-randomize-ordering-seed", "random"],
-			["--dart-define", "FOO=--name", "--dart-define=FOO=-t"],
-			["--names", "foo", "--plain-names", "foo", "--tag-other", "bar", "test/foo_test.dart"],
+			["--dart-define", "FOO=--name"],
+			["--names", "foo", "--plain-names", "foo", "-t", "test/widget_test.dart", "--tags", "smoke", "--exclude-tags", "slow", "test/foo_test.dart"],
 		])
 			assert.equal(hasTestFilter(args), false, `Expected false for ${JSON.stringify(args)}`);
 	});
@@ -323,65 +323,19 @@ describe("hasTestFilter", () => {
 			assert.equal(hasTestFilter(args), true, `Expected true for ${JSON.stringify(args)}`);
 	});
 
-	it("returns true for tag filter flags", () => {
-		for (const args of [
-			["--tags", "smoke"],
-			["--tags=smoke"],
-			["--tag", "smoke"],
-			["--tag=smoke"],
-			["-t", "smoke"],
-			["-tsmoke"],
-			["-t=smoke"],
-			["--exclude-tags", "slow"],
-			["--exclude-tags=slow"],
-			["--exclude-tag", "slow"],
-			["--exclude-tag=slow"],
-			["-x", "slow"],
-			["-xslow"],
-			["-x=slow"],
-		])
-			assert.equal(hasTestFilter(args), true, `Expected true for ${JSON.stringify(args)}`);
-	});
-
 	it("stops parsing flags at --", () => {
 		for (const args of [
 			["--", "--name", "foo"],
+			["--", "--plain-name=foo"],
 			["--", "-n", "foo"],
-			["--", "--tags", "smoke"],
-			["--", "-t", "smoke"],
-			["--", "--exclude-tags", "slow"],
-			["--", "-x", "slow"],
+			["--", "-N", "foo"],
 		])
 			assert.equal(hasTestFilter(args), false, `Expected false for ${JSON.stringify(args)}`);
 
 		for (const args of [
 			["--name", "--"],
-			["--tags", "--"],
+			["-n", "--"],
 		])
 			assert.equal(hasTestFilter(args), true, `Expected true for ${JSON.stringify(args)}`);
-	});
-
-	it("respects flutter run options when allowFlutterRunArgs is enabled", () => {
-		for (const args of [
-			["-t", "test/widget_test.dart"],
-			["-ttest/widget_test.dart"],
-			["-t=test/widget_test.dart"],
-			["--target", "-n"],
-			["--dart-entrypoint-args", "--tags", "--dart-entrypoint-args", "smoke"],
-			["-a", "--name", "-a", "foo"],
-			["--dart-entrypoint-args=--tags"],
-			["-a--tags"],
-		])
-			assert.equal(hasTestFilter(args, { allowFlutterRunArgs: true }), false, `Expected false for ${JSON.stringify(args)}`);
-
-		for (const args of [
-			["--tags", "smoke"],
-			["-t", "test/widget_test.dart", "--tags", "smoke"],
-			["--dart-entrypoint-args", "--", "--tags", "smoke"],
-			["-a", "-a", "--name", "foo"],
-			["--plain-name=foo"],
-			["-x", "slow"],
-		])
-			assert.equal(hasTestFilter(args, { allowFlutterRunArgs: true }), true, `Expected true for ${JSON.stringify(args)}`);
 	});
 });

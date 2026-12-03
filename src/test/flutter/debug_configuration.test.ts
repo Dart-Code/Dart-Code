@@ -313,7 +313,7 @@ describe("flutter test debugger", () => {
 		it("when runTestsOnDevice is set with CLI test filter flags", async () => {
 			const showWarningMessage = sb.stub(vs.window, "showWarningMessage").resolves(undefined);
 
-			for (const toolArgs of [["--tags", "smoke"], ["--plain-name=some"]]) {
+			for (const toolArgs of [["--name=some"], ["--plain-name=some"]]) {
 				showWarningMessage.resetHistory();
 				const filteredConfig = await getResolvedDebugConfiguration({
 					deviceId: flutterTestDeviceId,
@@ -326,20 +326,17 @@ describe("flutter test debugger", () => {
 				assert.ok(showWarningMessage.calledOnceWithExactly("Running with 'flutter test' as 'runTestsOnDevice' is not supported for individual tests."));
 			}
 
-			for (const [label, extraConfig] of [
-				["-- toolArgs passthrough", { args: ["--", "--tags", "smoke"] }],
+			const passthroughCases: Array<[string, { args?: string[]; toolArgs?: string[] }]> = [
+				["-- passthrough", { args: ["--", "--name", "some"] }],
 				["flutter run -t target shorthand", { toolArgs: ["-t", "test/widget_test.dart"] }],
-				["--dart-entrypoint-args flag-shaped value", { toolArgs: ["--dart-entrypoint-args", "--tags", "--dart-entrypoint-args", "smoke"] }],
-				["-a flag-shaped entrypoint value", { toolArgs: ["-a", "--name", "-a", "foo"] }],
-			] as const) {
+			];
+			for (const [label, extraConfig] of passthroughCases) {
 				showWarningMessage.resetHistory();
 				const passthroughConfig = await getResolvedDebugConfiguration({
 					...extraConfig,
-					args: "args" in extraConfig ? [...extraConfig.args] : undefined,
 					deviceId: flutterTestDeviceId,
 					program: fsPath(flutterTestMainFile),
 					runTestsOnDevice: true,
-					toolArgs: "toolArgs" in extraConfig ? [...extraConfig.toolArgs] : undefined,
 				});
 				assert.ok(passthroughConfig, label);
 				assert.equal(passthroughConfig.debuggerType, DebuggerType.Flutter, label);
@@ -411,7 +408,7 @@ describe("flutter test debugger", () => {
 		}
 
 		it("respects test filters from dart.flutterTestAdditionalArgs when flagging suites", async () => {
-			for (const [index, filterArgs] of [["-t", "smoke"], ["--plain-name=smoke"]].entries()) {
+			for (const [index, filterArgs] of [["--name=smoke"], ["--plain-name=smoke"]].entries()) {
 				if (index > 0)
 					await clearTestTree();
 				await setConfigForTest("dart", "flutterTestAdditionalArgs", filterArgs);

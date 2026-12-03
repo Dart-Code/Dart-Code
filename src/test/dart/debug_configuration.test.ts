@@ -507,11 +507,11 @@ describe("dart test debugger", () => {
 			assert.equal(selective2.suite.node.children.includes(selective2.resultTest), true);
 		});
 
-		it("respects alternate name and tag filters from toolArgs, args, and dart.testAdditionalArgs", async () => {
+		it("respects alternate name filters from toolArgs, args, and dart.testAdditionalArgs", async () => {
 			const filterCases: Array<[string, { args?: string[]; toolArgs?: string[]; testAdditionalArgs?: string[] }]> = [
 				["toolArgs -n", { toolArgs: ["-n", "smoke"] }],
-				["args --tags", { args: ["test/selective2_test.dart", "--tags", "smoke"] }],
-				["testAdditionalArgs --exclude-tags=", { testAdditionalArgs: ["--exclude-tags=slow"] }],
+				["args --plain-name=", { args: ["test/selective2_test.dart", "--plain-name=smoke"] }],
+				["testAdditionalArgs -N", { testAdditionalArgs: ["-N", "smoke"] }],
 			];
 			for (const [index, [label, options]] of filterCases.entries()) {
 				if (index > 0)
@@ -543,7 +543,7 @@ describe("dart test debugger", () => {
 		it("ignores filter-like tokens after -- when flagging suites", async () => {
 			const selective1 = registerSuiteWithTests(fsPath(helloWorldTestSelective1File));
 			await getResolvedDebugConfiguration({
-				args: ["--", "--tags", "smoke"],
+				args: ["--", "--name", "smoke"],
 				cwd: fsPath(helloWorldFolder),
 				program: fsPath(helloWorldTestSelective1File),
 			});

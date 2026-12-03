@@ -102,9 +102,7 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 			return null; // null means open launch.json.
 		}
 
-		// Used by selectDebuggerType to decide whether a runTestsOnDevice launch can stay on `flutter run`,
-		// so allow `flutter run`-specific flags such as `-t` (`--target`) and `-a`/`--dart-entrypoint-args`.
-		const argsHaveTestFilter = (!!debugConfig.programQuery) || hasTestFilter((debugConfig.toolArgs ?? []).concat(debugConfig.args ?? []), { allowFlutterRunArgs: true });
+		const argsHaveTestFilter = (!!debugConfig.programQuery) || hasTestFilter((debugConfig.toolArgs ?? []).concat(debugConfig.args ?? []));
 		const isTest = !!debugConfig.program && isTestFileOrFolder(debugConfig.program);
 		const { debuggerType, projectRoot } = this.selectDebuggerType(debugConfig, argsHaveTestFilter, isTest, logger);
 		const isFlutter = debuggerType === DebuggerType.Flutter || debuggerType === DebuggerType.FlutterTest;
@@ -435,13 +433,13 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 						debuggerType = DebuggerType.FlutterTest;
 					} else if (debugConfig.runTestsOnDevice && argsHaveTestFilter) {
 						// TODO: Remove argsHaveTestFilter now that "flutter test" supports running tests on device (integration tests).
-						// Non-integration tests set to run on device but have a test filter will also have
+						// Non-integration tests set to run on device but have a test name filter will also have
 						// to run with "flutter test".
 						void vs.window.showWarningMessage("Running with 'flutter test' as 'runTestsOnDevice' is not supported for individual tests.");
 						logger.info(`runTestsOnDevice is set but args have test filter so will still use Flutter`);
 						debuggerType = DebuggerType.FlutterTest;
 					} else if (debugConfig.runTestsOnDevice) {
-						// Anything else (eg. Non-integration tests without a test filter) is allowed to
+						// Anything else (eg. Non-integration tests without a test name filter) is allowed to
 						// run on a device if specified.
 						logger.info(`runTestsOnDevice is set, so will use Flutter instead of FlutterTest`);
 					} else {

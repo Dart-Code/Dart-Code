@@ -239,45 +239,23 @@ const testFilterLongOptions = [
 	"--name",
 	"--plain-name",
 	"--pname",
-	"--tags",
-	"--tag",
-	"--exclude-tags",
-	"--exclude-tag",
 ];
-const testFilterShortOptions = ["-n", "-N", "-t", "-x"];
+const testFilterShortOptions = ["-n", "-N"];
 
 function matchesLongOption(arg: string, option: string): boolean {
 	return arg === option || arg.startsWith(`${option}=`);
 }
 
 /**
- * Returns whether the given `dart test` / `flutter test` CLI arguments filter tests within a suite
- * (by name or tag), stopping at `--`.
- *
- * When `allowFlutterRunArgs` is `true` (used when deciding whether a `runTestsOnDevice` launch
- * can stay on `flutter run`), `-t` is treated as `flutter run`'s `--target` option rather than
- * `flutter test`'s `--tags` shorthand (use `--tags` for an unambiguous tag filter), and values
- * of `-a` / `--dart-entrypoint-args` are skipped so flag-shaped entrypoint arguments are not
- * mistaken for test filters.
+ * Returns whether the given `dart test` / `flutter test` CLI arguments contain a test name filter,
+ * stopping at `--`.
  */
-export function hasTestFilter(args: string[], { allowFlutterRunArgs = false }: { allowFlutterRunArgs?: boolean } = {}): boolean {
-	for (let i = 0; i < args.length; i++) {
-		const arg = args[i];
+export function hasTestFilter(args: string[]): boolean {
+	for (const arg of args) {
 		if (arg === "--")
 			break;
 
-		if (allowFlutterRunArgs) {
-			// In `flutter run`, `-a`/`--dart-entrypoint-args` forwards the next token to `main(args)`
-			// (which may look like a test filter flag), and `-t` is `--target` rather than `--tags`.
-			if (arg === "-a" || arg === "--dart-entrypoint-args" || arg === "-t" || arg === "--target") {
-				i++;
-				continue;
-			}
-			if (arg.startsWith("-t"))
-				continue;
-		}
-
-		// In Dart's package:args, short value-taking options (-n, -N, -t, -x) accept both
+		// In Dart's package:args, short value-taking options (-n, -N) accept both
 		// space-separated (`-n foo`) and attached (`-nfoo` / `-n=foo`) values, and cannot appear
 		// inside collapsed boolean flag clusters, so `startsWith(option)` matches all valid forms
 		// without matching long `--...` flags.
