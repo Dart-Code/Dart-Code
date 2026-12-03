@@ -3,9 +3,10 @@ import * as path from "path";
 import * as sinon from "sinon";
 import * as vs from "vscode";
 import { DebuggerType, VmServiceExtension } from "../../shared/enums";
+import { TestSource } from "../../shared/test/test_model";
 import { fsPath } from "../../shared/utils/fs";
 import { flutterTestDeviceId, startFakeDebugSession } from "../debug_helpers";
-import { activate, ensureArrayContainsArray, flutterHelloWorldFolder, flutterHelloWorldMainFile, flutterIntegrationTestFile, flutterTestDriverTestFile, flutterTestMainFile, getAttachConfiguration, getResolvedDebugConfiguration, privateApi, sb, setConfigForTest } from "../helpers";
+import { activate, clearTestTree, defer, ensureArrayContainsArray, flutterHelloWorldFolder, flutterHelloWorldMainFile, flutterIntegrationTestFile, flutterTestDriverTestFile, flutterTestMainFile, flutterTestSelective1File, flutterTestSelective2File, getAttachConfiguration, getResolvedDebugConfiguration, privateApi, sb, setConfigForTest } from "../helpers";
 import { androidEmulator, emulatedAndroidMobile, emulatediOSMobile } from "./flutter_test_devices";
 
 describe(`flutter run debugger`, () => {
@@ -309,6 +310,40 @@ describe("flutter test debugger", () => {
 			ensureArrayContainsArray(integrationConfig.toolArgs!, ["-d", emulatedAndroidMobile.id]);
 		});
 
+		it("when runTestsOnDevice is set with CLI test filter flags", async () => {
+			const showWarningMessage = sb.stub(vs.window, "showWarningMessage").resolves(undefined);
+
+			for (const toolArgs of [["--name=some"], ["--plain-name=some"]]) {
+				showWarningMessage.resetHistory();
+				const filteredConfig = await getResolvedDebugConfiguration({
+					deviceId: flutterTestDeviceId,
+					program: fsPath(flutterTestMainFile),
+					runTestsOnDevice: true,
+					toolArgs,
+				});
+				assert.ok(filteredConfig);
+				assert.equal(filteredConfig.debuggerType, DebuggerType.FlutterTest);
+				assert.ok(showWarningMessage.calledOnceWithExactly("Running with 'flutter test' as 'runTestsOnDevice' is not supported for individual tests."));
+			}
+
+			const passthroughCases: Array<[string, { args?: string[]; toolArgs?: string[] }]> = [
+				["-- passthrough", { args: ["--", "--name", "some"] }],
+				["flutter run -t target shorthand", { toolArgs: ["-t", "test/widget_test.dart"] }],
+			];
+			for (const [label, extraConfig] of passthroughCases) {
+				showWarningMessage.resetHistory();
+				const passthroughConfig = await getResolvedDebugConfiguration({
+					...extraConfig,
+					deviceId: flutterTestDeviceId,
+					program: fsPath(flutterTestMainFile),
+					runTestsOnDevice: true,
+				});
+				assert.ok(passthroughConfig, label);
+				assert.equal(passthroughConfig.debuggerType, DebuggerType.Flutter, label);
+				assert.ok(showWarningMessage.notCalled, label);
+			}
+		});
+
 		it("for test_driver tests with 0, >1, uninitialised, and valid instrumented apps", async () => {
 			const showErrorMessage = sb.stub(vs.window, "showErrorMessage").resolves(undefined);
 
@@ -354,6 +389,48 @@ describe("flutter test debugger", () => {
 			assert.ok(validAppConfig);
 			assert.ok(customRequest.calledOnceWithExactly("hotRestart"));
 			assert.equal(validAppConfig.env?.VM_SERVICE_URL, "ws://127.0.0.1:8181/ws");
+		});
+	});
+
+	describe("flags test suite starts", () => {
+		beforeEach("clear test tree", async () => {
+			await clearTestTree();
+			defer("clear test tree", () => clearTestTree());
+		});
+
+		function registerSuiteWithTests(suitePath: string) {
+			const model = privateApi.testModel;
+			const suite = model.suiteDiscovered(undefined, suitePath);
+			const outlineTest = model.testDiscovered("init-outline", suitePath, TestSource.Outline, 1, "outline test", undefined, suitePath, undefined, undefined);
+			const resultTest = model.testDiscovered("init-result", suitePath, TestSource.Result, 2, "result test", undefined, suitePath, undefined, undefined, true);
+			model.testDone("init-result", suitePath, 2, "success", undefined);
+			return { suite, outlineTest, resultTest };
+		}
+
+		it("respects test filters from dart.flutterTestAdditionalArgs when flagging suites", async () => {
+			for (const [index, filterArgs] of [["--name=smoke"], ["--plain-name=smoke"]].entries()) {
+				if (index > 0)
+					await clearTestTree();
+				await setConfigForTest("dart", "flutterTestAdditionalArgs", filterArgs);
+				const selective1 = registerSuiteWithTests(fsPath(flutterTestSelective1File));
+				const selective2 = registerSuiteWithTests(fsPath(flutterTestSelective2File));
+
+				await getResolvedDebugConfiguration({
+					additionalTestPaths: [fsPath(flutterTestSelective2File)],
+					args: ["test/selective2_test.dart"],
+					cwd: fsPath(flutterHelloWorldFolder),
+					program: fsPath(flutterTestSelective1File),
+				});
+
+				for (const entry of [selective1, selective2]) {
+					assert.equal(entry.suite.isRunningWholeSuite, false);
+					assert.equal(entry.resultTest.isStale, true);
+					assert.equal(entry.resultTest.isPotentiallyDeleted, false);
+				}
+
+				privateApi.testModel.suiteDone("session-2", fsPath(flutterTestSelective2File));
+				assert.equal(selective2.suite.node.children.includes(selective2.resultTest), true);
+			}
 		});
 	});
 });

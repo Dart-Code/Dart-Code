@@ -14,7 +14,7 @@ import { SuiteData, TestModel } from "../../../../../src/shared/test/test_model"
 import { getPackageTestCapabilitiesForDartProject } from "../../../../../src/shared/test/version";
 import { isWebDevice } from "../../../../../src/shared/utils";
 import { findCommonAncestorFolder, forceWindowsDriveLetterToUppercase, fsPath, isFlutterProjectFolder, isWithinPath, isWithinPathOrEqual } from "../../../../../src/shared/utils/fs";
-import { getProgramPath } from "../../../../../src/shared/utils/test";
+import { getProgramPath, hasTestFilter } from "../../../../../src/shared/utils/test";
 import { FlutterDeviceManager } from "../../../../../src/shared/vscode/device_manager";
 import { getActiveRealFileEditor } from "../../../../../src/shared/vscode/editors";
 import { hasFlutterExtension } from "../../../../../src/shared/vscode/extension_utils";
@@ -26,7 +26,7 @@ import { config, ResourceConfig } from "../config";
 import { PubGlobal } from "../pub/global";
 import { WebDev } from "../pub/webdev";
 import { DevToolsManager } from "../sdk/dev_tools/manager";
-import { ensureDebugLaunchUniqueId, getExcludedFolders, hasTestFilter, insertSessionName, isTestFileOrFolder, isTestFolder, isValidEntryFile, projectCanUsePackageTest } from "../utils";
+import { ensureDebugLaunchUniqueId, getExcludedFolders, insertSessionName, isTestFileOrFolder, isTestFolder, isValidEntryFile, projectCanUsePackageTest } from "../utils";
 import { getGlobalFlutterArgs, getToolEnv } from "../utils/processes";
 
 export class DebugConfigProvider implements DebugConfigurationProvider {

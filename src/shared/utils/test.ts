@@ -234,3 +234,37 @@ export function isSetupOrTeardownTestName(testName: string | undefined): boolean
 	const trimmed = testName?.trim();
 	return !!(trimmed && (trimmed.startsWith("(setUp") || trimmed.startsWith("(tearDown")) && trimmed.endsWith(")"));
 }
+
+const testFilterLongOptions = [
+	"--name",
+	"--plain-name",
+	"--pname",
+];
+const testFilterShortOptions = ["-n", "-N"];
+
+function matchesLongOption(arg: string, option: string): boolean {
+	return arg === option || arg.startsWith(`${option}=`);
+}
+
+/**
+ * Returns whether the given `dart test` / `flutter test` CLI arguments contain a test name filter,
+ * stopping at `--`.
+ */
+export function hasTestFilter(args: string[]): boolean {
+	for (const arg of args) {
+		if (arg === "--")
+			break;
+
+		// In Dart's package:args, short value-taking options (-n, -N) accept both
+		// space-separated (`-n foo`) and attached (`-nfoo` / `-n=foo`) values, and cannot appear
+		// inside collapsed boolean flag clusters, so `startsWith(option)` matches all valid forms
+		// without matching long `--...` flags.
+		if (
+			testFilterLongOptions.some((option) => matchesLongOption(arg, option))
+			|| testFilterShortOptions.some((option) => arg.startsWith(option))
+		)
+			return true;
+	}
+
+	return false;
+}

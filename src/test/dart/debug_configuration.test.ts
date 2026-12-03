@@ -506,6 +506,53 @@ describe("dart test debugger", () => {
 			privateApi.testModel.suiteDone("session-2", fsPath(helloWorldTestSelective2File));
 			assert.equal(selective2.suite.node.children.includes(selective2.resultTest), true);
 		});
+
+		it("respects alternate name filters from toolArgs, args, and dart.testAdditionalArgs", async () => {
+			const filterCases: Array<[string, { args?: string[]; toolArgs?: string[]; testAdditionalArgs?: string[] }]> = [
+				["toolArgs -n", { toolArgs: ["-n", "smoke"] }],
+				["args --plain-name=", { args: ["test/selective2_test.dart", "--plain-name=smoke"] }],
+				["testAdditionalArgs -N", { testAdditionalArgs: ["-N", "smoke"] }],
+			];
+			for (const [index, [label, options]] of filterCases.entries()) {
+				if (index > 0)
+					await clearTestTree();
+				await setConfigForTest("dart", "testAdditionalArgs", options.testAdditionalArgs);
+
+				const selective1 = registerSuiteWithTests(fsPath(helloWorldTestSelective1File));
+				const selective2 = registerSuiteWithTests(fsPath(helloWorldTestSelective2File));
+
+				await getResolvedDebugConfiguration({
+					additionalTestPaths: [fsPath(helloWorldTestSelective2File)],
+					args: options.args ?? ["test/selective2_test.dart"],
+					cwd: fsPath(helloWorldFolder),
+					program: fsPath(helloWorldTestSelective1File),
+					toolArgs: options.toolArgs,
+				});
+
+				for (const entry of [selective1, selective2]) {
+					assert.equal(entry.suite.isRunningWholeSuite, false, label);
+					assert.equal(entry.resultTest.isStale, true, label);
+					assert.equal(entry.resultTest.isPotentiallyDeleted, false, label);
+				}
+
+				privateApi.testModel.suiteDone("session-2", fsPath(helloWorldTestSelective2File));
+				assert.equal(selective2.suite.node.children.includes(selective2.resultTest), true, label);
+			}
+		});
+
+		it("ignores filter-like tokens after -- when flagging suites", async () => {
+			const selective1 = registerSuiteWithTests(fsPath(helloWorldTestSelective1File));
+			await getResolvedDebugConfiguration({
+				args: ["--", "--name", "smoke"],
+				cwd: fsPath(helloWorldFolder),
+				program: fsPath(helloWorldTestSelective1File),
+			});
+
+			assert.equal(selective1.suite.isRunningWholeSuite, true);
+			assert.equal(selective1.resultTest.isPotentiallyDeleted, true);
+			privateApi.testModel.suiteDone("session-1", fsPath(helloWorldTestSelective1File));
+			assert.equal(selective1.suite.node.children.includes(selective1.resultTest), false);
+		});
 	});
 });
 

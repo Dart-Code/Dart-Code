@@ -7,6 +7,7 @@ import { isLinux, isWin, isWSL } from "../../shared/constants";
 import { escapeDartString, generateTestNameFromFileName, isDartSdkFromFlutter, pubVersionIsAtLeast, versionIsAtLeast } from "../../shared/utils";
 import { arrayContainsArray } from "../../shared/utils/array";
 import { fsPath, homeRelativePath, isWithinPath, isWithinPathOrEqual } from "../../shared/utils/fs";
+import { hasTestFilter } from "../../shared/utils/test";
 import { resolvePaths } from "../../shared/vscode/utils";
 import { emptyFile, everythingFile, flutterEmptyFile, flutterHelloWorldFolder, flutterHelloWorldMainFile, helloWorldFolder, helloWorldMainFile, repoRoot, sb } from "../helpers";
 
@@ -270,5 +271,52 @@ describe("isWSL", () => {
 		const second = isWSL();
 		assert.equal(second, first);
 		assert.equal(readFileSyncSpy.callCount, 0);
+	});
+});
+
+describe("hasTestFilter", () => {
+	it("returns false for empty args and non-filter flags", () => {
+		for (const args of [
+			[],
+			["--reporter", "expanded", "-r", "json", "-j", "4", "-p", "vm", "-c", "kernel", "-P", "ci", "--timeout", "1d", "--no-pub", "--no-retry", "--no-test-assets", "--track-widget-creation", "--test-randomize-ordering-seed", "random"],
+			["--dart-define", "FOO=--name"],
+			["--names", "foo", "--plain-names", "foo", "-t", "test/widget_test.dart", "--tags", "smoke", "--exclude-tags", "slow", "test/foo_test.dart"],
+		])
+			assert.equal(hasTestFilter(args), false, `Expected false for ${JSON.stringify(args)}`);
+	});
+
+	it("returns true for name filter flags", () => {
+		for (const args of [
+			["--name", "foo"],
+			["--name=foo"],
+			["--name="],
+			["--pname", "foo"],
+			["--pname=foo"],
+			["--plain-name", "foo"],
+			["--plain-name=foo"],
+			["-n", "foo"],
+			["-nfoo"],
+			["-n=foo"],
+			["-N", "foo"],
+			["-Nfoo"],
+			["-N=foo"],
+		])
+			assert.equal(hasTestFilter(args), true, `Expected true for ${JSON.stringify(args)}`);
+	});
+
+	it("stops parsing flags at --", () => {
+		for (const args of [
+			["--", "--name", "foo"],
+			["--", "--plain-name=foo"],
+			["--", "-n", "foo"],
+			["--", "-N", "foo"],
+		])
+			assert.equal(hasTestFilter(args), false, `Expected false for ${JSON.stringify(args)}`);
+
+		for (const args of [
+			["--name", "--"],
+			["-n", "--"],
+		])
+			assert.equal(hasTestFilter(args), true, `Expected true for ${JSON.stringify(args)}`);
 	});
 });
