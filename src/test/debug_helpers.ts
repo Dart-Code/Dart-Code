@@ -13,6 +13,7 @@ import { escapeRegExp, withTimeout } from "../shared/utils";
 import { fsPath } from "../shared/utils/fs";
 import { TestOutlineInfo, TestOutlineVisitor } from "../shared/utils/outline";
 import { DartDebugClient } from "./dart_debug_client";
+import { ILocation, IPartialLocation } from "./debug_client_ms";
 import { currentTestName, defer, delay, fakeCancellationToken, findSuiteNode, getExpectedOutline, getLaunchConfiguration, logger, openFile, privateApi, sb, testProjectsFolder, watchPromise } from "./helpers";
 
 // Use || so an empty FLUTTER_TEST_DEVICE_ID environment variable still falls back to "flutter-tester".
@@ -520,5 +521,249 @@ export async function ensureServiceExtensionValue(id: VmServiceExtension, expect
 
 export function sdkPathForFile(file: string) {
 	return path.join(privateApi.workspaceContext.sdks.dart, isWin ? file.replace(/\//g, "\\") : file);
+}
+
+export interface SharedDebugSessionOptions {
+	debuggerType: DebuggerType;
+	script: Uri;
+	extraConfiguration?: Record<string, unknown>;
+	onClient?: (dc: DartDebugClient) => void;
+	waitForReady?: (dc: DartDebugClient) => Promise<void>;
+	afterTerminate?: () => Promise<void>;
+}
+
+/**
+ * Creates a Mocha helper that shares a single launched debug session across selected `it()` tests.
+ */
+export function createSharedDebugSession(options: SharedDebugSessionOptions) {
+	let dc: DartDebugClient | undefined;
+	let ranCurrentTest = false;
+	let isPaused = false;
+	let pendingReload: Promise<void> | undefined;
+	const breakpointFiles = new Set<string>();
+	const outputByCategory = new Map<string, string>();
+	let allOutput = "";
+	const ownedTests = new Set<Mocha.Test>();
+	const tests: Array<{ title: string; fn: Mocha.AsyncFunc; runLast?: boolean }> = [];
+
+	function resetState() {
+		dc = undefined;
+		isPaused = false;
+		pendingReload = undefined;
+		breakpointFiles.clear();
+		outputByCategory.clear();
+		allOutput = "";
+	}
+
+	async function discard(testResult?: "failed" | "passed" | "pending") {
+		const currentDc = dc;
+		resetState();
+		if (!currentDc)
+			return;
+		try {
+			await terminateAndCleanupDebugClient(currentDc, options.debuggerType, testResult);
+		} finally {
+			await options.afterTerminate?.();
+		}
+	}
+
+	async function ensureRunning(): Promise<DartDebugClient> {
+		if (dc && !dc.hasTerminated) {
+			options.onClient?.(dc);
+			return dc;
+		}
+		if (dc?.hasTerminated)
+			await discard("failed");
+
+		if (privateApi && privateApi.debugSessions.length > 0) {
+			privateApi.logger.warn(`Some debug sessions are already running before test started:`);
+			for (const debugSession of privateApi.debugSessions)
+				privateApi.logger.warn(`  Session: ${debugSession.session.name}`);
+			privateApi.logger.warn(`Resetting to avoid them affecting future tests`);
+			privateApi.debugSessions.length = 0;
+		}
+
+		const client = createDebugClient(options.debuggerType, { autoCleanup: false });
+		resetState();
+		dc = client;
+		options.onClient?.(client);
+
+		client.on("output", (event: DebugProtocol.OutputEvent) => {
+			const category = event.body.category ?? "console";
+			outputByCategory.set(category, (outputByCategory.get(category) ?? "") + event.body.output);
+			allOutput += event.body.output;
+		});
+		client.on("stopped", (event: DebugProtocol.StoppedEvent) => {
+			if (event.body?.reason !== "entry")
+				isPaused = true;
+		});
+		client.on("continued", () => { isPaused = false; });
+		client.on("terminated", () => { isPaused = false; });
+		client.currentTrackers.push({
+			onWillReceiveMessage: (msg: { command?: string; arguments?: { source?: { path?: string }; breakpoints?: unknown[] } }) => {
+				if (msg.command === "continue")
+					isPaused = false;
+				else if (msg.command === "setBreakpoints" && msg.arguments?.source?.path) {
+					if (msg.arguments.breakpoints?.length)
+						breakpointFiles.add(msg.arguments.source.path);
+					else
+						breakpointFiles.delete(msg.arguments.source.path);
+				}
+			},
+		});
+
+		try {
+			const config = await startDebugger(client, options.script, options.extraConfiguration);
+			const launchPromises: Array<Promise<unknown>> = [
+				client.configurationSequence(),
+				client.launch(config),
+			];
+			if (options.waitForReady)
+				launchPromises.push(options.waitForReady(client));
+			await waitAllThrowIfTerminates(client, ...launchPromises);
+		} catch (e) {
+			await discard("failed");
+			throw e;
+		}
+
+		return client;
+	}
+
+	async function cleanupAfterTest(state?: "failed" | "passed" | "pending") {
+		const ran = ranCurrentTest;
+		ranCurrentTest = false;
+		if (!dc || !ran)
+			return;
+		if ((state !== "passed" && state !== "pending") || dc.hasTerminated) {
+			await discard(state);
+			return;
+		}
+		try {
+			if (breakpointFiles.size > 0) {
+				const files = [...breakpointFiles];
+				breakpointFiles.clear();
+				const currentDc = dc;
+				await waitAllThrowIfTerminates(
+					currentDc,
+					Promise.all(files.map((filePath) => currentDc.setBreakpointsRequest({
+						breakpoints: [],
+						source: { path: filePath },
+					}))),
+				);
+			}
+			const reload = pendingReload;
+			pendingReload = undefined;
+			const actions: Array<Promise<unknown>> = [];
+			if (isPaused)
+				actions.push(dc.resume());
+			if (reload)
+				actions.push(reload);
+			if (actions.length > 0)
+				await waitAllThrowIfTerminates(dc, ...actions);
+		} catch (e) {
+			await discard("failed");
+			throw e;
+		}
+	}
+
+	return {
+		async assertOutputContains(category: string | undefined, text: string): Promise<void> {
+			const currentDc = await ensureRunning();
+			const lf = text.replace(/\r/g, "");
+			const crlf = lf.replace(/\n/g, "\r\n");
+			const buffered = category ? (outputByCategory.get(category) ?? "") : allOutput;
+			if (buffered.includes(lf) || buffered.includes(crlf))
+				return;
+			await currentDc.assertOutputContains(category, text);
+		},
+		hitBreakpoint(location: Omit<ILocation, "verified">, expectedStopLocation?: IPartialLocation): Promise<void> {
+			if (!location.path)
+				throw new Error("hitBreakpoint requires location.path");
+			return this.hitBreakpoints(location.path, [{ column: location.column, line: location.line }], expectedStopLocation ?? location);
+		},
+		async hitBreakpoints(sourcePath: string, breakpoints: DebugProtocol.SourceBreakpoint[], expectedStopLocation: IPartialLocation): Promise<void> {
+			const currentDc = await ensureRunning();
+			if (isPaused)
+				throw new Error("Cannot trigger reload while debuggee is still paused from a previous breakpoint");
+			if (pendingReload) {
+				const previousReload = pendingReload;
+				pendingReload = undefined;
+				await waitAllThrowIfTerminates(currentDc, previousReload);
+			}
+			await currentDc.setBreakpointsRequest({
+				breakpoints,
+				source: { path: sourcePath },
+			});
+			const reload = currentDc.hotReload();
+			void reload.catch(() => undefined);
+			pendingReload = reload;
+
+			const stop = currentDc.assertStoppedLocation("breakpoint", expectedStopLocation);
+			void stop.catch(() => undefined);
+			await waitAllThrowIfTerminates(
+				currentDc,
+				Promise.race([
+					reload.then(() => new Promise<never>(() => { /* wait for stop */ })),
+					stop,
+				]),
+			);
+		},
+		it(title: string, fn: Mocha.AsyncFunc, { runLast }: { runLast?: boolean } = {}): void {
+			tests.push({ fn, runLast, title });
+		},
+		ownsTest(test?: Mocha.Test): boolean {
+			return !!test && ownedTests.has(test);
+		},
+		registerTests(): void {
+			describe("shared session", () => {
+				afterEach("clean up shared debug session", async function () {
+					await cleanupAfterTest(this.currentTest?.state);
+				});
+				after("terminate shared debug session", () => discard("passed"));
+
+				const ordered = [...tests.filter((t) => !t.runLast), ...tests.filter((t) => t.runLast)];
+				for (const entry of ordered) {
+					const mochaTest = it(entry.title, async function () {
+						ranCurrentTest = true;
+						await ensureRunning();
+						await entry.fn.call(this);
+					});
+					ownedTests.add(mochaTest);
+				}
+			});
+		},
+		async resume(): Promise<void> {
+			if (!dc || dc.hasTerminated)
+				throw new Error("Cannot resume because no shared debug session is running");
+			const reload = pendingReload;
+			pendingReload = undefined;
+			await waitAllThrowIfTerminates(dc, dc.resume(), ...(reload ? [reload] : []));
+		},
+		async terminate(): Promise<void> {
+			const currentDc = dc;
+			resetState();
+			if (!currentDc)
+				return;
+			let testResult: "passed" | "failed" = "passed";
+			try {
+				if (!currentDc.hasTerminated) {
+					await waitAllThrowIfTerminates(
+						currentDc,
+						currentDc.waitForEvent("terminated"),
+						currentDc.terminateRequest(),
+					);
+				}
+			} catch (e) {
+				testResult = "failed";
+				throw e;
+			} finally {
+				try {
+					await terminateAndCleanupDebugClient(currentDc, options.debuggerType, testResult);
+				} finally {
+					await options.afterTerminate?.();
+				}
+			}
+		},
+	};
 }
 

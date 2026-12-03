@@ -440,25 +440,29 @@ export class DartDebugClient extends DebugClient {
 		return result.body;
 	}
 
-	public assertOutputContains(category: string | undefined, text: string): Promise<DebugProtocol.OutputEvent> {
+	public assertOutputContains(category: string | string[] | undefined, text: string | string[]): Promise<DebugProtocol.OutputEvent> {
+		const categories = category === undefined ? undefined : Array.isArray(category) ? category : [category];
+		const texts = Array.isArray(text) ? text : [text];
+		const needles = texts.flatMap((t) => {
+			const lf = t.replace(/\r/g, "");
+			return [lf, lf.replace(/\n/g, "\r\n")];
+		});
 		let output = "";
 		let cleanup = () => { };
-		const textLF = text.replace(/\r/g, "");
-		const textCRLF = textLF.replace(/\n/g, "\r\n");
 		return withTimeout(
 			new Promise<DebugProtocol.OutputEvent>((resolve) => {
-				function handleOutput(event: DebugProtocol.OutputEvent) {
-					if (!category || (event.body.category ?? "console") === category) {
+				const handleOutput = (event: DebugProtocol.OutputEvent) => {
+					if (!categories || categories.includes(event.body.category ?? "console")) {
 						output += event.body.output;
-						if (output.includes(textLF) || output.includes(textCRLF)) {
+						if (needles.some((needle) => output.includes(needle))) {
 							resolve(event);
 						}
 					}
-				}
+				};
 				cleanup = () => this.removeListener("output", handleOutput);
 				this.on("output", handleOutput);
 			}),
-			() => `Didn't find text "${text}" in ${category}\nGot: ${output}`,
+			() => `Didn't find text "${texts.join('" or "')}" in ${categories?.join("/")}\nGot: ${output}`,
 		).finally(() => cleanup());
 	}
 
@@ -552,29 +556,8 @@ export class DartDebugClient extends DebugClient {
 	public async waitForHotReload(): Promise<void> {
 		// We might get the text in either stderr or stdout depending on
 		// whether an error occurred during reassemble.
-		let stdout = "";
-		let stderr = "";
-		let cleanup = () => { };
-		await withTimeout(
-			new Promise<void>((resolve) => {
-				const handleOutput = (event: DebugProtocol.OutputEvent) => {
-					const category = event.body.category ?? "console";
-					if (category === "stdout")
-						stdout += event.body.output;
-					else if (category === "stderr")
-						stderr += event.body.output;
-					else
-						return;
-
-					// TODO: Remove "Restarted" checks when web isn't doing restarts for reloads.
-					if (stdout.includes("Reloaded") || stderr.includes("Reloaded") || stdout.includes("Restarted") || stderr.includes("Restarted"))
-						resolve();
-				};
-				cleanup = () => this.removeListener("output", handleOutput);
-				this.on("output", handleOutput);
-			}),
-			() => `Didn't find hot reload/restart output in stdout or stderr\nGot stdout: ${stdout}\nGot stderr: ${stderr}`,
-		).finally(() => cleanup());
+		// TODO: Remove "Restarted" when web isn't doing restarts for reloads.
+		await this.assertOutputContains(["stdout", "stderr"], ["Reloaded", "Restarted"]);
 	}
 
 	public async hotReload(): Promise<void> {

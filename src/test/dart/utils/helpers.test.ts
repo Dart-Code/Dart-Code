@@ -13,7 +13,7 @@ import { disposeAll } from "../../../shared/utils";
 import { fsPath } from "../../../shared/utils/fs";
 import { waitFor } from "../../../shared/utils/promises";
 import { DartDebugClient, isProcessAlive, killProcessTree } from "../../dart_debug_client";
-import { CleanableDebugClient, terminateAndCleanupDebugClient } from "../../debug_helpers";
+import { CleanableDebugClient, terminateAndCleanupDebugClient, TerminatableDebugClient, waitAllThrowIfTerminates } from "../../debug_helpers";
 import { activate, activateWithoutAnalysis, closeAllOpenFiles, closeFile, currentDoc, currentEditor, customScriptExt, defer, delay, documentEol, emptyFile, ext, fileSafeCurrentTestName, forceDocumentCloseEvents, getFileSafeTestName, getPackages, getRandomTempFolder, helloWorldMainFile, logger, openFile, privateApi, runDeferredFunctions, sb, shouldDeleteTestLog, tryDelete } from "../../helpers";
 
 describe("helpers", () => {
@@ -580,6 +580,65 @@ describe("terminateAndCleanupDebugClient", () => {
 
 		assert.equal(dc.stopAdapter.calledOnce, true);
 		assert.equal(warnSpy.calledWith(stopError), true);
+	});
+});
+
+describe("waitAllThrowIfTerminates", () => {
+	function createFakeTerminatableDebugClient() {
+		const emitter = new EventEmitter();
+		const client: TerminatableDebugClient & { emitTerminated: () => void; listenerCount: (event: string) => number } = {
+			emitTerminated: () => {
+				client.hasTerminated = true;
+				emitter.emit("terminated");
+			},
+			hasTerminated: false,
+			listenerCount: (event: string) => emitter.listenerCount(event),
+			once: (event: "terminated", listener: () => void) => emitter.once(event, listener),
+			removeListener: (event: "terminated", listener: () => void) => emitter.removeListener(event, listener),
+		};
+		return client;
+	}
+
+	it("removes its terminated listener after promises settle", async () => {
+		const dc = createFakeTerminatableDebugClient();
+
+		await waitAllThrowIfTerminates(dc, Promise.resolve("ok"));
+		assert.equal(dc.listenerCount("terminated"), 0);
+
+		await assert.rejects(
+			() => waitAllThrowIfTerminates(dc, Promise.reject(new Error("boom"))),
+			/boom/,
+		);
+		assert.equal(dc.listenerCount("terminated"), 0);
+	});
+
+	it("resolves cleanly when awaited promises finish within the 500ms grace period after terminated fires", async () => {
+		const dc = createFakeTerminatableDebugClient();
+
+		let resolveAction!: () => void;
+		const waitPromise = waitAllThrowIfTerminates(dc, new Promise<void>((resolve) => {
+			resolveAction = resolve;
+		}));
+		dc.emitTerminated();
+		await delay(50);
+		resolveAction();
+
+		await waitPromise;
+		assert.equal(dc.listenerCount("terminated"), 0);
+	});
+
+	it("rejects when terminated fires while awaited promises remain pending", async () => {
+		const dc = createFakeTerminatableDebugClient();
+
+		const waitPromise = waitAllThrowIfTerminates(dc, new Promise<void>(() => { /* intentionally never resolves */ }));
+		await delay(10);
+		dc.emitTerminated();
+
+		await assert.rejects(
+			() => waitPromise,
+			/Terminated while waiting for other promises!/,
+		);
+		assert.equal(dc.listenerCount("terminated"), 0);
 	});
 });
 
