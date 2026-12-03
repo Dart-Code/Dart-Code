@@ -366,6 +366,103 @@ describe("SharedDebugSession", () => {
 		await session.endTest("passed");
 		await session.dispose();
 	});
+
+	it("coalesces concurrent ensureRunning() calls onto a single launch", async () => {
+		let resolveLaunch!: () => void;
+		let startCount = 0;
+		const { createdClients, session } = createHarness({
+			startClient: () => {
+				startCount++;
+				return new Promise((resolve) => {
+					resolveLaunch = () => resolve({} as DartVsCodeLaunchArgs & DebugProtocol.LaunchRequestArguments);
+				});
+			},
+		});
+
+		session.beginTest();
+		const p1 = session.ensureRunning();
+		const p2 = session.ensureRunning();
+
+		// Both concurrent callers should wait for launch to finish rather than returning early.
+		let p2Settled = false;
+		void p2.then(() => { p2Settled = true; });
+		await delay(20);
+		assert.equal(p2Settled, false);
+		assert.equal(startCount, 1);
+		assert.equal(createdClients.length, 1);
+
+		resolveLaunch();
+		const [dc1, dc2] = await Promise.all([p1, p2]);
+		assert.equal(dc1, dc2);
+		assert.equal(startCount, 1);
+
+		await session.endTest("passed");
+		await session.dispose();
+	});
+
+	it("does not carry over usedInCurrentTest to a subsequent test when beginTest() was skipped", async () => {
+		const { cleanupResults, createdClients, session } = createHarness();
+
+		session.beginTest();
+		const dc1 = await session.ensureRunning() as unknown as FakeDebugClient;
+		await session.endTest("passed");
+		assert.equal(createdClients.length, 1);
+		assert.equal(cleanupResults.length, 0);
+
+		// Simulate an earlier beforeEach skipping/throwing before beginTest() runs,
+		// followed by Mocha still invoking afterEach(endTest).
+		await session.endTest("failed");
+		assert.equal(cleanupResults.length, 0);
+
+		session.beginTest();
+		const dc2 = await session.ensureRunning();
+		assert.equal(dc2, dc1);
+		assert.equal(createdClients.length, 1);
+
+		await session.endTest("passed");
+		await session.dispose();
+	});
+
+	it("rejects reload when paused even if no pendingReload is active", async () => {
+		const { session } = createHarness();
+
+		session.beginTest();
+		const dc = await session.ensureRunning() as unknown as FakeDebugClient;
+		dc.emitDapEvent("stopped", { reason: "pause", threadId: 1 });
+
+		await assert.rejects(
+			() => session.reload(),
+			/Cannot trigger reload while debuggee is still paused/,
+		);
+
+		await session.endTest("failed");
+		await session.dispose();
+	});
+
+	it("fails resetToRunning promptly if the debug client terminates while clearing breakpoints", async () => {
+		const { cleanupResults, session } = createHarness();
+
+		session.beginTest();
+		const dc = await session.ensureRunning() as unknown as FakeDebugClient;
+		await dc.setBreakpointsRequest({
+			breakpoints: [{ line: 10 }],
+			source: { path: "/test/main.dart" },
+		});
+
+		dc.setBreakpointsRequest = () => {
+			dc.emitDapEvent("terminated");
+			return new Promise<DebugProtocol.SetBreakpointsResponse>(() => { /* hangs after crash */ });
+		};
+
+		await assert.rejects(
+			() => session.endTest("passed"),
+			/Terminated while waiting for other promises!/,
+		);
+		assert.equal(cleanupResults.length, 1);
+		assert.equal(cleanupResults[0].testResult, "failed");
+
+		await session.dispose();
+	});
 });
 
 describe("waitAllThrowIfTerminates", () => {
@@ -379,6 +476,23 @@ describe("waitAllThrowIfTerminates", () => {
 			() => waitAllThrowIfTerminates(dc, Promise.reject(new Error("boom"))),
 			/boom/,
 		);
+		assert.equal(dc.listenerCount("terminated"), 0);
+	});
+
+	it("resolves cleanly when awaited promises finish within the 500ms grace period after terminated fires", async () => {
+		const dc = new FakeDebugClient();
+
+		let resolveAction!: (value: string) => void;
+		const actionPromise = new Promise<string>((resolve) => {
+			resolveAction = resolve;
+		});
+
+		const waitPromise = waitAllThrowIfTerminates(dc, actionPromise);
+		dc.emitDapEvent("terminated");
+		await delay(50);
+		resolveAction("completed in time");
+
+		await waitPromise;
 		assert.equal(dc.listenerCount("terminated"), 0);
 	});
 

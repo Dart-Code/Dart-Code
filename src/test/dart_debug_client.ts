@@ -263,6 +263,7 @@ export class DartDebugClient extends DebugClient {
 
 	public start(port?: number): Promise<void> {
 		this.hasStarted = true;
+		this.hasTerminated = false;
 		this._isStopping = false;
 		this.stoppingAdapterPromise = undefined;
 		if (port)

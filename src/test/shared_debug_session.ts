@@ -47,6 +47,7 @@ function defaultResetExistingSessions(): void {
  */
 export class SharedDebugSession {
 	private dc?: DartDebugClient;
+	private startingPromise?: Promise<DartDebugClient>;
 	private usedInCurrentTest = false;
 	private isPaused = false;
 	private pendingReload?: Promise<void>;
@@ -71,9 +72,21 @@ export class SharedDebugSession {
 	public async ensureRunning(): Promise<DartDebugClient> {
 		this.usedInCurrentTest = true;
 
+		if (this.startingPromise)
+			return this.startingPromise;
+
 		if (this.dc && !this.dc.hasTerminated)
 			return this.dc;
 
+		this.startingPromise = this.launchSession();
+		try {
+			return await this.startingPromise;
+		} finally {
+			this.startingPromise = undefined;
+		}
+	}
+
+	private async launchSession(): Promise<DartDebugClient> {
 		if (this.dc?.hasTerminated)
 			await this.discardSession("failed");
 
@@ -138,8 +151,11 @@ export class SharedDebugSession {
 
 	/**
 	 * Sets a single breakpoint and reloads/restarts the shared session until it stops there.
+	 *
+	 * Unlike `DebugClient.hitBreakpoint`, this does not assert breakpoint verification metadata
+	 * (passing `verified` is disallowed via `Omit<ILocation, "verified">`).
 	 */
-	public hitBreakpoint(location: ILocation, expectedStopLocation?: IPartialLocation): Promise<DartDebugClient> {
+	public hitBreakpoint(location: Omit<ILocation, "verified">, expectedStopLocation?: IPartialLocation): Promise<DartDebugClient> {
 		if (!location.path)
 			throw new Error("SharedDebugSession.hitBreakpoint requires location.path");
 
@@ -176,11 +192,16 @@ export class SharedDebugSession {
 			// Keep pending on success so assertStoppedLocation controls completion.
 		}));
 
+		const stopPromise = dc.assertStoppedLocation("breakpoint", expectedStopLocation);
+		// Attach a no-op catch handler so if reloadFailed or termination rejects first,
+		// a later timeout from assertStoppedLocation does not become unhandled.
+		void stopPromise.catch(() => undefined);
+
 		await waitAllThrowIfTerminates(
 			dc,
 			Promise.race([
 				reloadFailed,
-				dc.assertStoppedLocation("breakpoint", expectedStopLocation),
+				stopPromise,
 			]),
 		);
 
@@ -254,9 +275,11 @@ export class SharedDebugSession {
 	 * Resets transient per-test state after a passing test, or discards the session on failure/retry.
 	 */
 	public async endTest(state?: "failed" | "passed" | "pending"): Promise<void> {
+		const usedInCurrentTest = this.usedInCurrentTest;
+		this.usedInCurrentTest = false;
 		this.removePerTestListeners();
 
-		if (!this.dc || !this.usedInCurrentTest)
+		if (!this.dc || !usedInCurrentTest)
 			return;
 
 		const didPassOrSkip = state === "passed" || state === "pending";
@@ -338,10 +361,10 @@ export class SharedDebugSession {
 	}
 
 	private async awaitPendingReloadIfUnpaused(dc: DartDebugClient): Promise<void> {
-		if (!this.pendingReload)
-			return;
 		if (this.isPaused)
 			throw new Error("Cannot trigger reload while debuggee is still paused from a previous breakpoint");
+		if (!this.pendingReload)
+			return;
 
 		const pendingReload = this.pendingReload;
 		this.pendingReload = undefined;
@@ -362,13 +385,17 @@ export class SharedDebugSession {
 	}
 
 	private async resetToRunning(dc: DartDebugClient): Promise<void> {
-		for (const sourcePath of [...this.touchedBreakpointSources]) {
-			await dc.setBreakpointsRequest({
-				breakpoints: [],
-				source: { path: sourcePath },
-			});
+		if (this.touchedBreakpointSources.size > 0) {
+			const sources = [...this.touchedBreakpointSources];
+			this.touchedBreakpointSources.clear();
+			await waitAllThrowIfTerminates(
+				dc,
+				Promise.all(sources.map((sourcePath) => dc.setBreakpointsRequest({
+					breakpoints: [],
+					source: { path: sourcePath },
+				}))),
+			);
 		}
-		this.touchedBreakpointSources.clear();
 
 		const pendingReload = this.pendingReload;
 		this.pendingReload = undefined;
