@@ -319,16 +319,23 @@ export async function activate(file?: vs.Uri | null, initialAnalysisTimeoutSecon
 	logger.info(`  ${Math.round((freeMem / totalMem) * 100)}% memory is available`);
 }
 
+const fetchedPackagePaths = new Set<string>();
+
 export async function getPackages(uri?: vs.Uri) {
 	await activateWithoutAnalysis(null);
-	if (!(uri || (vs.workspace.workspaceFolders?.length))) {
+	const targetUri = uri ?? vs.workspace.workspaceFolders?.[0]?.uri;
+	if (!targetUri) {
 		logger.error("Cannot getPackages because there is no workspace folder and no URI was supplied");
 		return;
 	}
+	const targetPath = fsPath(targetUri);
+	if (fetchedPackagePaths.has(targetPath))
+		return;
 	// It's not guaranteed that this will trigger new analysis, because we might already have all packages
 	// up-to-date, so just wait a bit.
-	await vs.commands.executeCommand("dart.getPackages", uri ?? vs.workspace.workspaceFolders![0].uri);
+	await vs.commands.executeCommand("dart.getPackages", targetUri);
 	await delay(100);
+	fetchedPackagePaths.add(targetPath);
 }
 
 function logOpenEditors() {
