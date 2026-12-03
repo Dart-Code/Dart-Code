@@ -151,9 +151,12 @@ jobs:
       - name: Set up Flutter ${{ matrix.build-version }}
         id: flutter
         if: env.NEEDS_FLUTTER == 'true'
-        uses: DanTup/gh-actions/setup-flutter@51af92c7aecf821c2de6ad59eb3d0bd503a33957
+        uses: DanTup/gh-actions/setup-flutter@cf2a6e8f8dd9f4abbd34b03088f3ccc13f866f08
         with:
           channel: ${{ matrix.build-version }}
+          # Benchmarks showed caching is faster on Linux (~19-20s vs ~36s archive),
+          # whereas Windows cache save/restore was slower than direct download+extract.
+          cache: ${{ matrix.os == 'ubuntu-latest' }}
 
       - name: Set up Dart ${{ matrix.build-version }}
         if: env.NEEDS_DART == 'true'
