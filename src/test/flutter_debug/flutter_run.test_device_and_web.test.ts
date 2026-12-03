@@ -8,21 +8,29 @@ import { waitFor } from "../../shared/utils/promises";
 import { DartDebugClient } from "../dart_debug_client";
 import { createDebugClient, ensureFrameCategories, ensureMapEntries, ensureNoVariable, ensureVariable, ensureVariableEvaluateName, ensureVariableWithIndex, flutterTestDeviceId, flutterTestDeviceIsWeb, isExternalPackage, isLocalPackage, isSdkFrame, isUserCode, killFlutterTester, startDebugger, waitAllThrowIfTerminates } from "../debug_helpers";
 import { activateWithoutAnalysis, deferUntilLast, delay, flutterHelloWorldBrokenFile, flutterHelloWorldGettersFile, flutterHelloWorldMainFile, flutterHelloWorldThrowInExternalPackageFile, flutterHelloWorldThrowInLocalPackageFile, flutterHelloWorldThrowInSdkFile, getDefinition, getPackages, myPackageFolder, openFile, positionOf, privateApi, setConfigForTest, uriFor, waitForResult, watchPromise } from "../helpers";
+import { useSharedDebugSession } from "../shared_debug_session";
 
 const deviceName = flutterTestDeviceIsWeb ? "Chrome" : "Flutter test device";
+
+/**
+ * If we restart too fast, things fail :-/
+ */
+const delayBeforeRestart = () => delay(500);
+
+async function waitForDevice(): Promise<void> {
+	// For web, the device doesn't show up immediately so we need to wait
+	// otherwise we will prompt to select a device when starting the debug
+	// session in the test. This is not required for flutter-tester as that
+	// bypasses the device check.
+	if (flutterTestDeviceIsWeb)
+		await waitFor(() => privateApi.deviceManager!.getDevice(flutterTestDeviceId));
+}
 
 describe(`flutter run debugger (launch on ${flutterTestDeviceId})`, () => {
 	before("get packages", () => getPackages());
 	beforeEach("activate flutterHelloWorldMainFile", () => activateWithoutAnalysis(flutterHelloWorldMainFile));
 
-	beforeEach("Wait for device to be available", async () => {
-		// For web, the device doesn't show up immediately so we need to wait
-		// otherwise we will prompt to select a device when starting the debug
-		// session in the test. This is not required for flutter-tester as that
-		// bypasses the device check.
-		if (flutterTestDeviceIsWeb)
-			await waitFor(() => privateApi.deviceManager!.getDevice(flutterTestDeviceId));
-	});
+	beforeEach("Wait for device to be available", waitForDevice);
 
 	let dc: DartDebugClient;
 	beforeEach("create debug client", () => {
@@ -41,9 +49,6 @@ describe(`flutter run debugger (launch on ${flutterTestDeviceId})`, () => {
 	beforeEach(() => {
 		deferUntilLast("Kill flutter_tester", () => watchPromise("Killing flutter_tester processes", killFlutterTester()));
 	});
-
-	/// If we restart too fast, things fail :-/
-	const delayBeforeRestart = () => delay(500);
 
 	it("does not stop at breakpoints and exposes only expected services in noDebug mode", async () => {
 		await openFile(flutterHelloWorldMainFile);
@@ -84,49 +89,6 @@ describe(`flutter run debugger (launch on ${flutterTestDeviceId})`, () => {
 		await waitForResult(() => privateApi.debugCommands.vmServices.serviceExtensionIsLoaded(VmServiceExtension.InspectorSelectMode) === false, "Inspector select mode unloaded");
 	});
 
-	it("runs, collects expected output, and exposes expected debugger services/extensions in debug mode and after a hot restart", async () => {
-		const config = await startDebugger(dc, flutterHelloWorldMainFile);
-		await waitAllThrowIfTerminates(dc,
-			dc.assertOutputContains("console", `Launching lib${path.sep}main.dart on ${deviceName} in debug mode...\n`),
-			dc.assertOutputContains("stdout", "Hello, world!"),
-			dc.assertOutputContains("console", "Logging from dart:developer!"),
-			dc.assertOutputContains("console", "<<end_of_long_line>>"),
-			dc.flutterAppStarted(),
-			dc.configurationSequence(),
-			dc.launch(config),
-		);
-
-		await waitForResult(() => privateApi.debugCommands.vmServices.serviceIsRegistered(VmService.HotReload) === true, "Hot reload registered");
-		await waitForResult(() => privateApi.debugCommands.vmServices.serviceExtensionIsLoaded(VmServiceExtension.DebugPaint) === true, "Debug paint loaded");
-		await waitForResult(() => privateApi.debugCommands.vmServices.serviceExtensionIsLoaded(VmServiceExtension.DebugBanner) === true, "Debug banner loaded");
-		await waitForResult(() => privateApi.debugCommands.vmServices.serviceExtensionIsLoaded(VmServiceExtension.InspectorSelectMode) === true, "Inspector select mode loaded");
-
-		await delayBeforeRestart();
-		await waitAllThrowIfTerminates(dc,
-			dc.assertOutputContains("stdout", "Restarted app"),
-			vs.commands.executeCommand("flutter.hotRestart") as Promise<void>,
-		);
-
-		await waitForResult(() => privateApi.debugCommands.vmServices.serviceIsRegistered(VmService.HotReload) === true, "Hot reload registered 2");
-		await waitForResult(() => privateApi.debugCommands.vmServices.serviceExtensionIsLoaded(VmServiceExtension.DebugPaint) === true, "Debug paint loaded 2");
-		await waitForResult(() => privateApi.debugCommands.vmServices.serviceExtensionIsLoaded(VmServiceExtension.DebugBanner) === true, "Debug banner loaded 2");
-		await waitForResult(() => privateApi.debugCommands.vmServices.serviceExtensionIsLoaded(VmServiceExtension.InspectorSelectMode) === true, "Inspector select mode loaded 2");
-
-		// Ensure we're still responsive after 1 second.
-		await delay(1000);
-		await dc.threadsRequest();
-
-		await waitAllThrowIfTerminates(dc,
-			dc.waitForEvent("terminated"),
-			dc.terminateRequest(),
-		);
-
-		await waitForResult(() => privateApi.debugCommands.vmServices.serviceIsRegistered(VmService.HotReload) === false, "Hot reload unregistered");
-		await waitForResult(() => privateApi.debugCommands.vmServices.serviceExtensionIsLoaded(VmServiceExtension.DebugPaint) === false, "Debug paint unloaded");
-		await waitForResult(() => privateApi.debugCommands.vmServices.serviceExtensionIsLoaded(VmServiceExtension.DebugBanner) === false, "Debug banner unloaded");
-		await waitForResult(() => privateApi.debugCommands.vmServices.serviceExtensionIsLoaded(VmServiceExtension.InspectorSelectMode) === false, "Inspector select mode unloaded");
-	});
-
 	it("can quit during a build", async () => {
 		const config = await startDebugger(dc, flutterHelloWorldMainFile);
 		const configSequence = dc.configurationSequence();
@@ -145,64 +107,6 @@ describe(`flutter run debugger (launch on ${flutterTestDeviceId})`, () => {
 			]),
 			new Promise((resolve, reject) => setTimeout(() => reject(new Error("Did not complete terminateRequest within 5s")), 5000)),
 		]);
-	});
-
-	const numReloads = 1;
-	it(`stops at a breakpoint after each reload (${numReloads})`, async () => {
-		await openFile(flutterHelloWorldMainFile);
-		const config = await startDebugger(dc, flutterHelloWorldMainFile);
-		const expectedLocation = {
-			line: positionOf("^// BREAKPOINT1").line, // positionOf is 0-based, and seems to want 1-based, BUT comment is on next line!
-			path: fsPath(flutterHelloWorldMainFile),
-		};
-		await watchPromise("stops_at_a_breakpoint->hitBreakpoint", dc.hitBreakpoint(config, expectedLocation));
-		const initialStack = await dc.getStack();
-		const initialFrames = initialStack.body.stackFrames;
-		// Web/Flutter have slightly different representations of this
-		// so allow either.
-		if (initialFrames[0].name.includes("."))
-			assert.equal(initialFrames[0].name, "MyHomePage.build");
-		else
-			assert.equal(initialFrames[0].name, "build");
-		dc.assertPath(initialFrames[0].source!.path, expectedLocation.path);
-		assert.equal(initialFrames[0].source!.name, "package:flutter_hello_world/main.dart");
-
-		await watchPromise("stops_at_a_breakpoint->resume", dc.resume());
-
-		// Add some invalid breakpoints because in the past they've caused us issues
-		// https://github.com/Dart-Code/Dart-Code/issues/1437.
-		// We need to also include expectedLocation since this overwrites all BPs.
-		await dc.setBreakpointsRequest({
-			breakpoints: [{ line: 0 }, expectedLocation],
-			source: { path: fsPath(flutterHelloWorldMainFile) },
-		});
-
-		// Reload and ensure we hit the breakpoint on each one.
-		for (let i = 0; i < numReloads; i++) {
-			await delay(2000); // TODO: Remove this attempt to see if reloading too fast is causing our flakes...
-			await waitAllThrowIfTerminates(dc,
-				watchPromise(`stops_at_a_breakpoint->reload:${i}->assertStoppedLocation:breakpoint`, dc.assertStoppedLocation("breakpoint", expectedLocation))
-					.then(async () => {
-						const reloadStack = await watchPromise(`stops_at_a_breakpoint->reload:${i}->getStack`, dc.getStack());
-						const reloadFrames = reloadStack.body.stackFrames;
-						// Web/Flutter have slightly different representations of this
-						// so allow either.
-						if (reloadFrames[0].name.includes("."))
-							assert.equal(reloadFrames[0].name, "MyHomePage.build");
-						else
-							assert.equal(reloadFrames[0].name, "build");
-						dc.assertPath(reloadFrames[0].source!.path, expectedLocation.path);
-						assert.equal(reloadFrames[0].source!.name, "package:flutter_hello_world/main.dart");
-					})
-					.then(() => watchPromise(`stops_at_a_breakpoint->reload:${i}->resume`, dc.resume())),
-				watchPromise(`stops_at_a_breakpoint->reload:${i}->hotReload:breakpoint`, dc.hotReload()),
-			);
-		}
-
-		await waitAllThrowIfTerminates(dc,
-			dc.waitForEvent("terminated"),
-			dc.terminateRequest(),
-		);
 	});
 
 	it("stops at a breakpoint in a part file");
@@ -447,188 +351,6 @@ describe(`flutter run debugger (launch on ${flutterTestDeviceId})`, () => {
 
 	it("downloads SDK source code from the VM");
 
-	it("stops at a breakpoint with a condition returning true, not one returning false, and reports evaluation errors", async () => {
-		await openFile(flutterHelloWorldMainFile);
-		const config = await startDebugger(dc, flutterHelloWorldMainFile);
-
-		// BREAKPOINT2 runs before BREAKPOINT1, so the false condition
-		// is evaluated first. The true condition then stops at BREAKPOINT1.
-		const breakpoint1Line = positionOf("^// BREAKPOINT1").line;
-		const breakpoint2Line = positionOf("^// BREAKPOINT2").line;
-		const breakpoint3Line = positionOf("^// BREAKPOINT3").line;
-
-		await waitAllThrowIfTerminates(
-			dc,
-			dc.waitForEvent("initialized")
-				.then(() => dc.setBreakpointsRequest({
-					breakpoints: [
-						{ condition: "1 == 0", line: breakpoint2Line }, // Miss
-						{ condition: "1 + '1'", line: breakpoint3Line }, // Invalid
-						{ condition: "1 == 1", line: breakpoint1Line }, // Hit
-					],
-					source: { path: fsPath(flutterHelloWorldMainFile) },
-				}))
-				.then(() => dc.configurationDoneRequest()),
-			dc.assertOutputContains("console", `Debugger failed to evaluate breakpoint condition "1 + '1'"`),
-			dc.assertStoppedLocation("breakpoint", {
-				line: breakpoint1Line,
-				path: fsPath(flutterHelloWorldMainFile),
-			}),
-			dc.launch(config),
-		);
-
-		await waitAllThrowIfTerminates(dc,
-			dc.waitForEvent("terminated"),
-			dc.terminateRequest(),
-		);
-	});
-
-	it("provides local variables and evaluateNames when stopped at a breakpoint", async () => {
-		await openFile(flutterHelloWorldMainFile);
-		const debugConfig = await startDebugger(dc, flutterHelloWorldMainFile);
-
-		const breakpoint1Line = positionOf("^// BREAKPOINT1").line;
-		const breakpoint2Line = positionOf("^// BREAKPOINT2").line;
-
-		if (!flutterTestDeviceIsWeb) {
-			// Check that type args are excluded from local variables when stopped at a breakpoint in a generic method.
-			// https://github.com/dart-lang/webdev/issues/2340
-			await waitAllThrowIfTerminates(
-				dc,
-				dc.waitForEvent("initialized")
-					.then(() => dc.setBreakpointsRequest({
-						breakpoints: [
-							{ line: breakpoint2Line },
-							{ line: breakpoint1Line },
-						],
-						source: { path: fsPath(flutterHelloWorldMainFile) },
-					}))
-					.then(() => dc.configurationDoneRequest()),
-				dc.assertStoppedLocation("breakpoint", {
-					line: breakpoint2Line,
-					path: fsPath(flutterHelloWorldMainFile),
-				}),
-				dc.launch(debugConfig),
-			);
-
-			const stack = await dc.getStack();
-			const genericVariables = await dc.getTopFrameVariables("Locals", { frameId: stack.body.stackFrames[0].id });
-			ensureVariable(genericVariables, "a", "a", `1`);
-			// Ensure there were no others.
-			assert.equal(genericVariables.length, 1);
-
-			await waitAllThrowIfTerminates(
-				dc,
-				dc.assertStoppedLocation("breakpoint", {
-					line: breakpoint1Line,
-					path: fsPath(flutterHelloWorldMainFile),
-				}),
-				dc.resume(),
-			);
-		} else {
-			await dc.hitBreakpoint(debugConfig, {
-				line: breakpoint1Line,
-				path: fsPath(flutterHelloWorldMainFile),
-			});
-		}
-
-		const frameId = await dc.getTopFrameId();
-
-		const variables = await dc.getTopFrameVariables("Locals", { frameId });
-		ensureVariable(variables, "l", "l", `List (12 items)`);
-		ensureVariable(variables, "longStrings", "longStrings", `List (1 item)`);
-		ensureVariable(variables, "tenDates", "tenDates", `List (10 items)`);
-		ensureVariable(variables, "hundredDates", "hundredDates", `List (100 items)`);
-		ensureVariable(variables, "s", "s", `"Hello!"`);
-		ensureVariable(variables, "m", "m", `Map (10 items)`);
-
-		// Fetch variables in parallel to speed the test up.
-		const [listVariables, listLongStringVariables, shortdateListVariables, mapVariables] = await Promise.all([
-			dc.getVariables(variables.find((v) => v.name === "l")!.variablesReference),
-			dc.getVariables(variables.find((v) => v.name === "longStrings")!.variablesReference),
-			dc.getVariables(variables.find((v) => v.name === "tenDates")!.variablesReference),
-			dc.getVariables(variables.find((v) => v.name === "m")!.variablesReference),
-		]);
-		for (let i = 0; i <= 1; i++) {
-			ensureVariableWithIndex(listVariables, i, `l[${i}]`, `[${i}]`, `${i}`);
-		}
-
-		// TODO: Remove this condition when web truncates variables
-		if (!flutterTestDeviceIsWeb) {
-			ensureVariable(listLongStringVariables, "longStrings[0]", "[0]", {
-				ends: "…\"", // String is truncated here.
-				starts: "\"This is a long string that is 300 characters!",
-			});
-		} else {
-			console.warn(`Skipping long string check for Chrome...`);
-		}
-
-		ensureVariable(shortdateListVariables, "tenDates[0]", "[0]", "DateTime (2005-01-01 00:00:00.000)");
-		ensureVariable(mapVariables, undefined, "0", `"l" -> List (12 items)`);
-		ensureVariable(mapVariables, undefined, "1", `"longStrings" -> List (1 item)`);
-		ensureVariable(mapVariables, undefined, "2", `"tenDates" -> List (10 items)`);
-		ensureVariable(mapVariables, undefined, "3", `"hundredDates" -> List (100 items)`);
-		ensureVariable(mapVariables, undefined, "4", `"s" -> "Hello!"`);
-		ensureVariable(mapVariables, undefined, "5", `DateTime (2000-02-14 00:00:00.000) -> "valentines-2000"`);
-		ensureVariable(mapVariables, undefined, "6", `DateTime (2005-01-01 00:00:00.000) -> "new-year-2005"`);
-		ensureVariable(mapVariables, undefined, "7", `true -> true`);
-		ensureVariable(mapVariables, undefined, "8", `1 -> "one"`);
-		ensureVariable(mapVariables, undefined, "9", `1.1 -> "one-point-one"`);
-
-		await ensureMapEntries(mapVariables, [
-			{
-				key: { evaluateName: undefined, name: "key", value: `"l"` },
-				value: { evaluateName: `m["l"]`, name: "value", value: "List (12 items)" },
-			},
-			{
-				key: { evaluateName: undefined, name: "key", value: `"longStrings"` },
-				value: { evaluateName: `m["longStrings"]`, name: "value", value: "List (1 item)" },
-			},
-			{
-				key: { evaluateName: undefined, name: "key", value: `"s"` },
-				value: { evaluateName: `m["s"]`, name: "value", value: `"Hello!"` },
-			},
-			{
-				key: { evaluateName: undefined, name: "key", value: `DateTime (2000-02-14 00:00:00.000)` },
-				value: { evaluateName: undefined, name: "value", value: `"valentines-2000"` },
-			},
-			{
-				key: { evaluateName: undefined, name: "key", value: `DateTime (2005-01-01 00:00:00.000)` },
-				value: { evaluateName: undefined, name: "value", value: `"new-year-2005"` },
-			},
-			{
-				key: { evaluateName: undefined, name: "key", value: "true" },
-				value: { evaluateName: `m[true]`, name: "value", value: "true" },
-			},
-			{
-				key: { evaluateName: undefined, name: "key", value: "1" },
-				value: { evaluateName: `m[1]`, name: "value", value: `"one"` },
-			},
-			{
-				key: { evaluateName: undefined, name: "key", value: "1.1" },
-				value: { evaluateName: `m[1.1]`, name: "value", value: `"one-point-one"` },
-			},
-		], dc);
-
-		// The evaluateNames of the variables above should evaluate to the same values.
-		const allVariables = listVariables.concat(listLongStringVariables).concat(mapVariables);
-
-		if (flutterTestDeviceIsWeb) {
-			// Workaround for concurrent web expression evaluation race in Flutter's frontend_server/DWDS
-			// (see https://github.com/Dart-Code/Dart-Code/issues/6507).
-			// Revert this workaround once https://github.com/Dart-Code/Dart-Code/issues/6507 is resolved.
-			for (const v of allVariables)
-				await ensureVariableEvaluateName(dc, v, { frameId });
-		} else {
-			await Promise.all(allVariables.map((v) => ensureVariableEvaluateName(dc, v, { frameId })));
-		}
-
-		await waitAllThrowIfTerminates(dc,
-			dc.waitForEvent("terminated"),
-			dc.terminateRequest(),
-		);
-	});
-
 	it("includes fields and getters in variables when stopped at a breakpoint", async function () {
 		if (flutterTestDeviceIsWeb)
 			return this.skip(); // Requires https://dart-review.googlesource.com/c/sdk/+/330784
@@ -872,5 +594,271 @@ describe(`flutter run debugger (launch on ${flutterTestDeviceId})`, () => {
 			stdErrLines.slice(0, expectedErrorLines.length).map((s) => s.toLowerCase()),
 			expectedErrorLines.map((s) => s.toLowerCase()),
 		);
+	});
+});
+
+describe(`flutter run debugger (launch on ${flutterTestDeviceId}, shared session)`, () => {
+	before("get packages", () => getPackages());
+	beforeEach("activate flutterHelloWorldMainFile", () => activateWithoutAnalysis(flutterHelloWorldMainFile));
+	beforeEach("Wait for device to be available", waitForDevice);
+
+	const session = useSharedDebugSession({
+		afterTerminate: () => watchPromise("Killing flutter_tester processes", killFlutterTester()),
+		debuggerType: DebuggerType.Flutter,
+		reloadMode: "hotReload",
+		script: flutterHelloWorldMainFile,
+		waitForReady: (dc) => dc.flutterAppStarted(),
+	});
+
+	const numReloads = 1;
+	it(`stops at a breakpoint after each reload (${numReloads})`, async () => {
+		await openFile(flutterHelloWorldMainFile);
+		const expectedLocation = {
+			line: positionOf("^// BREAKPOINT1").line, // positionOf is 0-based, and seems to want 1-based, BUT comment is on next line!
+			path: fsPath(flutterHelloWorldMainFile),
+		};
+		const dc = await watchPromise("stops_at_a_breakpoint->hitBreakpoint", session.hitBreakpoint(expectedLocation));
+		const initialStack = await dc.getStack();
+		const initialFrames = initialStack.body.stackFrames;
+		// Web/Flutter have slightly different representations of this
+		// so allow either.
+		if (initialFrames[0].name.includes("."))
+			assert.equal(initialFrames[0].name, "MyHomePage.build");
+		else
+			assert.equal(initialFrames[0].name, "build");
+		dc.assertPath(initialFrames[0].source!.path, expectedLocation.path);
+		assert.equal(initialFrames[0].source!.name, "package:flutter_hello_world/main.dart");
+
+		await watchPromise("stops_at_a_breakpoint->resume", session.resume());
+
+		// Add some invalid breakpoints because in the past they've caused us issues
+		// https://github.com/Dart-Code/Dart-Code/issues/1437.
+		// We need to also include expectedLocation since this overwrites all BPs.
+		await dc.setBreakpointsRequest({
+			breakpoints: [{ line: 0 }, expectedLocation],
+			source: { path: fsPath(flutterHelloWorldMainFile) },
+		});
+
+		// Reload and ensure we hit the breakpoint on each one.
+		for (let i = 0; i < numReloads; i++) {
+			await delay(2000); // TODO: Remove this attempt to see if reloading too fast is causing our flakes...
+			await waitAllThrowIfTerminates(dc,
+				watchPromise(`stops_at_a_breakpoint->reload:${i}->assertStoppedLocation:breakpoint`, dc.assertStoppedLocation("breakpoint", expectedLocation))
+					.then(async () => {
+						const reloadStack = await watchPromise(`stops_at_a_breakpoint->reload:${i}->getStack`, dc.getStack());
+						const reloadFrames = reloadStack.body.stackFrames;
+						// Web/Flutter have slightly different representations of this
+						// so allow either.
+						if (reloadFrames[0].name.includes("."))
+							assert.equal(reloadFrames[0].name, "MyHomePage.build");
+						else
+							assert.equal(reloadFrames[0].name, "build");
+						dc.assertPath(reloadFrames[0].source!.path, expectedLocation.path);
+						assert.equal(reloadFrames[0].source!.name, "package:flutter_hello_world/main.dart");
+					})
+					.then(() => watchPromise(`stops_at_a_breakpoint->reload:${i}->resume`, dc.resume())),
+				watchPromise(`stops_at_a_breakpoint->reload:${i}->hotReload:breakpoint`, dc.hotReload()),
+			);
+		}
+	});
+
+	it("stops at a breakpoint with a condition returning true, not one returning false, and reports evaluation errors", async () => {
+		await openFile(flutterHelloWorldMainFile);
+
+		// BREAKPOINT2 runs before BREAKPOINT1, so the false condition
+		// is evaluated first. The true condition then stops at BREAKPOINT1.
+		const breakpoint1Line = positionOf("^// BREAKPOINT1").line;
+		const breakpoint2Line = positionOf("^// BREAKPOINT2").line;
+		const breakpoint3Line = positionOf("^// BREAKPOINT3").line;
+
+		const dc = await session.ensureRunning();
+		await waitAllThrowIfTerminates(
+			dc,
+			dc.assertOutputContains("console", `Debugger failed to evaluate breakpoint condition "1 + '1'"`),
+			session.hitBreakpoints(
+				fsPath(flutterHelloWorldMainFile),
+				[
+					{ condition: "1 == 0", line: breakpoint2Line }, // Miss
+					{ condition: "1 + '1'", line: breakpoint3Line }, // Invalid
+					{ condition: "1 == 1", line: breakpoint1Line }, // Hit
+				],
+				{
+					line: breakpoint1Line,
+					path: fsPath(flutterHelloWorldMainFile),
+				},
+			),
+		);
+	});
+
+	it("provides local variables and evaluateNames when stopped at a breakpoint", async () => {
+		await openFile(flutterHelloWorldMainFile);
+
+		const breakpoint1Line = positionOf("^// BREAKPOINT1").line;
+		const breakpoint2Line = positionOf("^// BREAKPOINT2").line;
+
+		let dc: DartDebugClient;
+		if (!flutterTestDeviceIsWeb) {
+			// Check that type args are excluded from local variables when stopped at a breakpoint in a generic method.
+			// https://github.com/dart-lang/webdev/issues/2340
+			dc = await session.hitBreakpoints(
+				fsPath(flutterHelloWorldMainFile),
+				[
+					{ line: breakpoint2Line },
+					{ line: breakpoint1Line },
+				],
+				{
+					line: breakpoint2Line,
+					path: fsPath(flutterHelloWorldMainFile),
+				},
+			);
+
+			const stack = await dc.getStack();
+			const genericVariables = await dc.getTopFrameVariables("Locals", { frameId: stack.body.stackFrames[0].id });
+			ensureVariable(genericVariables, "a", "a", `1`);
+			// Ensure there were no others.
+			assert.equal(genericVariables.length, 1);
+
+			await waitAllThrowIfTerminates(
+				dc,
+				dc.assertStoppedLocation("breakpoint", {
+					line: breakpoint1Line,
+					path: fsPath(flutterHelloWorldMainFile),
+				}),
+				dc.resume(),
+			);
+		} else {
+			dc = await session.hitBreakpoint({
+				line: breakpoint1Line,
+				path: fsPath(flutterHelloWorldMainFile),
+			});
+		}
+
+		const frameId = await dc.getTopFrameId();
+
+		const variables = await dc.getTopFrameVariables("Locals", { frameId });
+		ensureVariable(variables, "l", "l", `List (12 items)`);
+		ensureVariable(variables, "longStrings", "longStrings", `List (1 item)`);
+		ensureVariable(variables, "tenDates", "tenDates", `List (10 items)`);
+		ensureVariable(variables, "hundredDates", "hundredDates", `List (100 items)`);
+		ensureVariable(variables, "s", "s", `"Hello!"`);
+		ensureVariable(variables, "m", "m", `Map (10 items)`);
+
+		// Fetch variables in parallel to speed the test up.
+		const [listVariables, listLongStringVariables, shortdateListVariables, mapVariables] = await Promise.all([
+			dc.getVariables(variables.find((v) => v.name === "l")!.variablesReference),
+			dc.getVariables(variables.find((v) => v.name === "longStrings")!.variablesReference),
+			dc.getVariables(variables.find((v) => v.name === "tenDates")!.variablesReference),
+			dc.getVariables(variables.find((v) => v.name === "m")!.variablesReference),
+		]);
+		for (let i = 0; i <= 1; i++) {
+			ensureVariableWithIndex(listVariables, i, `l[${i}]`, `[${i}]`, `${i}`);
+		}
+
+		// TODO: Remove this condition when web truncates variables
+		if (!flutterTestDeviceIsWeb) {
+			ensureVariable(listLongStringVariables, "longStrings[0]", "[0]", {
+				ends: "…\"", // String is truncated here.
+				starts: "\"This is a long string that is 300 characters!",
+			});
+		} else {
+			console.warn(`Skipping long string check for Chrome...`);
+		}
+
+		ensureVariable(shortdateListVariables, "tenDates[0]", "[0]", "DateTime (2005-01-01 00:00:00.000)");
+		ensureVariable(mapVariables, undefined, "0", `"l" -> List (12 items)`);
+		ensureVariable(mapVariables, undefined, "1", `"longStrings" -> List (1 item)`);
+		ensureVariable(mapVariables, undefined, "2", `"tenDates" -> List (10 items)`);
+		ensureVariable(mapVariables, undefined, "3", `"hundredDates" -> List (100 items)`);
+		ensureVariable(mapVariables, undefined, "4", `"s" -> "Hello!"`);
+		ensureVariable(mapVariables, undefined, "5", `DateTime (2000-02-14 00:00:00.000) -> "valentines-2000"`);
+		ensureVariable(mapVariables, undefined, "6", `DateTime (2005-01-01 00:00:00.000) -> "new-year-2005"`);
+		ensureVariable(mapVariables, undefined, "7", `true -> true`);
+		ensureVariable(mapVariables, undefined, "8", `1 -> "one"`);
+		ensureVariable(mapVariables, undefined, "9", `1.1 -> "one-point-one"`);
+
+		await ensureMapEntries(mapVariables, [
+			{
+				key: { evaluateName: undefined, name: "key", value: `"l"` },
+				value: { evaluateName: `m["l"]`, name: "value", value: "List (12 items)" },
+			},
+			{
+				key: { evaluateName: undefined, name: "key", value: `"longStrings"` },
+				value: { evaluateName: `m["longStrings"]`, name: "value", value: "List (1 item)" },
+			},
+			{
+				key: { evaluateName: undefined, name: "key", value: `"s"` },
+				value: { evaluateName: `m["s"]`, name: "value", value: `"Hello!"` },
+			},
+			{
+				key: { evaluateName: undefined, name: "key", value: `DateTime (2000-02-14 00:00:00.000)` },
+				value: { evaluateName: undefined, name: "value", value: `"valentines-2000"` },
+			},
+			{
+				key: { evaluateName: undefined, name: "key", value: `DateTime (2005-01-01 00:00:00.000)` },
+				value: { evaluateName: undefined, name: "value", value: `"new-year-2005"` },
+			},
+			{
+				key: { evaluateName: undefined, name: "key", value: "true" },
+				value: { evaluateName: `m[true]`, name: "value", value: "true" },
+			},
+			{
+				key: { evaluateName: undefined, name: "key", value: "1" },
+				value: { evaluateName: `m[1]`, name: "value", value: `"one"` },
+			},
+			{
+				key: { evaluateName: undefined, name: "key", value: "1.1" },
+				value: { evaluateName: `m[1.1]`, name: "value", value: `"one-point-one"` },
+			},
+		], dc);
+
+		// The evaluateNames of the variables above should evaluate to the same values.
+		const allVariables = listVariables.concat(listLongStringVariables).concat(mapVariables);
+
+		if (flutterTestDeviceIsWeb) {
+			// Workaround for concurrent web expression evaluation race in Flutter's frontend_server/DWDS
+			// (see https://github.com/Dart-Code/Dart-Code/issues/6507).
+			// Revert this workaround once https://github.com/Dart-Code/Dart-Code/issues/6507 is resolved.
+			for (const v of allVariables)
+				await ensureVariableEvaluateName(dc, v, { frameId });
+		} else {
+			await Promise.all(allVariables.map((v) => ensureVariableEvaluateName(dc, v, { frameId })));
+		}
+	});
+
+	it("runs, collects expected output, and exposes expected debugger services/extensions in debug mode and after a hot restart", async () => {
+		const dc = await session.ensureRunning();
+		await waitAllThrowIfTerminates(dc,
+			session.assertSessionOutputContains("console", `Launching lib${path.sep}main.dart on ${deviceName} in debug mode...\n`),
+			session.assertSessionOutputContains("stdout", "Hello, world!"),
+			session.assertSessionOutputContains("console", "Logging from dart:developer!"),
+			session.assertSessionOutputContains("console", "<<end_of_long_line>>"),
+		);
+
+		await waitForResult(() => privateApi.debugCommands.vmServices.serviceIsRegistered(VmService.HotReload) === true, "Hot reload registered");
+		await waitForResult(() => privateApi.debugCommands.vmServices.serviceExtensionIsLoaded(VmServiceExtension.DebugPaint) === true, "Debug paint loaded");
+		await waitForResult(() => privateApi.debugCommands.vmServices.serviceExtensionIsLoaded(VmServiceExtension.DebugBanner) === true, "Debug banner loaded");
+		await waitForResult(() => privateApi.debugCommands.vmServices.serviceExtensionIsLoaded(VmServiceExtension.InspectorSelectMode) === true, "Inspector select mode loaded");
+
+		await delayBeforeRestart();
+		await waitAllThrowIfTerminates(dc,
+			dc.assertOutputContains("stdout", "Restarted app"),
+			vs.commands.executeCommand("flutter.hotRestart") as Promise<void>,
+		);
+
+		await waitForResult(() => privateApi.debugCommands.vmServices.serviceIsRegistered(VmService.HotReload) === true, "Hot reload registered 2");
+		await waitForResult(() => privateApi.debugCommands.vmServices.serviceExtensionIsLoaded(VmServiceExtension.DebugPaint) === true, "Debug paint loaded 2");
+		await waitForResult(() => privateApi.debugCommands.vmServices.serviceExtensionIsLoaded(VmServiceExtension.DebugBanner) === true, "Debug banner loaded 2");
+		await waitForResult(() => privateApi.debugCommands.vmServices.serviceExtensionIsLoaded(VmServiceExtension.InspectorSelectMode) === true, "Inspector select mode loaded 2");
+
+		// Ensure we're still responsive after 1 second.
+		await delay(1000);
+		await dc.threadsRequest();
+
+		await session.terminate();
+
+		await waitForResult(() => privateApi.debugCommands.vmServices.serviceIsRegistered(VmService.HotReload) === false, "Hot reload unregistered");
+		await waitForResult(() => privateApi.debugCommands.vmServices.serviceExtensionIsLoaded(VmServiceExtension.DebugPaint) === false, "Debug paint unloaded");
+		await waitForResult(() => privateApi.debugCommands.vmServices.serviceExtensionIsLoaded(VmServiceExtension.DebugBanner) === false, "Debug banner unloaded");
+		await waitForResult(() => privateApi.debugCommands.vmServices.serviceExtensionIsLoaded(VmServiceExtension.InspectorSelectMode) === false, "Inspector select mode unloaded");
 	});
 });

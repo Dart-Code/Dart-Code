@@ -101,7 +101,7 @@ export async function terminateAndCleanupDebugClient(
 		throw terminateError;
 }
 
-export function createDebugClient(debuggerType: DebuggerType) {
+export function createDebugClient(debuggerType: DebuggerType, { autoCleanup = true }: { autoCleanup?: boolean } = {}) {
 	const descriptor = privateApi.debugAdapterDescriptorFactory.descriptorForType(debuggerType);
 	const trackerFactories = privateApi.trackerFactories as DebugAdapterTrackerFactory[];
 	const dc = descriptor instanceof DebugAdapterExecutable
@@ -122,7 +122,8 @@ export function createDebugClient(debuggerType: DebuggerType) {
 
 	dc.defaultTimeout = 120000;
 	const thisDc = dc;
-	defer("Terminate and clean up debug client/adapter", (testResult) => terminateAndCleanupDebugClient(thisDc, debuggerType, testResult));
+	if (autoCleanup)
+		defer("Terminate and clean up debug client/adapter", (testResult) => terminateAndCleanupDebugClient(thisDc, debuggerType, testResult));
 	return thisDc;
 }
 
@@ -225,19 +226,47 @@ export async function captureTestDebugConfigurationForItems(fileUri: Uri, select
 	return configs[0];
 }
 
-/// Waits for all the provided promises, but throws if the debugger terminates before they complete.
-export function waitAllThrowIfTerminates(dc: DartDebugClient, ...promises: Array<Promise<unknown>>) {
+export interface TerminatableDebugClient {
+	hasTerminated: boolean;
+	once(event: "terminated", listener: () => void): unknown;
+	removeListener(event: "terminated", listener: () => void): unknown;
+}
+
+/**
+ * Waits for all the provided promises, but throws if the debugger terminates before they complete.
+ */
+export function waitAllThrowIfTerminates(dc: TerminatableDebugClient, ...promises: Array<Promise<unknown>>): Promise<unknown> {
 	let didCompleteSuccessfully = false;
-	return Promise.race([
-		(async () => {
-			await dc.waitForEvent("terminated", "waitAllThrowIfTerminates", 180000);
+	let delayTimer: NodeJS.Timeout | undefined;
+	let onTerminated: (() => void) | undefined;
+
+	const terminatedPromise = new Promise<never>((_, reject) => {
+		onTerminated = () => {
+			if (delayTimer)
+				return;
 			// Wait a small amount to allow other awaited tasks to complete.
-			await delay(500);
-			if (!didCompleteSuccessfully)
-				throw Error("Terminated while waiting for other promises!");
-		})(),
+			delayTimer = setTimeout(() => {
+				if (!didCompleteSuccessfully)
+					reject(new Error("Terminated while waiting for other promises!"));
+			}, 500);
+		};
+
+		if (dc.hasTerminated)
+			onTerminated();
+		else
+			dc.once("terminated", onTerminated);
+	});
+
+	return Promise.race([
+		terminatedPromise,
 		Promise.all(promises).then(() => didCompleteSuccessfully = true),
-	]);
+	]).finally(() => {
+		didCompleteSuccessfully = true;
+		if (onTerminated)
+			dc.removeListener("terminated", onTerminated);
+		if (delayTimer)
+			clearTimeout(delayTimer);
+	});
 }
 
 export function ensureVariable(variables: DebugProtocol.Variable[], evaluateName: string | undefined, name: string, value: string | { starts?: string, ends?: string }) {

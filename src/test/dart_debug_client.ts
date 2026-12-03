@@ -551,13 +551,29 @@ export class DartDebugClient extends DebugClient {
 	public async waitForHotReload(): Promise<void> {
 		// We might get the text in either stderr or stdout depending on
 		// whether an error occurred during reassemble.
-		await Promise.race([
-			this.assertOutputContains("stdout", "Reloaded"),
-			this.assertOutputContains("stderr", "Reloaded"),
-			// TODO: Remove these two when web isn't doing restarts for reloads.
-			this.assertOutputContains("stdout", "Restarted"),
-			this.assertOutputContains("stderr", "Restarted"),
-		]);
+		let stdout = "";
+		let stderr = "";
+		let cleanup = () => { };
+		await withTimeout(
+			new Promise<void>((resolve) => {
+				const handleOutput = (event: DebugProtocol.OutputEvent) => {
+					const category = event.body.category ?? "console";
+					if (category === "stdout")
+						stdout += event.body.output;
+					else if (category === "stderr")
+						stderr += event.body.output;
+					else
+						return;
+
+					// TODO: Remove "Restarted" checks when web isn't doing restarts for reloads.
+					if (stdout.includes("Reloaded") || stderr.includes("Reloaded") || stdout.includes("Restarted") || stderr.includes("Restarted"))
+						resolve();
+				};
+				cleanup = () => this.removeListener("output", handleOutput);
+				this.on("output", handleOutput);
+			}),
+			() => `Didn't find hot reload/restart output in stdout or stderr\nGot stdout: ${stdout}\nGot stderr: ${stderr}`,
+		).finally(() => cleanup());
 	}
 
 	public async hotReload(): Promise<void> {
