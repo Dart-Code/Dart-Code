@@ -213,14 +213,10 @@ export async function activateWithoutAnalysis(file?: vs.Uri | null): Promise<boo
 		editorChanged = true;
 	}
 	if (file) {
-		let editor: vs.TextEditor;
-		if (!hasOtherOpenFiles && vs.window.activeTextEditor?.document.uri.scheme === "file" && fsPath(vs.window.activeTextEditor.document.uri) === fsPath(file)) {
-			editor = vs.window.activeTextEditor;
-			documentEol = editor.document.eol === vs.EndOfLine.CRLF ? "\r\n" : "\n";
-		} else {
-			editor = await openFile(file);
+		const previousEditor = vs.window.activeTextEditor;
+		const editor = await openFile(file);
+		if (editor !== previousEditor)
 			editorChanged = true;
-		}
 		// If closeAllOpenFiles was skipped because this file was already the only open file,
 		// ensure any unsaved changes from a previous test are still reverted.
 		if (editor.document.isDirty) {
@@ -549,6 +545,18 @@ export async function closeFile(fileUri: vs.Uri): Promise<void> {
 }
 
 export async function openFile(file: vs.Uri, column?: vs.ViewColumn): Promise<vs.TextEditor> {
+	const activeEditor = vs.window.activeTextEditor;
+	if (
+		activeEditor
+		&& !activeEditor.document.isClosed
+		&& file.scheme === "file"
+		&& activeEditor.document.uri.scheme === "file"
+		&& fsPath(activeEditor.document.uri) === fsPath(file)
+		&& (!column || activeEditor.viewColumn === column)
+	) {
+		documentEol = activeEditor.document.eol === vs.EndOfLine.CRLF ? "\r\n" : "\n";
+		return activeEditor;
+	}
 	logger.info(`Opening ${fsPath(file)}`);
 	const doc = await vs.workspace.openTextDocument(file);
 	documentEol = doc.eol === vs.EndOfLine.CRLF ? "\r\n" : "\n";

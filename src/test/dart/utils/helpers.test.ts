@@ -13,7 +13,7 @@ import { fsPath } from "../../../shared/utils/fs";
 import { waitFor } from "../../../shared/utils/promises";
 import { DartDebugClient, isProcessAlive, killProcessTree } from "../../dart_debug_client";
 import { CleanableDebugClient, terminateAndCleanupDebugClient } from "../../debug_helpers";
-import { activate, activateWithoutAnalysis, closeAllOpenFiles, closeFile, currentDoc, currentEditor, customScriptExt, defer, delay, documentEol, emptyFile, ext, fileSafeCurrentTestName, forceDocumentCloseEvents, getFileSafeTestName, getRandomTempFolder, helloWorldMainFile, logger, openFile, privateApi, runDeferredFunctions, sb, shouldDeleteTestLog } from "../../helpers";
+import { activate, activateWithoutAnalysis, closeAllOpenFiles, closeFile, currentDoc, currentEditor, customScriptExt, defer, delay, documentEol, emptyFile, ext, fileSafeCurrentTestName, forceDocumentCloseEvents, getFileSafeTestName, getRandomTempFolder, helloWorldMainFile, logger, openFile, privateApi, runDeferredFunctions, sb, shouldDeleteTestLog, tryDelete } from "../../helpers";
 
 describe("helpers", () => {
 	beforeEach("activate emptyFile", () => activate());
@@ -50,6 +50,43 @@ describe("helpers", () => {
 
 		assert.equal(openEvents, NUMBER_FILE_OPENS);
 		assert.equal(closeEvents, NUMBER_FILE_OPENS);
+	});
+
+	it("openFile skips showTextDocument when the target file is already the active editor unless a different column is requested", async () => {
+		defer("close open files", closeAllOpenFiles);
+		const tempFolder = getRandomTempFolder();
+		fs.mkdirSync(tempFolder, { recursive: true });
+		defer("cleanup temp folder", () => tryDelete(tempFolder));
+		const crlfFile = vs.Uri.file(path.join(tempFolder, "crlf.dart"));
+		fs.writeFileSync(fsPath(crlfFile), "void main() {}\r\n");
+
+		assert.equal(documentEol, "\n");
+		const doc = await vs.workspace.openTextDocument(crlfFile);
+		const crlfEditor = await vs.window.showTextDocument(doc, { preview: false });
+		assert.equal(documentEol, "\n");
+
+		const showTextDocumentSpy = sb.spy(vs.window, "showTextDocument");
+
+		const reusedCrlfEditor = await openFile(crlfFile);
+		assert.equal(reusedCrlfEditor, crlfEditor);
+		assert.equal(showTextDocumentSpy.callCount, 0);
+		assert.equal(documentEol, "\r\n");
+
+		const firstEditor = await openFile(helloWorldMainFile);
+		assert.equal(showTextDocumentSpy.callCount, 1);
+		assert.equal(documentEol, "\n");
+
+		const reusedEditor = await openFile(helloWorldMainFile);
+		assert.equal(reusedEditor, firstEditor);
+		assert.equal(showTextDocumentSpy.callCount, 1);
+
+		const sameColumnEditor = await openFile(helloWorldMainFile, firstEditor.viewColumn);
+		assert.equal(sameColumnEditor, firstEditor);
+		assert.equal(showTextDocumentSpy.callCount, 1);
+
+		const secondColumnEditor = await openFile(helloWorldMainFile, vs.ViewColumn.Two);
+		assert.equal(showTextDocumentSpy.callCount, 2);
+		assert.equal(secondColumnEditor.viewColumn, vs.ViewColumn.Two);
 	});
 
 	it("activateWithoutAnalysis skips reopening when the target file is already active and clean", async () => {
