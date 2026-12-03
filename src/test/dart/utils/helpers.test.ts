@@ -4,6 +4,7 @@ import { EventEmitter } from "events";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import * as sinon from "sinon";
 import * as vs from "vscode";
 import { isWin } from "../../../shared/constants";
 import { DebuggerType } from "../../../shared/enums";
@@ -13,7 +14,7 @@ import { fsPath } from "../../../shared/utils/fs";
 import { waitFor } from "../../../shared/utils/promises";
 import { DartDebugClient, isProcessAlive, killProcessTree } from "../../dart_debug_client";
 import { CleanableDebugClient, terminateAndCleanupDebugClient } from "../../debug_helpers";
-import { activate, activateWithoutAnalysis, closeAllOpenFiles, closeFile, currentDoc, currentEditor, customScriptExt, defer, delay, documentEol, emptyFile, ext, fileSafeCurrentTestName, forceDocumentCloseEvents, getFileSafeTestName, getRandomTempFolder, helloWorldMainFile, logger, openFile, privateApi, runDeferredFunctions, sb, shouldDeleteTestLog, tryDelete } from "../../helpers";
+import { activate, activateWithoutAnalysis, closeAllOpenFiles, closeFile, currentDoc, currentEditor, customScriptExt, defer, delay, documentEol, emptyFile, ext, fileSafeCurrentTestName, forceDocumentCloseEvents, getFileSafeTestName, getPackages, getRandomTempFolder, helloWorldMainFile, logger, openFile, privateApi, runDeferredFunctions, sb, shouldDeleteTestLog, tryDelete } from "../../helpers";
 
 describe("helpers", () => {
 	beforeEach("activate emptyFile", () => activate());
@@ -579,5 +580,27 @@ describe("terminateAndCleanupDebugClient", () => {
 
 		assert.equal(dc.stopAdapter.calledOnce, true);
 		assert.equal(warnSpy.calledWith(stopError), true);
+	});
+});
+
+describe("getPackages", () => {
+	it("skips redundant dart.getPackages calls for the same URI while still fetching for different URIs", async () => {
+		const tempDir = getRandomTempFolder();
+		defer(`delete temp dir in ${tempDir}`, () => tryDelete(tempDir));
+
+		const uriA = vs.Uri.file(path.join(tempDir, "project_a"));
+		const uriB = vs.Uri.file(path.join(tempDir, "project_b"));
+
+		const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
+		const getPackagesCommand = executeCommand.withArgs("dart.getPackages", sinon.match.any).resolves(undefined);
+
+		await getPackages(uriA);
+		await getPackages(uriA);
+		assert.equal(getPackagesCommand.callCount, 1);
+		assert.equal(fsPath(getPackagesCommand.firstCall.args[1] as vs.Uri), fsPath(uriA));
+
+		await getPackages(uriB);
+		assert.equal(getPackagesCommand.callCount, 2);
+		assert.equal(fsPath(getPackagesCommand.secondCall.args[1] as vs.Uri), fsPath(uriB));
 	});
 });
