@@ -4,7 +4,7 @@ This document explains how Dart-Code detects stale dependencies, handles Pub Wor
 
 > **Key Implementing Files:**
 > - **[`src/shared/vscode/pub.ts`](../src/shared/vscode/pub.ts)**: Dependency staleness checks (`pub get` vs. `pub upgrade`) and Pub Workspace root resolution and folding.
-> - **[`extensions/dart/src/extension/commands/packages.ts`](../extensions/dart/src/extension/commands/packages.ts)**: Package commands, `pubspec.yaml` watching, debounced auto-fetch and prompting, and post-`pub get` workarounds.
+> - **[`extensions/dart/src/extension/commands/packages.ts`](../extensions/dart/src/extension/commands/packages.ts)**: Package commands, `pubspec.yaml` watching, and debounced auto-fetch and prompting.
 > - **[`extensions/dart/src/extension/commands/sdk.ts`](../extensions/dart/src/extension/commands/sdk.ts)** and **[`extensions/dart/src/extension/commands/batch_progress.ts`](../extensions/dart/src/extension/commands/batch_progress.ts)**: Dart/Flutter `pub` process execution, duplicate chaining, and bounded-concurrency batch runs.
 > - **[`src/shared/pub/package_map.ts`](../src/shared/pub/package_map.ts)** and **[`extensions/dart/src/extension/views/packages_view.ts`](../extensions/dart/src/extension/views/packages_view.ts)**: `.dart_tool/package_config.json` loading and Packages sidebar view refresh handling.
 >
@@ -48,16 +48,13 @@ Pub Workspaces share one root lockfile and `.dart_tool/package_config.json` acro
 
 ---
 
-## 4. Command Execution, Concurrency, and Workarounds
+## 4. Command Execution and Concurrency
 
 - **Dart vs. Flutter CLI and safety rules**: Targets inside Flutter projects (or adding Flutter SDK packages) invoke `flutter pub`; others invoke `dart pub`. `pub get` honors `dart.offline` and always passes `--no-example`, upgrading major versions warns once before mutating `pubspec.yaml`, and Flutter SDK packages are added individually because `pub add --sdk` rejects multiple packages in one invocation.
 
 > **Why `pub get` always passes `--no-example`:** Without `--no-example`, `pub get` implicitly resolves nested `example/` subpackages with the same CLI—failing when a pure-Dart package has a Flutter `example/` subpackage (which requires `flutter pub get`, [#4709](https://github.com/Dart-Code/Dart-Code/issues/4709)) and redundantly resolving nested projects Dart-Code already manages independently.
 
 - **Chaining, output visibility, and concurrency**: Identical command invocations in the same folder chain onto an active process with at most one queued follow-up, auto-revealing output only on failures or slow runs. Multi-folder `pub get` and `pub upgrade` batches share one cancellable progress notification and run with bounded concurrency when `dart.runPubConcurrently` is enabled.
-- **Post-`pub get` timestamp workaround**: On Dart `>= 3.7.0`, Dart-Code touches `pubspec.lock` and `.dart_tool/package_config.json` after a zero-exit `pub get`.
-
-> **Why Dart-Code touches `pubspec.lock` and `.dart_tool/package_config.json` after `pub get`:** Starting in Dart 3.7, `pub get` skips rewriting those files when resolved dependencies are unchanged (such as comment or formatting edits to `pubspec.yaml`), leaving their timestamps older than `pubspec.yaml` and causing repeated staleness prompts ([#5549](https://github.com/Dart-Code/Dart-Code/issues/5549), [dart-lang/pub#4672](https://github.com/dart-lang/pub/issues/4672)).
 
 ---
 

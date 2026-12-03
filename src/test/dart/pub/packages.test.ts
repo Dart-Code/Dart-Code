@@ -4,6 +4,7 @@ import * as path from "path";
 import * as sinon from "sinon";
 import * as url from "url";
 import * as vs from "vscode";
+import { DartCapabilities } from "../../../shared/capabilities/dart";
 import { iUnderstandAction } from "../../../shared/constants";
 import { MissingPackageMap, PackageMap, PackageMapLoader } from "../../../shared/pub/package_map";
 import { fsPath, isWithinPathOrEqual } from "../../../shared/utils/fs";
@@ -875,6 +876,77 @@ describe("single-project pub commands", () => {
 			await vs.commands.executeCommand("dart.upgradePackages.majorVersions");
 			spawn.assertCalls([]);
 		});
+	});
+});
+
+describe("requiresTouchAfterPubGet", () => {
+	before("activate", () => activate());
+
+	it("returns expected values across Dart SDK version bounds", () => {
+		const cases: Array<[string, boolean]> = [
+			["3.6.9", false],
+			["3.7.0", true],
+			["3.13.2", true],
+			["3.14.0-96.0.dev", true],
+			["3.14.0-97.0.dev", false],
+			["3.14.0-97.1.beta", false],
+			["3.14.0", false],
+			["3.15.0-40.0.dev", false],
+		];
+
+		for (const [version, expected] of cases)
+			assert.equal(new DartCapabilities(version).requiresTouchAfterPubGet, expected, `Expected ${expected} for Dart ${version}`);
+	});
+
+	async function runPubGetAndCheckTouch(options: { dartVersion: string, exitCode?: number, expectTouched: boolean }) {
+		const tempFolder = getRandomTempFolder();
+		defer("clean up temp folder", () => tryDelete(tempFolder));
+
+		const pubspecPath = path.join(tempFolder, "pubspec.yaml");
+		const lockPath = path.join(tempFolder, "pubspec.lock");
+		const packageConfigPath = path.join(tempFolder, ".dart_tool", "package_config.json");
+
+		fs.mkdirSync(path.dirname(packageConfigPath), { recursive: true });
+		fs.writeFileSync(pubspecPath, "name: test_pkg\ndependencies:\n");
+		fs.writeFileSync(lockPath, "");
+		fs.writeFileSync(packageConfigPath, "{}");
+
+		const past = new Date(Date.now() - 60_000);
+		fs.utimesSync(lockPath, past, past);
+		fs.utimesSync(packageConfigPath, past, past);
+		const initialLockMtime = fs.statSync(lockPath).mtimeMs;
+		const initialPackageConfigMtime = fs.statSync(packageConfigPath).mtimeMs;
+
+		sb.stub(privateApi.dartCapabilities, "version").value(options.dartVersion);
+		const spawn = ChildProcessSpawnStub.dartPub({ exitCode: options.exitCode });
+
+		const folderUri = vs.Uri.file(tempFolder);
+		await vs.commands.executeCommand("dart.getPackages", folderUri);
+		spawn.assertDartCalls([{ cwd: fsPath(folderUri), args: ["pub", "get", "--no-example"] }]);
+
+		const lockMtime = fs.statSync(lockPath).mtimeMs;
+		const packageConfigMtime = fs.statSync(packageConfigPath).mtimeMs;
+		if (options.expectTouched) {
+			assert.ok(lockMtime > initialLockMtime, "Expected pubspec.lock mtime to be updated");
+			assert.ok(packageConfigMtime > initialPackageConfigMtime, "Expected package_config.json mtime to be updated");
+		} else {
+			assert.equal(lockMtime, initialLockMtime);
+			assert.equal(packageConfigMtime, initialPackageConfigMtime);
+		}
+	}
+
+	it("touches pubspec.lock and package_config.json on legacy Dart SDKs when pub get succeeds", async () => {
+		await runPubGetAndCheckTouch({ dartVersion: "3.14.0-96.0.dev", expectTouched: true });
+	});
+
+	for (const dartVersion of ["3.14.0-97.0.dev", "3.14.0"]) {
+		it(`does not touch pubspec.lock or package_config.json on Dart ${dartVersion}`, async () => {
+			await runPubGetAndCheckTouch({ dartVersion, expectTouched: false });
+		});
+	}
+
+	it("does not touch pubspec.lock or package_config.json when pub get fails", async () => {
+		await runPubGetAndCheckTouch({ dartVersion: "3.14.0-96.0.dev", exitCode: 1, expectTouched: false });
 	});
 });
 

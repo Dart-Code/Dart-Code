@@ -52,9 +52,8 @@ export class DartCapabilities {
 	// https://github.com/dart-lang/webdev/issues/2869
 	get hasWebModuleNotLoadedIssue() { return versionIsAtLeast(this.version, "3.12.0") && !versionIsAtLeast(this.version, "3.14.0-0"); }
 
-	// Workaround for https://github.com/Dart-Code/Dart-Code/issues/5549
-	// TODO(dantup): Set an upper bound on this once the Pub issue is fixed.
-	get requiresTouchAfterPubGet() { return versionIsAtLeast(this.version, "3.7.0") && !versionIsAtLeast(this.version, "9.9.9"); }
+	// Workaround for https://github.com/Dart-Code/Dart-Code/issues/5549 (fixed in https://github.com/dart-lang/pub/issues/4672).
+	get requiresTouchAfterPubGet() { return versionIsAtLeast(this.version, "3.7.0") && !versionIsAtLeast(this.version, "3.14.0-97.0.dev"); }
 
 	// https://github.com/Dart-Code/Dart-Code/issues/5652
 	get hasOverrideCompletionIssue() { return !versionIsAtLeast(this.version, "3.10.0-205"); }
