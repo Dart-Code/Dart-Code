@@ -15,8 +15,7 @@
 *.vsix
 **/test_projects/**/.flutter-plugins*
 **/test_projects/**/windows/
-build/
-!/build/
+**/test_projects/**/build/
 coverage/
 Generated.xcconfig
 ios/.generated/
