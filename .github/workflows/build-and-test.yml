@@ -22,6 +22,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  NODE_VERSION: 22
+
 jobs:
 
 
@@ -68,8 +71,9 @@ jobs:
         if: github.event_name == 'merge_group'
         # GitHub's merge queue dispatches a merge_group event for every individual PR in the queue,
         # only batching the final push to master. Exclude everything except misc (stable,
-        # ubuntu-latest), which will just run lint/build/grammar tests, and let the full Linux
-        # stable suite run once on the combined push to master.
+        # ubuntu-latest), which will just verify the build (while lint and grammar tests run in
+        # the parallel lint job), and let the full Linux stable suite run once on the combined
+        # push to master.
         run: echo 'excludes=[{"build-version":"beta"},{"os":"windows-latest"},{"os":"macos-latest"},{"bot":"flutter_debug"},{"bot":"flutter_debug_chrome"},{"bot":"flutter_test_debug"},{"bot":"dart_web_debug"},{"bot":"flutter_repo"},{"bot":"dart_debug"},{"bot":"dart"},{"bot":"flutter"},{"bot":"flutter_snap"},{"bot":"dart-antigravity"},{"bot":"dart_debug-antigravity"}]' >> $GITHUB_OUTPUT
       - name: Checkout PR merge commit
         if: github.event_name == 'pull_request'
@@ -102,7 +106,6 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        node-version: [22]
         build-version: [stable, beta]
         bot: [flutter_debug, flutter_debug_chrome, flutter_test_debug, dart_web_debug, flutter_repo, dart_debug, dart, flutter, flutter_snap, misc, dart-antigravity, dart_debug-antigravity]
         exclude: ${{ fromJSON(needs.build_exclusions.outputs.excludes) }}
@@ -121,7 +124,7 @@ jobs:
 
       # upload-artifact fails if the path does not exist (it only supports
       # silent failure for no-files-found, but the path must exist), so
-      # ensure these folders exist so that if the build/lint fails we don't
+      # ensure these folders exist so that if the build fails we don't
       # get additional failures reported on the artifact uploads that make
       # it less clear what the failure is.
       - run: |
@@ -135,10 +138,10 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: Xvfb :99 -screen 0 1024x768x24 > /dev/null 2>&1 &
 
-      - name: Set up Node v${{ matrix.node-version }}
+      - name: Set up Node v${{ env.NODE_VERSION }}
         uses: actions/setup-node@v7
         with:
-          node-version: ${{ matrix.node-version }}
+          node-version: ${{ env.NODE_VERSION }}
 
       - name: Install Antigravity (Linux)
         if: endsWith(matrix.bot, '-antigravity') && matrix.os == 'ubuntu-latest'
@@ -230,10 +233,12 @@ jobs:
       - name: npm install
         run: npm install
 
-      - name: npm lint
-        run: npm run lint
-
+      # When RUN_TESTS == 'true', `npm test` / `npm run test:with-coverage` already builds both the
+      # extensions and tests via `pretest` / `pretest:with-coverage` (including coverage
+      # instrumentation when enabled). Only run these steps explicitly when tests are skipped
+      # (e.g. on merge_group) so we still verify compilation without duplicating builds on test bots.
       - name: npm build
+        if: env.RUN_TESTS != 'true'
         run: npm run build
 
       - name: npm build-tests
@@ -311,10 +316,6 @@ jobs:
           LOGS_NAME: ${{ matrix.build-version }}
           FLUTTER_REPO_PATH: ${{ steps.flutter.outputs.flutter-sdk }}
 
-      - name: npm run test-grammar
-        if: matrix.bot == 'misc'
-        run: npm run test-grammar
-
       - name: ps -x (after)
         if: matrix.os != 'windows-latest'
         run: ps -x
@@ -366,6 +367,33 @@ jobs:
           path: .crash_dumps
           include-hidden-files: true
           if-no-files-found: ignore
+
+  lint:
+    name: Lint & Grammar Tests
+    needs: build_exclusions
+    if: needs.build_exclusions.outputs.run_build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Node v${{ env.NODE_VERSION }}
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: npm install
+        run: npm install
+
+      - name: npm lint
+        run: npm run lint
+
+      - name: npm run test-grammar
+        run: npm run test-grammar
 
   link_check:
     name: Check Links (Lychee)
@@ -431,17 +459,20 @@ jobs:
     permissions:
       contents: none
     name: Merge Guard
-    needs: [build_exclusions, build]
+    needs: [build_exclusions, build, lint]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      # Fail if build_exclusions did not succeed, or if build did not succeed (allowing
-      # build to be skipped only when build_exclusions intentionally disabled it, e.g. docs-only PRs).
+      # Fail if build_exclusions did not succeed, or if build or lint did not succeed (allowing
+      # build and lint to be skipped only when build_exclusions intentionally disabled them, e.g. docs-only PRs).
       - name: Check results
-        if: needs.build_exclusions.result != 'success' || (needs.build.result != 'success' && !(needs.build_exclusions.outputs.run_build != 'true' && needs.build.result == 'skipped'))
+        if: >-
+          needs.build_exclusions.result != 'success' ||
+          (needs.build.result != 'success' && !(needs.build_exclusions.outputs.run_build != 'true' && needs.build.result == 'skipped')) ||
+          (needs.lint.result != 'success' && !(needs.build_exclusions.outputs.run_build != 'true' && needs.lint.result == 'skipped'))
         run: |
-          echo "::error title=Merge Guard::Build checks did not succeed (build_exclusions=${{ needs.build_exclusions.result }}, build=${{ needs.build.result }}, run_build=${{ needs.build_exclusions.outputs.run_build }})."
+          echo "::error title=Merge Guard::Build checks did not succeed (build_exclusions=${{ needs.build_exclusions.result }}, build=${{ needs.build.result }}, lint=${{ needs.lint.result }}, run_build=${{ needs.build_exclusions.outputs.run_build }})."
           exit 1
 
   merge_artifacts:
@@ -537,7 +568,7 @@ jobs:
     permissions:
       contents: none
     name: Notify Discord of Failure
-    needs: build
+    needs: [build, lint]
     if: failure() && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event_name == 'schedule') && (github.event_name == 'schedule' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || github.event.merge_group.base_ref == format('refs/heads/{0}', github.event.repository.default_branch)) && github.repository_owner == 'Dart-Code'
     runs-on: ubuntu-latest
     timeout-minutes: 5
