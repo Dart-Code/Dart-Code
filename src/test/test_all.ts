@@ -200,15 +200,15 @@ async function runAllTests(): Promise<void> {
 		}
 		if (shouldRunBot("flutter_debug")) {
 			await runTests("flutter_debug", "flutter_hello_world", { includeFlutterExtension: true });
-			if (shouldRunBot("flutter_debug", { onlyIfExplicit: true })) {
-				await runTests("flutter_bazel", "bazel.code-workspace", { includeFlutterExtension: true });
-			}
 		}
 		if (shouldRunBot("flutter_debug_chrome", { onlyIfExplicit: true })) {
 			await runTests("flutter_debug", "flutter_hello_world", { includeFlutterExtension: true, logSuffix: "chrome", env: { FLUTTER_TEST_DEVICE_ID: "chrome" } });
 		}
 		if (shouldRunBot("flutter_test_debug")) {
 			await runTests("flutter_test_debug", "flutter_hello_world", { includeFlutterExtension: true });
+			if (shouldRunBot("flutter_test_debug", { onlyIfExplicit: true })) {
+				await runTests("flutter_bazel", "bazel.code-workspace", { includeFlutterExtension: true });
+			}
 		}
 		if (shouldRunBot("misc")) {
 			await runTests("dart_create_tests", "dart_create_tests.code-workspace", { includeFlutterExtension: false });

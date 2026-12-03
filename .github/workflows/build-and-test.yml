@@ -270,7 +270,7 @@ jobs:
         working-directory: src/test/test_projects/flutter_hello_world
 
       - name: flutter create (flutter_hello_world_bazel)
-        if: env.RUN_TESTS == 'true' && matrix.bot == 'flutter_debug'
+        if: env.RUN_TESTS == 'true' && matrix.bot == 'flutter_test_debug'
         run: flutter create .
         working-directory: src/test/test_projects/bazel_workspace/flutter_hello_world_bazel
 
