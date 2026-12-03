@@ -271,6 +271,37 @@ jobs:
         run: flutter packages get
         working-directory: src/test/test_projects/bazel_workspace/flutter_hello_world_bazel
 
+      - name: Resolve latest stable VS Code version
+        id: vscode_version
+        if: env.RUN_TESTS == 'true' && matrix.build-version == 'stable' && !endsWith(matrix.bot, '-antigravity')
+        shell: bash
+        run: |
+          node -e '
+            const fs = require("fs");
+            const ac = new AbortController();
+            const t = setTimeout(() => ac.abort(), 5000);
+            fetch("https://update.code.visualstudio.com/api/releases/stable?released=true", { signal: ac.signal })
+              .then((r) => (r.ok ? r.json() : []))
+              .then((data) => {
+                const raw = Array.isArray(data) && typeof data[0] === "string" ? data[0].trim() : "";
+                const v = /^[0-9]+(\.[0-9]+)+$/.test(raw) ? raw : "";
+                console.log(`Resolved VS Code stable version: ${v || "(none)"}`);
+                fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${v}\n`);
+              })
+              .catch((e) => {
+                console.warn(`Failed to resolve VS Code stable version: ${e}`);
+                fs.appendFileSync(process.env.GITHUB_OUTPUT, "version=\n");
+              })
+              .finally(() => clearTimeout(t));
+          '
+
+      - name: Cache VS Code (stable)
+        if: env.RUN_TESTS == 'true' && matrix.build-version == 'stable' && !endsWith(matrix.bot, '-antigravity') && steps.vscode_version.outputs.version != ''
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/vscode-test-cache
+          key: vscode-${{ runner.os }}-${{ runner.arch }}-stable-${{ steps.vscode_version.outputs.version }}
+
       - name: ps -x (before)
         if: matrix.os != 'windows-latest'
         run: ps -x
@@ -286,6 +317,7 @@ jobs:
           BUILD_VERSION: ${{ matrix.build-version }}
           LOGS_NAME: ${{ matrix.build-version }}
           FLUTTER_REPO_PATH: ${{ steps.flutter.outputs.flutter-sdk }}
+          VSCODE_TEST_CACHE_PATH: ${{ runner.temp }}/vscode-test-cache
 
       - name: npm run test-grammar
         if: matrix.bot == 'misc'
