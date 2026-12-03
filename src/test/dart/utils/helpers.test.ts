@@ -13,7 +13,7 @@ import { fsPath } from "../../../shared/utils/fs";
 import { waitFor } from "../../../shared/utils/promises";
 import { DartDebugClient, isProcessAlive, killProcessTree } from "../../dart_debug_client";
 import { CleanableDebugClient, terminateAndCleanupDebugClient } from "../../debug_helpers";
-import { activate, activateWithoutAnalysis, closeAllOpenFiles, closeFile, customScriptExt, defer, delay, ext, fileSafeCurrentTestName, forceDocumentCloseEvents, getFileSafeTestName, getRandomTempFolder, helloWorldMainFile, logger, openFile, privateApi, runDeferredFunctions, sb, shouldDeleteTestLog } from "../../helpers";
+import { activate, activateWithoutAnalysis, closeAllOpenFiles, closeFile, currentDoc, currentEditor, customScriptExt, defer, delay, documentEol, emptyFile, ext, fileSafeCurrentTestName, forceDocumentCloseEvents, getFileSafeTestName, getRandomTempFolder, helloWorldMainFile, logger, openFile, privateApi, runDeferredFunctions, sb, shouldDeleteTestLog } from "../../helpers";
 
 describe("helpers", () => {
 	beforeEach("activate emptyFile", () => activate());
@@ -50,6 +50,31 @@ describe("helpers", () => {
 
 		assert.equal(openEvents, NUMBER_FILE_OPENS);
 		assert.equal(closeEvents, NUMBER_FILE_OPENS);
+	});
+
+	it("activateWithoutAnalysis skips reopening when the target file is already active and clean", async () => {
+		defer("close open files", closeAllOpenFiles);
+		const showTextDocumentSpy = sb.spy(vs.window, "showTextDocument");
+
+		assert.equal(await activateWithoutAnalysis(helloWorldMainFile), true);
+		assert.equal(showTextDocumentSpy.callCount, 1);
+
+		assert.equal(await activateWithoutAnalysis(helloWorldMainFile), false);
+		assert.equal(showTextDocumentSpy.callCount, 1);
+		assert.equal(documentEol, currentDoc().eol === vs.EndOfLine.CRLF ? "\r\n" : "\n");
+
+		await currentEditor().edit((eb) => eb.insert(new vs.Position(0, 0), "// dirty\n"));
+		assert.equal(currentDoc().isDirty, true);
+		assert.equal(await activateWithoutAnalysis(helloWorldMainFile), true);
+		assert.equal(currentDoc().isDirty, false);
+		assert.equal(showTextDocumentSpy.callCount, 1);
+
+		await openFile(emptyFile);
+		assert.equal(await activateWithoutAnalysis(helloWorldMainFile), true);
+		assert.equal(showTextDocumentSpy.callCount, 3);
+
+		assert.equal(await activateWithoutAnalysis(null), true);
+		assert.equal(await activateWithoutAnalysis(null), false);
 	});
 
 	it("DartDebugClient.stopAdapter ends active session once and is idempotent", async () => {

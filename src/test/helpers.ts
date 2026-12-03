@@ -187,7 +187,7 @@ function getDefaultFile(): vs.Uri {
 		return emptyFile;
 }
 
-export async function activateWithoutAnalysis(file?: vs.Uri | null): Promise<void> {
+export async function activateWithoutAnalysis(file?: vs.Uri | null): Promise<boolean> {
 	if (!ext.isActive)
 		await ext.activate();
 	if (ext.exports) {
@@ -201,25 +201,38 @@ export async function activateWithoutAnalysis(file?: vs.Uri | null): Promise<voi
 	if (file === undefined) // undefined means use default, but explicit null will result in no file open.
 		file = getDefaultFile();
 
+	let editorChanged = false;
 	const hasOtherOpenFiles = !!vs.window.visibleTextEditors
 		// Only care about files, because other kinds of open files are not going to cause us any issues
 		// (and it might include things like output windows we really don't care about).
 		.filter((editor) => editor.document.uri.scheme === "file")
 		.filter((editor) => !file || fsPath(editor.document.uri) !== fsPath(file))
 		.length;
-	if (hasOtherOpenFiles)
+	if (hasOtherOpenFiles) {
 		await closeAllOpenFiles();
+		editorChanged = true;
+	}
 	if (file) {
-		const editor = await openFile(file);
+		let editor: vs.TextEditor;
+		if (!hasOtherOpenFiles && vs.window.activeTextEditor?.document.uri.scheme === "file" && fsPath(vs.window.activeTextEditor.document.uri) === fsPath(file)) {
+			editor = vs.window.activeTextEditor;
+			documentEol = editor.document.eol === vs.EndOfLine.CRLF ? "\r\n" : "\n";
+		} else {
+			editor = await openFile(file);
+			editorChanged = true;
+		}
 		// If closeAllOpenFiles was skipped because this file was already the only open file,
 		// ensure any unsaved changes from a previous test are still reverted.
 		if (editor.document.isDirty) {
 			logger.info(`Reverting current editor...`);
 			await vs.commands.executeCommand("workbench.action.files.revert");
+			editorChanged = true;
 		}
 	} else {
 		logger.info(`Not opening any file`);
 	}
+
+	return editorChanged;
 }
 
 export function attachLoggingWhenExtensionAvailable(attempt = 1) {
@@ -267,11 +280,13 @@ function setupTestLogging(): boolean {
 			// after we closed our log file to be included in the next.
 			logger = new BufferedLogger();
 
-			// Wait a little before closing, to ensure we capture anything in-progress.
-			await delay(100);
+			const deleteLog = shouldDeleteTestLog(!!process.env.CI, testResult);
+			// Wait a little before closing when keeping the log, to ensure we capture anything in-progress.
+			if (!deleteLog)
+				await delay(100);
 			await testLogger.dispose();
 			// On CI, we delete logs for passing/skipped tests to save space.
-			if (shouldDeleteTestLog(!!process.env.CI, testResult)) {
+			if (deleteLog) {
 				try {
 					fs.unlinkSync(logPath);
 				} catch { }
@@ -287,13 +302,14 @@ function setupTestLogging(): boolean {
 }
 
 export async function activate(file?: vs.Uri | null, initialAnalysisTimeoutSeconds = 120): Promise<void> {
-	await activateWithoutAnalysis(file);
+	const editorChanged = await activateWithoutAnalysis(file);
 
 	logger.info(`Waiting for initial analysis`);
 	await withTimeout(privateApi.initialAnalysis, "Initial analysis did not complete", initialAnalysisTimeoutSeconds);
 	// Opening a file above may start analysis after a short period so give it time to start
 	// before we continue.
-	await delay(50);
+	if (editorChanged)
+		await delay(50);
 	logger.info(`Waiting for in-progress analysis`);
 	await privateApi.currentAnalysis();
 
