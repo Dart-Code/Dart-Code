@@ -103,7 +103,7 @@ jobs:
           mkdir -p .dart_code_test_logs
           mkdir -p .test_results
           mkdir -p coverage
-        shell: pwsh
+        shell: bash
 
       - name: Set up XVFB
         if: matrix.os == 'ubuntu-latest'
@@ -183,15 +183,20 @@ jobs:
         if: matrix.bot == 'flutter_debug_chrome'
         run: flutter precache --web
 
-      - run: |
+      - name: Activate pub global test packages
+        if: env.RUN_TESTS == 'true' && (matrix.bot == 'dart' || matrix.bot == 'dart-antigravity')
+        run: |
           dart pub global activate --no-executables crypto
-          dart pub global activate --no-executables webdev
           dart pub global activate --no-executables args 2.3.0
           dart pub global activate --no-executables meta 1.7.0
           dart pub global activate --no-executables lints 1.0.0
           dart pub global activate --no-executables json_annotation 4.0.1
-        if: env.NEEDS_DART == 'true' || env.NEEDS_FLUTTER == 'true'
-        shell: pwsh
+        shell: bash
+
+      - name: Activate webdev
+        if: env.RUN_TESTS == 'true' && startsWith(matrix.bot, 'dart_web')
+        run: dart pub global activate --no-executables webdev
+        shell: bash
 
       - name: npm install
         run: npm install
@@ -207,12 +212,12 @@ jobs:
         run: npm run build-tests
 
       - name: dart pub get (hello_world)
-        if: startsWith(matrix.bot, 'dart')
+        if: env.RUN_TESTS == 'true' && startsWith(matrix.bot, 'dart')
         run: dart pub get
         working-directory: src/test/test_projects/hello_world
 
       - name: dart pub get (hello_world/example)
-        if: startsWith(matrix.bot, 'dart')
+        if: env.RUN_TESTS == 'true' && startsWith(matrix.bot, 'dart')
         run: dart pub get
         working-directory: src/test/test_projects/hello_world/example
 
@@ -227,12 +232,12 @@ jobs:
         working-directory: src/test/test_projects/dart_nested/nested1
 
       - name: dart pub get (web/hello_world)
-        if: startsWith(matrix.bot, 'dart_web')
+        if: env.RUN_TESTS == 'true' && startsWith(matrix.bot, 'dart_web')
         run: dart pub get
         working-directory: src/test/test_projects/web/hello_world
 
       - name: dart pub get (web/broken)
-        if: startsWith(matrix.bot, 'dart_web')
+        if: env.RUN_TESTS == 'true' && startsWith(matrix.bot, 'dart_web')
         run: dart pub get
         working-directory: src/test/test_projects/web/broken
 
@@ -252,23 +257,13 @@ jobs:
         working-directory: src/test/test_projects/dart_nested_flutter2/nested_flutter_example
 
       - name: flutter create (flutter_hello_world)
-        if: startsWith(matrix.bot, 'flutter') && matrix.bot != 'flutter_snap'
+        if: env.RUN_TESTS == 'true' && startsWith(matrix.bot, 'flutter') && matrix.bot != 'flutter_snap'
         run: flutter create .
         working-directory: src/test/test_projects/flutter_hello_world
 
       - name: flutter create (flutter_hello_world_bazel)
-        if: startsWith(matrix.bot, 'flutter') && matrix.bot != 'flutter_snap'
+        if: env.RUN_TESTS == 'true' && matrix.bot == 'flutter_debug'
         run: flutter create .
-        working-directory: src/test/test_projects/bazel_workspace/flutter_hello_world_bazel
-
-      - name: flutter pub get (flutter_hello_world)
-        if: startsWith(matrix.bot, 'flutter') && matrix.bot != 'flutter_snap'
-        run: flutter packages get
-        working-directory: src/test/test_projects/flutter_hello_world
-
-      - name: flutter pub get (flutter_hello_world_bazel)
-        if: startsWith(matrix.bot, 'flutter') && matrix.bot != 'flutter_snap'
-        run: flutter packages get
         working-directory: src/test/test_projects/bazel_workspace/flutter_hello_world_bazel
 
       - name: ps -x (before)
