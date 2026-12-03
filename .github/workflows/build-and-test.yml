@@ -146,9 +146,11 @@ jobs:
       - name: Set up Flutter ${{ matrix.build-version }}
         id: flutter
         if: env.NEEDS_FLUTTER == 'true'
-        uses: DanTup/gh-actions/setup-flutter@27c44eb7d43bced080fc5c9b6c3e4cfdd4cdcc41
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
           channel: ${{ matrix.build-version }}
+          # Enable caching on Linux first to benchmark cold miss vs warm hit timings before expanding to other OSes.
+          cache: ${{ matrix.os == 'ubuntu-latest' }}
 
       - name: Set up Dart ${{ matrix.build-version }}
         if: env.NEEDS_DART == 'true'
@@ -285,7 +287,7 @@ jobs:
           BOT: ${{ matrix.bot }}
           BUILD_VERSION: ${{ matrix.build-version }}
           LOGS_NAME: ${{ matrix.build-version }}
-          FLUTTER_REPO_PATH: ${{ steps.flutter.outputs.flutter-sdk }}
+          FLUTTER_REPO_PATH: ${{ steps.flutter.outputs.CACHE-PATH }}/flutter
 
       - name: npm run test-grammar
         if: matrix.bot == 'misc'
