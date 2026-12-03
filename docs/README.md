@@ -33,6 +33,9 @@ Documentation here is the source of truth for **high-level design, behavioral co
   - Private or internal identifiers (helper functions, local variables, internal boolean fields, internal constants, parameter names). Reference files, top-level components, public APIs, and user-facing settings or commands instead of internal plumbing.
   - Exact internal tuning values (debounce delays, cache TTLs, concurrency limits, buffer sizes, retry/throttle windows, sleep durations) unless the exact value is a user-facing or protocol contract. State the policy instead (for example, "debounced", "rate-limited", "bounded concurrency", or "short-lived in-memory cache").
   - Line-by-line control flow, data-structure mechanics, or routine API boilerplate (such as `Promise.allSettled`, `Math.max`, or 1-based to 0-based line conversions).
+  - Exhaustive catalogs of CLI flags, settings, commands, context keys, custom protocol/event names, or internal class/provider names—mention only those central to a design decision and let readers inspect the linked implementing files for the complete list.
+  - Code summaries that repeat *what* the code does without explaining *why*—capture the rationale behind non-obvious behaviors and protocol choices.
+  - Wall-of-text compression: do not pack dense 100+ word bullets just to stay under a line limit; keep prose genuinely high-level and scannable.
   - Duplicated explanations of topics owned by another doc—keep one canonical home per topic and cross-link from other docs.
 
 ### Examples (Good vs. Too Detailed)
@@ -49,9 +52,13 @@ Documentation here is the source of truth for **high-level design, behavioral co
    - **Good**: "`build/` folders are skipped *unless* they directly contain a `pubspec.yaml`, so generated build outputs are ignored while real Dart packages named `build` (such as `dart-lang/build`) are still discovered."
    - *Why this works*: Without noting this exception and its rationale, someone tightening folder exclusions could assume the `pubspec.yaml` check is accidental or redundant and accidentally break package discovery in repos like `dart-lang/build`.
 
+4. **CLI flags and protocol quirks → high-level purpose and *why***:
+   - **Avoid (repeating the code)**: "Passes `-DSILENT_VM_SERVICE=true`, `-DSILENT_OBSERVATORY=true`, `--no-dds`, `--no-serve-devtools`, and `--disable-service-auth-codes` when `dart.analyzerVmServicePort` is set, and advertises `supportsWindowShowMessageRequest` in experimental client capabilities."
+   - **Prefer (purpose and *why*)**: "When debugging the server's VM service (`dart.analyzerVmServicePort`), Dart-Code silences VM Service stdout banners and auxiliary servers because any non-LSP output on stdout breaks the JSON-RPC stream. Similarly, Dart-Code explicitly advertises `window/showMessageRequest` support because the LSP spec assumes every client implements it even though many do not, letting the server know it can safely send prompts."
+
 ### Structure and Style Conventions
 
-- **Target length and density**: Aim for concise, scannable prose matching [`release-process.md`](release-process.md) (typically ~70–130 lines / ~1,000–1,800 words). If a doc grows much longer, trim implementation details or split across focused docs.
+- **Target length and density**: Aim for concise, scannable prose matching [`release-process.md`](release-process.md) (typically ~70–110 lines / ~900–1,400 words). If a doc grows much longer, trim implementation details or split across focused docs.
 - **Header block**: Start with `# Title` and a 1–2 sentence overview, followed by a blockquote listing **`Key Implementing Files:`** (typically 3–6 primary entry points using bold relative Markdown links, such as `- **[`extensions/dart/src/extension/extension.ts`](../extensions/dart/src/extension/extension.ts)**: Brief role.`), optional **`Related Documentation:`** links to sibling docs, and an **`Important:`** sync reminder. (Step-by-step guides and workflow/process docs such as [`releasing.md`](releasing.md) and [`release-process.md`](release-process.md) may use **`Related Documentation:`** in place of **`Key Implementing Files:`**.)
 - **Sections**: Use numbered `## 1. ...`, `## 2. ...` headings separated by `---`, preferring `and` (with the Oxford comma) over `&`. Use `###` subheadings only when a section genuinely needs grouping.
 - **Highlighting rationale ("Why")**: State short reasons inline; use a `> **Why ...:**` blockquote callout for prominent or counterintuitive design decisions.
