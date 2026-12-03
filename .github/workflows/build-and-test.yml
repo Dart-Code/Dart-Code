@@ -233,6 +233,10 @@ jobs:
       - name: npm install
         run: npm install
 
+      # When RUN_TESTS == 'true', `npm test` / `npm run test:with-coverage` already builds both the
+      # extensions and tests via `pretest` / `pretest:with-coverage` (including coverage
+      # instrumentation when enabled). Only run these steps explicitly when tests are skipped
+      # (e.g. on merge_group) so we still verify compilation without duplicating builds on test bots.
       - name: npm build
         if: env.RUN_TESTS != 'true'
         run: npm run build
