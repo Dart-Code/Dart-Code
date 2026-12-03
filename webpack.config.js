@@ -39,10 +39,14 @@ module.exports = (env) => {
 			rules: [{
 				exclude: /node_modules/,
 				test: /\.ts$/,
-				loader: "ts-loader",
-				options: {
-					onlyCompileBundledFiles: true,
-				},
+				use: env && env.coverage
+					? [
+						{ loader: path.resolve(__dirname, "build/istanbul-loader.js") },
+						{ loader: "ts-loader", options: { onlyCompileBundledFiles: true } },
+					]
+					: [
+						{ loader: "ts-loader", options: { onlyCompileBundledFiles: true } },
+					],
 			}],
 		},
 		output: {

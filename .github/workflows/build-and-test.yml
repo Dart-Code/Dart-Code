@@ -279,8 +279,20 @@ jobs:
         run: ps -x
 
       - name: npm run test:with-coverage
-        if: env.RUN_TESTS == 'true'
+        if: env.RUN_TESTS == 'true' && matrix.build-version == 'stable' && matrix.bot != 'flutter_repo'
         run: npm run test:with-coverage
+        env:
+          CI: true
+          ELECTRON_NO_ATTACH_CONSOLE: 1
+          DISPLAY: ":99.0"
+          BOT: ${{ matrix.bot }}
+          BUILD_VERSION: ${{ matrix.build-version }}
+          LOGS_NAME: ${{ matrix.build-version }}
+          FLUTTER_REPO_PATH: ${{ steps.flutter.outputs.flutter-sdk }}
+
+      - name: npm test
+        if: env.RUN_TESTS == 'true' && (matrix.build-version != 'stable' || matrix.bot == 'flutter_repo')
+        run: npm test
         env:
           CI: true
           ELECTRON_NO_ATTACH_CONSOLE: 1
@@ -318,7 +330,7 @@ jobs:
 
       - name: Store coverage
         uses: actions/upload-artifact@v7
-        if: success() && matrix.build-version == 'stable'
+        if: success() && matrix.build-version == 'stable' && matrix.bot != 'flutter_repo'
         with:
           name: coverage-${{ matrix.build-version }}-${{ matrix.os }}-${{ matrix.bot }}
           path: coverage
