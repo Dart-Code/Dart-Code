@@ -101,7 +101,7 @@ export async function terminateAndCleanupDebugClient(
 		throw terminateError;
 }
 
-export function createDebugClient(debuggerType: DebuggerType) {
+export function createDebugClient(debuggerType: DebuggerType, { autoCleanup = true }: { autoCleanup?: boolean } = {}) {
 	const descriptor = privateApi.debugAdapterDescriptorFactory.descriptorForType(debuggerType);
 	const trackerFactories = privateApi.trackerFactories as DebugAdapterTrackerFactory[];
 	const dc = descriptor instanceof DebugAdapterExecutable
@@ -122,7 +122,8 @@ export function createDebugClient(debuggerType: DebuggerType) {
 
 	dc.defaultTimeout = 120000;
 	const thisDc = dc;
-	defer("Terminate and clean up debug client/adapter", (testResult) => terminateAndCleanupDebugClient(thisDc, debuggerType, testResult));
+	if (autoCleanup)
+		defer("Terminate and clean up debug client/adapter", (testResult) => terminateAndCleanupDebugClient(thisDc, debuggerType, testResult));
 	return thisDc;
 }
 

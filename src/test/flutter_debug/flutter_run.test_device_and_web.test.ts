@@ -8,6 +8,7 @@ import { waitFor } from "../../shared/utils/promises";
 import { DartDebugClient } from "../dart_debug_client";
 import { createDebugClient, ensureFrameCategories, ensureMapEntries, ensureNoVariable, ensureVariable, ensureVariableEvaluateName, ensureVariableWithIndex, flutterTestDeviceId, flutterTestDeviceIsWeb, isExternalPackage, isLocalPackage, isSdkFrame, isUserCode, killFlutterTester, startDebugger, waitAllThrowIfTerminates } from "../debug_helpers";
 import { activateWithoutAnalysis, deferUntilLast, delay, flutterHelloWorldBrokenFile, flutterHelloWorldGettersFile, flutterHelloWorldMainFile, flutterHelloWorldThrowInExternalPackageFile, flutterHelloWorldThrowInLocalPackageFile, flutterHelloWorldThrowInSdkFile, getDefinition, getPackages, myPackageFolder, openFile, positionOf, privateApi, setConfigForTest, uriFor, waitForResult, watchPromise } from "../helpers";
+import { SharedDebugSession } from "../shared_debug_session";
 
 const deviceName = flutterTestDeviceIsWeb ? "Chrome" : "Flutter test device";
 
@@ -25,7 +26,17 @@ describe(`flutter run debugger (launch on ${flutterTestDeviceId})`, () => {
 	});
 
 	let dc: DartDebugClient;
-	beforeEach("create debug client", () => {
+	const shared = new SharedDebugSession({
+		afterTerminate: () => watchPromise("Killing flutter_tester processes", killFlutterTester()),
+		debuggerType: DebuggerType.Flutter,
+		onClient: (client) => dc = client,
+		script: flutterHelloWorldMainFile,
+		waitForReady: (client) => client.flutterAppStarted(),
+	});
+
+	beforeEach("create debug client", function () {
+		if (shared.ownsTest(this.currentTest))
+			return;
 		if (privateApi.debugSessions.length > 0) {
 			privateApi.logger.warn(`Some debug sessions are already running before test started:`);
 			for (const debugSession of privateApi.debugSessions) {
@@ -38,7 +49,9 @@ describe(`flutter run debugger (launch on ${flutterTestDeviceId})`, () => {
 		dc = createDebugClient(DebuggerType.Flutter);
 	});
 
-	beforeEach(() => {
+	beforeEach(function () {
+		if (shared.ownsTest(this.currentTest))
+			return;
 		deferUntilLast("Kill flutter_tester", () => watchPromise("Killing flutter_tester processes", killFlutterTester()));
 	});
 
@@ -84,16 +97,12 @@ describe(`flutter run debugger (launch on ${flutterTestDeviceId})`, () => {
 		await waitForResult(() => privateApi.debugCommands.vmServices.serviceExtensionIsLoaded(VmServiceExtension.InspectorSelectMode) === false, "Inspector select mode unloaded");
 	});
 
-	it("runs, collects expected output, and exposes expected debugger services/extensions in debug mode and after a hot restart", async () => {
-		const config = await startDebugger(dc, flutterHelloWorldMainFile);
+	shared.it("runs, collects expected output, and exposes expected debugger services/extensions in debug mode and after a hot restart", async () => {
 		await waitAllThrowIfTerminates(dc,
-			dc.assertOutputContains("console", `Launching lib${path.sep}main.dart on ${deviceName} in debug mode...\n`),
-			dc.assertOutputContains("stdout", "Hello, world!"),
-			dc.assertOutputContains("console", "Logging from dart:developer!"),
-			dc.assertOutputContains("console", "<<end_of_long_line>>"),
-			dc.flutterAppStarted(),
-			dc.configurationSequence(),
-			dc.launch(config),
+			shared.assertOutputContains("console", `Launching lib${path.sep}main.dart on ${deviceName} in debug mode...\n`),
+			shared.assertOutputContains("stdout", "Hello, world!"),
+			shared.assertOutputContains("console", "Logging from dart:developer!"),
+			shared.assertOutputContains("console", "<<end_of_long_line>>"),
 		);
 
 		await waitForResult(() => privateApi.debugCommands.vmServices.serviceIsRegistered(VmService.HotReload) === true, "Hot reload registered");
@@ -116,16 +125,13 @@ describe(`flutter run debugger (launch on ${flutterTestDeviceId})`, () => {
 		await delay(1000);
 		await dc.threadsRequest();
 
-		await waitAllThrowIfTerminates(dc,
-			dc.waitForEvent("terminated"),
-			dc.terminateRequest(),
-		);
+		await shared.terminate();
 
 		await waitForResult(() => privateApi.debugCommands.vmServices.serviceIsRegistered(VmService.HotReload) === false, "Hot reload unregistered");
 		await waitForResult(() => privateApi.debugCommands.vmServices.serviceExtensionIsLoaded(VmServiceExtension.DebugPaint) === false, "Debug paint unloaded");
 		await waitForResult(() => privateApi.debugCommands.vmServices.serviceExtensionIsLoaded(VmServiceExtension.DebugBanner) === false, "Debug banner unloaded");
 		await waitForResult(() => privateApi.debugCommands.vmServices.serviceExtensionIsLoaded(VmServiceExtension.InspectorSelectMode) === false, "Inspector select mode unloaded");
-	});
+	}, { runLast: true });
 
 	it("can quit during a build", async () => {
 		const config = await startDebugger(dc, flutterHelloWorldMainFile);
@@ -148,14 +154,13 @@ describe(`flutter run debugger (launch on ${flutterTestDeviceId})`, () => {
 	});
 
 	const numReloads = 1;
-	it(`stops at a breakpoint after each reload (${numReloads})`, async () => {
+	shared.it(`stops at a breakpoint after each reload (${numReloads})`, async () => {
 		await openFile(flutterHelloWorldMainFile);
-		const config = await startDebugger(dc, flutterHelloWorldMainFile);
 		const expectedLocation = {
 			line: positionOf("^// BREAKPOINT1").line, // positionOf is 0-based, and seems to want 1-based, BUT comment is on next line!
 			path: fsPath(flutterHelloWorldMainFile),
 		};
-		await watchPromise("stops_at_a_breakpoint->hitBreakpoint", dc.hitBreakpoint(config, expectedLocation));
+		await watchPromise("stops_at_a_breakpoint->hitBreakpoint", shared.hitBreakpoint(expectedLocation));
 		const initialStack = await dc.getStack();
 		const initialFrames = initialStack.body.stackFrames;
 		// Web/Flutter have slightly different representations of this
@@ -167,7 +172,7 @@ describe(`flutter run debugger (launch on ${flutterTestDeviceId})`, () => {
 		dc.assertPath(initialFrames[0].source!.path, expectedLocation.path);
 		assert.equal(initialFrames[0].source!.name, "package:flutter_hello_world/main.dart");
 
-		await watchPromise("stops_at_a_breakpoint->resume", dc.resume());
+		await watchPromise("stops_at_a_breakpoint->resume", shared.resume());
 
 		// Add some invalid breakpoints because in the past they've caused us issues
 		// https://github.com/Dart-Code/Dart-Code/issues/1437.
@@ -198,11 +203,6 @@ describe(`flutter run debugger (launch on ${flutterTestDeviceId})`, () => {
 				watchPromise(`stops_at_a_breakpoint->reload:${i}->hotReload:breakpoint`, dc.hotReload()),
 			);
 		}
-
-		await waitAllThrowIfTerminates(dc,
-			dc.waitForEvent("terminated"),
-			dc.terminateRequest(),
-		);
 	});
 
 	it("stops at a breakpoint in a part file");
@@ -447,9 +447,8 @@ describe(`flutter run debugger (launch on ${flutterTestDeviceId})`, () => {
 
 	it("downloads SDK source code from the VM");
 
-	it("stops at a breakpoint with a condition returning true, not one returning false, and reports evaluation errors", async () => {
+	shared.it("stops at a breakpoint with a condition returning true, not one returning false, and reports evaluation errors", async () => {
 		await openFile(flutterHelloWorldMainFile);
-		const config = await startDebugger(dc, flutterHelloWorldMainFile);
 
 		// BREAKPOINT2 runs before BREAKPOINT1, so the false condition
 		// is evaluated first. The true condition then stops at BREAKPOINT1.
@@ -459,33 +458,24 @@ describe(`flutter run debugger (launch on ${flutterTestDeviceId})`, () => {
 
 		await waitAllThrowIfTerminates(
 			dc,
-			dc.waitForEvent("initialized")
-				.then(() => dc.setBreakpointsRequest({
-					breakpoints: [
-						{ condition: "1 == 0", line: breakpoint2Line }, // Miss
-						{ condition: "1 + '1'", line: breakpoint3Line }, // Invalid
-						{ condition: "1 == 1", line: breakpoint1Line }, // Hit
-					],
-					source: { path: fsPath(flutterHelloWorldMainFile) },
-				}))
-				.then(() => dc.configurationDoneRequest()),
 			dc.assertOutputContains("console", `Debugger failed to evaluate breakpoint condition "1 + '1'"`),
 			dc.assertStoppedLocation("breakpoint", {
 				line: breakpoint1Line,
 				path: fsPath(flutterHelloWorldMainFile),
 			}),
-			dc.launch(config),
-		);
-
-		await waitAllThrowIfTerminates(dc,
-			dc.waitForEvent("terminated"),
-			dc.terminateRequest(),
+			dc.setBreakpointsRequest({
+				breakpoints: [
+					{ condition: "1 == 0", line: breakpoint2Line }, // Miss
+					{ condition: "1 + '1'", line: breakpoint3Line }, // Invalid
+					{ condition: "1 == 1", line: breakpoint1Line }, // Hit
+				],
+				source: { path: fsPath(flutterHelloWorldMainFile) },
+			}).then(() => shared.startReload()),
 		);
 	});
 
-	it("provides local variables and evaluateNames when stopped at a breakpoint", async () => {
+	shared.it("provides local variables and evaluateNames when stopped at a breakpoint", async () => {
 		await openFile(flutterHelloWorldMainFile);
-		const debugConfig = await startDebugger(dc, flutterHelloWorldMainFile);
 
 		const breakpoint1Line = positionOf("^// BREAKPOINT1").line;
 		const breakpoint2Line = positionOf("^// BREAKPOINT2").line;
@@ -495,20 +485,17 @@ describe(`flutter run debugger (launch on ${flutterTestDeviceId})`, () => {
 			// https://github.com/dart-lang/webdev/issues/2340
 			await waitAllThrowIfTerminates(
 				dc,
-				dc.waitForEvent("initialized")
-					.then(() => dc.setBreakpointsRequest({
-						breakpoints: [
-							{ line: breakpoint2Line },
-							{ line: breakpoint1Line },
-						],
-						source: { path: fsPath(flutterHelloWorldMainFile) },
-					}))
-					.then(() => dc.configurationDoneRequest()),
 				dc.assertStoppedLocation("breakpoint", {
 					line: breakpoint2Line,
 					path: fsPath(flutterHelloWorldMainFile),
 				}),
-				dc.launch(debugConfig),
+				dc.setBreakpointsRequest({
+					breakpoints: [
+						{ line: breakpoint2Line },
+						{ line: breakpoint1Line },
+					],
+					source: { path: fsPath(flutterHelloWorldMainFile) },
+				}).then(() => shared.startReload()),
 			);
 
 			const stack = await dc.getStack();
@@ -526,7 +513,7 @@ describe(`flutter run debugger (launch on ${flutterTestDeviceId})`, () => {
 				dc.resume(),
 			);
 		} else {
-			await dc.hitBreakpoint(debugConfig, {
+			await shared.hitBreakpoint({
 				line: breakpoint1Line,
 				path: fsPath(flutterHelloWorldMainFile),
 			});
@@ -622,11 +609,6 @@ describe(`flutter run debugger (launch on ${flutterTestDeviceId})`, () => {
 		} else {
 			await Promise.all(allVariables.map((v) => ensureVariableEvaluateName(dc, v, { frameId })));
 		}
-
-		await waitAllThrowIfTerminates(dc,
-			dc.waitForEvent("terminated"),
-			dc.terminateRequest(),
-		);
 	});
 
 	it("includes fields and getters in variables when stopped at a breakpoint", async function () {
@@ -873,4 +855,6 @@ describe(`flutter run debugger (launch on ${flutterTestDeviceId})`, () => {
 			expectedErrorLines.map((s) => s.toLowerCase()),
 		);
 	});
+
+	shared.registerTests();
 });
