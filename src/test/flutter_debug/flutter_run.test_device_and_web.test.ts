@@ -6,8 +6,9 @@ import { DebuggerType, VmService, VmServiceExtension } from "../../shared/enums"
 import { fsPath } from "../../shared/utils/fs";
 import { waitFor } from "../../shared/utils/promises";
 import { DartDebugClient } from "../dart_debug_client";
-import { createDebugClient, createSharedDebugSession, ensureFrameCategories, ensureMapEntries, ensureNoVariable, ensureVariable, ensureVariableEvaluateName, ensureVariableWithIndex, flutterTestDeviceId, flutterTestDeviceIsWeb, isExternalPackage, isLocalPackage, isSdkFrame, isUserCode, killFlutterTester, startDebugger, waitAllThrowIfTerminates } from "../debug_helpers";
+import { createDebugClient, ensureFrameCategories, ensureMapEntries, ensureNoVariable, ensureVariable, ensureVariableEvaluateName, ensureVariableWithIndex, flutterTestDeviceId, flutterTestDeviceIsWeb, isExternalPackage, isLocalPackage, isSdkFrame, isUserCode, killFlutterTester, startDebugger, waitAllThrowIfTerminates } from "../debug_helpers";
 import { activateWithoutAnalysis, deferUntilLast, delay, flutterHelloWorldBrokenFile, flutterHelloWorldGettersFile, flutterHelloWorldMainFile, flutterHelloWorldThrowInExternalPackageFile, flutterHelloWorldThrowInLocalPackageFile, flutterHelloWorldThrowInSdkFile, getDefinition, getPackages, myPackageFolder, openFile, positionOf, privateApi, setConfigForTest, uriFor, waitForResult, watchPromise } from "../helpers";
+import { SharedDebugSession } from "../shared_debug_session";
 
 const deviceName = flutterTestDeviceIsWeb ? "Chrome" : "Flutter test device";
 
@@ -25,7 +26,7 @@ describe(`flutter run debugger (launch on ${flutterTestDeviceId})`, () => {
 	});
 
 	let dc: DartDebugClient;
-	const shared = createSharedDebugSession({
+	const shared = new SharedDebugSession({
 		afterTerminate: () => watchPromise("Killing flutter_tester processes", killFlutterTester()),
 		debuggerType: DebuggerType.Flutter,
 		onClient: (client) => dc = client,
@@ -458,18 +459,18 @@ describe(`flutter run debugger (launch on ${flutterTestDeviceId})`, () => {
 		await waitAllThrowIfTerminates(
 			dc,
 			dc.assertOutputContains("console", `Debugger failed to evaluate breakpoint condition "1 + '1'"`),
-			shared.hitBreakpoints(
-				fsPath(flutterHelloWorldMainFile),
-				[
+			dc.assertStoppedLocation("breakpoint", {
+				line: breakpoint1Line,
+				path: fsPath(flutterHelloWorldMainFile),
+			}),
+			dc.setBreakpointsRequest({
+				breakpoints: [
 					{ condition: "1 == 0", line: breakpoint2Line }, // Miss
 					{ condition: "1 + '1'", line: breakpoint3Line }, // Invalid
 					{ condition: "1 == 1", line: breakpoint1Line }, // Hit
 				],
-				{
-					line: breakpoint1Line,
-					path: fsPath(flutterHelloWorldMainFile),
-				},
-			),
+				source: { path: fsPath(flutterHelloWorldMainFile) },
+			}).then(() => shared.startReload()),
 		);
 	});
 
@@ -482,16 +483,19 @@ describe(`flutter run debugger (launch on ${flutterTestDeviceId})`, () => {
 		if (!flutterTestDeviceIsWeb) {
 			// Check that type args are excluded from local variables when stopped at a breakpoint in a generic method.
 			// https://github.com/dart-lang/webdev/issues/2340
-			await shared.hitBreakpoints(
-				fsPath(flutterHelloWorldMainFile),
-				[
-					{ line: breakpoint2Line },
-					{ line: breakpoint1Line },
-				],
-				{
+			await waitAllThrowIfTerminates(
+				dc,
+				dc.assertStoppedLocation("breakpoint", {
 					line: breakpoint2Line,
 					path: fsPath(flutterHelloWorldMainFile),
-				},
+				}),
+				dc.setBreakpointsRequest({
+					breakpoints: [
+						{ line: breakpoint2Line },
+						{ line: breakpoint1Line },
+					],
+					source: { path: fsPath(flutterHelloWorldMainFile) },
+				}).then(() => shared.startReload()),
 			);
 
 			const stack = await dc.getStack();
