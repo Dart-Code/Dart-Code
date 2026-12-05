@@ -588,7 +588,7 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 
 	context.subscriptions.push(new OpenInOtherEditorCommands(logger, sdks));
 	context.subscriptions.push(new SettingsCommands());
-	context.subscriptions.push(new TestCommands(logger, workspaceContext, vsCodeTestController));
+	context.subscriptions.push(new TestCommands(logger, workspaceContext, vsCodeTestController, testCoordinator));
 	context.subscriptions.push(new LspGoToLocationCommand(analyzer));
 	context.subscriptions.push(new LspGoToSuperCommand(analyzer));
 	context.subscriptions.push(new LspGoToAugmentedCommand(analyzer));

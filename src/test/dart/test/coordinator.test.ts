@@ -737,4 +737,31 @@ hello_world
 			`Could not find test 1 for session ${sessionID}`,
 		]);
 	});
+
+	it("tracks whether a debug session produced test runner activity", () => {
+		const coordinator = privateApi.testCoordinator;
+		const suitePath = fsPath(helloWorldRenameTestFile);
+
+		coordinator.handleDebugSessionStart("dbg-no-activity", "sess-no-activity", fsPath(helloWorldFolder));
+		coordinator.handleDebugSessionStart("dbg-activity", "sess-activity", fsPath(helloWorldFolder));
+		defer("End test coordinator sessions", () => {
+			coordinator.handleDebugSessionEnd("dbg-no-activity", "sess-no-activity");
+			coordinator.handleDebugSessionEnd("dbg-activity", "sess-activity");
+		});
+
+		// A session that never emits notifications reports no test results.
+		assert.equal(coordinator.didSessionProduceTestResults("sess-no-activity"), false);
+		assert.equal(coordinator.didSessionProduceTestResults("sess-unknown"), false);
+
+		// A session that emits a notification is marked as having produced results.
+		coordinator.handleDebugSessionCustomEvent("dbg-activity", "sess-activity", "dart.testNotification", {
+			suite: { id: 0, path: suitePath, platform: "vm" },
+			time: 0,
+			type: "suite",
+		});
+		assert.equal(coordinator.didSessionProduceTestResults("sess-activity"), true);
+
+		// Activity is tracked per session.
+		assert.equal(coordinator.didSessionProduceTestResults("sess-no-activity"), false);
+	});
 });

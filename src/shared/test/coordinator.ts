@@ -27,6 +27,11 @@ export class TestSessionCoordinator implements IAmDisposable {
 		cwd: string | undefined,
 		suiteForID: Record<string, SuiteData | undefined>,
 		suiteForTestID: Record<string, SuiteData | undefined>,
+		/**
+		 * Whether the session emitted any test runner notifications, indicating the test
+		 * process actually launched and ran (rather than failing at process startup).
+		 */
+		sawTestActivity?: boolean,
 	} | undefined> = {};
 
 	/**
@@ -79,8 +84,19 @@ export class TestSessionCoordinator implements IAmDisposable {
 		}
 	}
 
+	/**
+	 * Returns true if the given debug session produced any test runner notifications.
+	 * A session that terminates without any activity likely failed to launch the test
+	 * process (for example, "The command line is too long" on Windows) rather than
+	 * running tests that happened to produce no results.
+	 */
+	public didSessionProduceTestResults(dartCodeDebugSessionID: string): boolean {
+		return this.debugSessionLookups[dartCodeDebugSessionID]?.sawTestActivity ?? false;
+	}
+
 	public handleNotification(debugSessionID: string, dartCodeDebugSessionID: string, evt: Notification): void {
 		evt = this.normalizeNotification(dartCodeDebugSessionID, evt);
+		(this.debugSessionLookups[dartCodeDebugSessionID] ??= { cwd: undefined, suiteForID: {}, suiteForTestID: {} }).sawTestActivity = true;
 		switch (evt.type) {
 			// We won't get notifications that aren't directly tied to Suites because
 			// of how the DA works.

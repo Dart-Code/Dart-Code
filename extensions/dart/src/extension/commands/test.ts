@@ -5,6 +5,7 @@ import { URI } from "vscode-uri";
 import { DartTestCapabilities } from "../../../../../src/shared/capabilities/dart_test";
 import { noAction } from "../../../../../src/shared/constants";
 import { IAmDisposable, Logger } from "../../../../../src/shared/interfaces";
+import { TestSessionCoordinator } from "../../../../../src/shared/test/coordinator";
 import { RunnableTreeNode, SuiteData, SuiteNode, TestNode, TreeNode } from "../../../../../src/shared/test/test_model";
 import { getPackageTestCapabilitiesForDartProject } from "../../../../../src/shared/test/version";
 import { disposeAll, escapeDartString, generateTestNameFromFileName, uniq } from "../../../../../src/shared/utils";
@@ -30,7 +31,7 @@ export let isInImplementationFileThatCanHaveTest = false;
 export class TestCommands implements IAmDisposable {
 	private disposables: IAmDisposable[] = [];
 
-	constructor(protected readonly logger: Logger, protected readonly wsContext: WorkspaceContext, private readonly vsCodeTestController: VsCodeTestController | undefined) {
+	constructor(protected readonly logger: Logger, protected readonly wsContext: WorkspaceContext, private readonly vsCodeTestController: VsCodeTestController | undefined, private readonly testCoordinator: TestSessionCoordinator | undefined) {
 		this.disposables.push(
 			vs.commands.registerCommand("_dart.startDebuggingTestFromOutline", (test: TestOutlineInfo, launchTemplate: Record<string, unknown> | undefined) => this.startTestFromOutline(false, test, launchTemplate)),
 			vs.commands.registerCommand("_dart.startWithoutDebuggingTestFromOutline", (test: TestOutlineInfo, launchTemplate: Record<string, unknown> | undefined) => this.startTestFromOutline(true, test, launchTemplate)),
@@ -333,6 +334,16 @@ export class TestCommands implements IAmDisposable {
 				return false;
 			}
 			await terminatedPromise;
+
+			// If the session ended without the test runner reporting anything, the test
+			// process likely failed to launch (for example, "The command line is too long"
+			// on Windows) rather than running tests that produced no results. Surface that
+			// instead of silently skipping the suite, since the only other evidence is
+			// text in the Debug Console.
+			if (!token?.isCancellationRequested && this.testCoordinator && !this.testCoordinator.didSessionProduceTestResults(dartCodeDebugSessionID)) {
+				void vs.window.showErrorMessage(`Tests for "${launchConfiguration.name}" did not run: the test process exited without reporting any results. Check the Debug Console for details.`);
+				return false;
+			}
 			return true;
 		} finally {
 			disposeAll(subs);
