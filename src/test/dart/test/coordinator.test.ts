@@ -8,8 +8,7 @@ import { TestSessionCoordinator } from "../../../shared/test/coordinator";
 import { TestModel, TestSource } from "../../../shared/test/test_model";
 import { GroupNotification, SuiteNotification, TestStartNotification } from "../../../shared/test_protocol";
 import { fsPath } from "../../../shared/utils/fs";
-import { waitFor } from "../../../shared/utils/promises";
-import { activate, checkTreeNodeResults, clearTestTree, closeAllOpenFiles, defer, delay, findSuiteNode, getPackages, helloWorldFolder, helloWorldRenameTestFile, helloWorldTestFolder, makeTestTextTree, openFile, privateApi, sb, setTestContent } from "../../helpers";
+import { activate, checkTreeNodeResults, clearTestTree, closeAllOpenFiles, defer, delay, findSuiteNode, getExpectedOutline, getPackages, helloWorldFolder, helloWorldRenameTestFile, helloWorldTestFolder, makeTestTextTree, openFile, privateApi, sb, setTestContent } from "../../helpers";
 
 describe("test coordinator", () => {
 	before("get packages", () => getPackages());
@@ -24,7 +23,8 @@ import "package:test/test.dart";
 void main() => test("test 1", () {});
 		`);
 
-		await waitFor(() => makeTestTextTree({ uriFilter: helloWorldRenameTestFile }).join("\n").includes("test 1"));
+		await getExpectedOutline();
+		privateApi.testDiscoverer.forceUpdate(helloWorldRenameTestFile);
 
 		const suitePath = fsPath(helloWorldRenameTestFile);
 		const coordinator = privateApi.testCoordinator;
@@ -65,7 +65,8 @@ import "package:test/test.dart";
 void main() => test("test 1", () {});
 		`);
 
-		await waitFor(() => makeTestTextTree({ uriFilter: helloWorldRenameTestFile }).join("\n").includes("test 1"));
+		await getExpectedOutline();
+		privateApi.testDiscoverer.forceUpdate(helloWorldRenameTestFile);
 
 		const suitePath = fsPath(helloWorldRenameTestFile);
 		const coordinator = privateApi.testCoordinator;
@@ -168,7 +169,8 @@ import "package:test/test.dart";
 void main() => test("test 1", () {});
 		`.trim());
 
-		await waitFor(() => makeTestTextTree({ uriFilter: helloWorldRenameTestFile }).join("\n").includes("test 1"));
+		await getExpectedOutline();
+		privateApi.testDiscoverer.forceUpdate(helloWorldRenameTestFile);
 
 		const suitePath = fsPath(helloWorldRenameTestFile);
 		const utilsPath = path.join(fsPath(helloWorldTestFolder), "utils.dart");
@@ -292,7 +294,8 @@ void main() {
 }
 		`.trim());
 
-		await waitFor(() => makeTestTextTree({ uriFilter: helloWorldRenameTestFile }).join("\n").includes("calls (setUpAll)"));
+		await getExpectedOutline();
+		privateApi.testDiscoverer.forceUpdate(helloWorldRenameTestFile);
 
 		const suitePath = fsPath(helloWorldRenameTestFile);
 		const utilsPath = path.join(fsPath(helloWorldTestFolder), "utils.dart");
@@ -533,7 +536,8 @@ void main() {
 }
 		`.trim());
 
-		await waitFor(() => makeTestTextTree({ uriFilter: helloWorldRenameTestFile }).join("\n").includes("my test"));
+		await getExpectedOutline();
+		privateApi.testDiscoverer.forceUpdate(helloWorldRenameTestFile);
 
 		const cwd = fsPath(helloWorldFolder);
 		const suitePath = fsPath(helloWorldRenameTestFile);
