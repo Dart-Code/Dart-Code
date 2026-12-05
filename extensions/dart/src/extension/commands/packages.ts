@@ -16,6 +16,7 @@ import { getExcludedFolders } from "../utils";
 import { getFolderToRunCommandIn } from "../utils/vscode/projects";
 import { runBatchFolderOperation } from "./batch_progress";
 import { BaseSdkCommands, commandState } from "./sdk";
+import { pubPackageCommandState } from "../sdk/pub_status_item";
 
 let isFetchingPackages = false;
 let runPubGetDelayTimer: NodeJS.Timeout | undefined;
@@ -26,6 +27,10 @@ let runPubGetDelayTimer: NodeJS.Timeout | undefined;
 let lastPubspecSaveReason: vs.TextDocumentSaveReason | undefined;
 
 export class PackageCommands extends BaseSdkCommands {
+	/// Optional hook notified when a pubspec file changes so the Pub Status
+	/// language status row can refresh (even when automatic pub is disabled).
+	public pubStatusItem?: { notifyPubspecChanged(): void };
+
 	constructor(logger: Logger, context: Context, workspace: DartWorkspaceContext, dartCapabilities: DartCapabilities) {
 		super(logger, context, workspace, dartCapabilities);
 		this.disposables.push(vs.commands.registerCommand("dart.getPackages", this.getPackages.bind(this)));
@@ -153,27 +158,32 @@ export class PackageCommands extends BaseSdkCommands {
 			}, (progress, token) => this.runPackageCommand(uri, { progressReporter: progress, cancellationToken: token }, options, { onlyShowWorkspaceRoots }));
 		}
 
-		if (Array.isArray(uri)) {
-			uri = getPubWorkspaceOrPackageFolderUris(uri);
-			if (uri.length === 1)
-				uri = uri[0];
-		} else if (typeof uri === "string") {
-			uri = getPubWorkspaceFolderOrPackageFolderPath(uri);
-		} else if (uri) {
-			uri = getPubWorkspaceFolderOrPackageFolderUri(uri);
+		pubPackageCommandState.busy = true;
+		try {
+			if (Array.isArray(uri)) {
+				uri = getPubWorkspaceOrPackageFolderUris(uri);
+				if (uri.length === 1)
+					uri = uri[0];
+			} else if (typeof uri === "string") {
+				uri = getPubWorkspaceFolderOrPackageFolderPath(uri);
+			} else if (uri) {
+				uri = getPubWorkspaceFolderOrPackageFolderUri(uri);
+			}
+
+			if (Array.isArray(uri)) {
+				const uris = uri.map((item) => typeof item === "string" ? vs.Uri.file(item) : item);
+				await runBatchFolderOperation(uris, operationProgress, options.runForUri);
+				return;
+			}
+
+			const resolvedUri = await this.resolvePackageTargetUri(uri, options.placeHolder, { onlyShowWorkspaceRoots });
+			if (!resolvedUri)
+				return;
+
+			return await options.runForUri(resolvedUri, operationProgress);
+		} finally {
+			pubPackageCommandState.busy = false;
 		}
-
-		if (Array.isArray(uri)) {
-			const uris = uri.map((item) => typeof item === "string" ? vs.Uri.file(item) : item);
-			await runBatchFolderOperation(uris, operationProgress, options.runForUri);
-			return;
-		}
-
-		const resolvedUri = await this.resolvePackageTargetUri(uri, options.placeHolder, { onlyShowWorkspaceRoots });
-		if (!resolvedUri)
-			return;
-
-		return options.runForUri(resolvedUri, operationProgress);
 	}
 
 	private async runPackageCommandForUri(uri: vs.Uri, args: string[], operationProgress?: OperationProgress): Promise<RunProcessResult | undefined> {
@@ -256,6 +266,7 @@ export class PackageCommands extends BaseSdkCommands {
 		}
 
 		this.logger.info(`Pubspec ${filePath} was modified`);
+		this.pubStatusItem?.notifyPubspecChanged();
 		const conf = config.for(uri);
 
 		// Don't do anything if we're disabled.
