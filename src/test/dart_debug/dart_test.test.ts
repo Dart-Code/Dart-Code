@@ -334,7 +334,12 @@ describe("dart test debugger", () => {
 		const visitor = new TestOutlineVisitor(logger, fsPath(helloWorldTestTreeFile));
 		const outline = await getExpectedOutline();
 		visitor.visit(outline);
-		for (const test of visitor.tests.filter((t) => !t.isGroup)) {
+		// A spread subset is enough to exercise the overlapping-ID handling —
+		// every run still checks the whole tree — without spawning a `dart test`
+		// process per test node. See https://github.com/Dart-Code/Dart-Code/issues/6543.
+		const allTests = visitor.tests.filter((t) => !t.isGroup);
+		const testSubset = [...new Set([0, Math.floor(allTests.length / 2), allTests.length - 1])].map((i) => allTests[i]);
+		for (const test of testSubset) {
 			// Run the test.
 			const execInfo = testUtils.getTestExecutionInfo(fsPath(helloWorldTestTreeFile), [testUtils.getTestSelectionForOutline(test)], false);
 			await runWithoutDebugging(
