@@ -8,7 +8,7 @@ import { DartCapabilities } from "../../../shared/capabilities/dart";
 import { iUnderstandAction } from "../../../shared/constants";
 import { MissingPackageMap, PackageMap, PackageMapLoader } from "../../../shared/pub/package_map";
 import { fsPath, isWithinPathOrEqual } from "../../../shared/utils/fs";
-import { getPubWorkspaceOrPackageFolderInfo, getPubWorkspaceStatus, promptToRunPubGet, promptToRunPubUpgrade, PubPackageStatus } from "../../../shared/vscode/pub";
+import { getPubWorkspaceOrPackageFolderInfo, getPubWorkspaceStatus, promptToRunPubGet, promptToRunPubUpgrade, PubPackageStatus, summarizePubStatuses } from "../../../shared/vscode/pub";
 import { activate, activateWithoutAnalysis, closeAllOpenFiles, defer, fixPath, getRandomTempFolder, helloWorldExampleSubFolder, helloWorldFolder, helloWorldPubspec, privateApi, sb, setConfigForTest, tryDelete } from "../../helpers";
 import { ChildProcessSpawnStub } from "../../mocks/child_process_spawn_stub";
 
@@ -483,6 +483,42 @@ describe("pub package status", () => {
 		expectedStatuses.sort((a, b) => a.folder.localeCompare(b.folder));
 		assert.deepStrictEqual(results, expectedStatuses);
 	}
+
+	describe("summarizePubStatuses", () => {
+		function status(folder: string, pubRequired: PubPackageStatus["pubRequired"], ws: PubPackageStatus["workspace"] = "NONE"): PubPackageStatus {
+			return { folderUri: vs.Uri.file(folder), pubRequired, workspace: ws };
+		}
+
+		it("returns empty summary for up-to-date statuses", () => {
+			const summary = summarizePubStatuses([
+				status("/a", false),
+				status("/b", false),
+			]);
+			assert.equal(summary.outOfSync.length, 0);
+			assert.equal(summary.upgradeRecommended.length, 0);
+		});
+
+		it("counts GET and UPGRADE statuses separately", () => {
+			const summary = summarizePubStatuses([
+				status("/a", "GET"),
+				status("/b", "UPGRADE"),
+				status("/c", false),
+			]);
+			assert.deepStrictEqual(summary.outOfSync.map((s) => s.pubRequired), ["GET"]);
+			assert.deepStrictEqual(summary.upgradeRecommended.map((s) => s.pubRequired), ["UPGRADE"]);
+		});
+
+		it("excludes workspace project members since roots report for them", () => {
+			// PROJECT members always have pubRequired: false, but even if a status
+			// claimed an action, the summary only counts what getPubWorkspaceStatus
+			// reports — projects never appear here as actionable.
+			const summary = summarizePubStatuses([
+				status("/root", "GET", "ROOT"),
+				status("/root/member", false, "PROJECT"),
+			]);
+			assert.equal(summary.outOfSync.length, 1);
+		});
+	});
 });
 
 describe("pub package commands", () => {

@@ -227,6 +227,28 @@ function formatProjectsDisplaySummary(folders: Uri[]): string {
 		: firstName;
 }
 
+/**
+ * Aggregated view of pub statuses for the Language Status row.
+ *
+ * Only statuses that require action are counted — workspace project members
+ * are reported by their root, so they never appear here as actionable.
+ */
+export interface PubStatusSummary {
+	outOfSync: PubPackageStatus[];
+	upgradeRecommended: PubPackageStatus[];
+}
+
+export function summarizePubStatuses(statuses: PubPackageStatus[]): PubStatusSummary {
+	const summary: PubStatusSummary = { outOfSync: [], upgradeRecommended: [] };
+	for (const status of statuses) {
+		if (status.pubRequired === "GET")
+			summary.outOfSync.push(status);
+		else if (status.pubRequired === "UPGRADE")
+			summary.upgradeRecommended.push(status);
+	}
+	return summary;
+}
+
 export async function promptToRunPubGet(statuses: PubPackageStatus[]) {
 	if (!statuses.length)
 		return;
