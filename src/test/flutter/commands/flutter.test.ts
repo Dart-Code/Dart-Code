@@ -123,6 +123,64 @@ describe("flutter commands", () => {
 		]);
 	});
 
+	it("flutterCreate prefers triggerData platforms over stored defaults", async () => {
+		const projectFolder = getRandomTempFolder();
+		const runFlutterInFolder = sb.stub(privateApi.flutterCommands, "runFlutterInFolder").resolves({ exitCode: 0, stdout: "", stderr: "" });
+
+		await setConfigForTest("dart", "offline", false);
+		await setConfigForTest("dart", "flutterCreatePlatforms", ["android", "ios"]);
+		await setConfigForTest("dart", "flutterCreateOrganization", undefined);
+		await setConfigForTest("dart", "flutterCreateIOSLanguage", "swift");
+		await setConfigForTest("dart", "flutterCreateAndroidLanguage", "kotlin");
+
+		await vs.commands.executeCommand("_flutter.create", {
+			packagePath: projectFolder,
+			triggerData: { template: "app", platforms: ["web", "windows"] },
+		});
+
+		assert.ok(runFlutterInFolder.calledOnce);
+		assert.deepEqual(runFlutterInFolder.firstCall.args[1], [
+			"create",
+			"--platforms",
+			"web",
+			"--platforms",
+			"windows",
+			"--template",
+			"app",
+			"--overwrite",
+			".",
+		]);
+	});
+
+	it("flutterCreate prefers the platform argument over triggerData platforms", async () => {
+		const projectFolder = getRandomTempFolder();
+		const runFlutterInFolder = sb.stub(privateApi.flutterCommands, "runFlutterInFolder").resolves({ exitCode: 0, stdout: "", stderr: "" });
+
+		await setConfigForTest("dart", "offline", false);
+		await setConfigForTest("dart", "flutterCreatePlatforms", ["android", "ios"]);
+		await setConfigForTest("dart", "flutterCreateOrganization", undefined);
+		await setConfigForTest("dart", "flutterCreateIOSLanguage", "swift");
+		await setConfigForTest("dart", "flutterCreateAndroidLanguage", "kotlin");
+
+		await vs.commands.executeCommand("_flutter.create", {
+			packagePath: projectFolder,
+			platform: "linux",
+			triggerData: { template: "app", platforms: ["web"] },
+		});
+
+		assert.ok(runFlutterInFolder.calledOnce);
+		assert.deepEqual(runFlutterInFolder.firstCall.args[1], [
+			"create",
+			"--platforms",
+			"linux",
+			"--template",
+			"app",
+			"--overwrite",
+			"--empty",
+			".",
+		]);
+	});
+
 	it("writeDefaultLaunchJson writes the default launch.json when one does not exist", () => {
 		const projectFolder = getRandomTempFolder();
 

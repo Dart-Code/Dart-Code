@@ -115,6 +115,8 @@ export interface FlutterCreateTriggerData {
 	readonly sample?: string;
 	readonly template?: string;
 	readonly empty?: boolean;
+	/** Platforms selected for this project only, overriding the stored defaults. */
+	readonly platforms?: string[];
 }
 
 export interface Logger {

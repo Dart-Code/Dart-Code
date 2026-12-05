@@ -182,7 +182,10 @@ export class FlutterCommands extends BaseSdkCommands {
 
 		const template = triggerData?.template;
 		const templateAllowsPlatform = template === undefined || flutterCreateTemplatesSupportingPlatforms.includes(template);
-		const defaultPlatforms = config.flutterCreatePlatforms;
+		// Platforms chosen for this project (via the trigger file) take precedence
+		// over the stored defaults; the `platform` argument (enabling a platform in
+		// an existing project) takes precedence over both.
+		const platforms = triggerData?.platforms ?? config.flutterCreatePlatforms;
 		// Use "--empty" if either the user selected the empty option, or are we enabling a platform.
 		const useEmpty = !!(template && triggerData?.empty) || !!(templateAllowsPlatform && platform);
 
@@ -194,10 +197,10 @@ export class FlutterCommands extends BaseSdkCommands {
 			if (platform) {
 				args.push("--platforms");
 				args.push(platform);
-			} else if (defaultPlatforms) {
-				for (const defaultPlatform of defaultPlatforms) {
+			} else if (platforms) {
+				for (const projectPlatform of platforms) {
 					args.push("--platforms");
-					args.push(defaultPlatform);
+					args.push(projectPlatform);
 				}
 			}
 		}
@@ -342,10 +345,22 @@ export class FlutterCommands extends BaseSdkCommands {
 		if (!name)
 			return;
 
-		// If enabled, show the platform selector, which persists the selection options to config automatically.
+		// If enabled, show the platform selector. The selection applies only to this
+		// project (it is passed through the trigger file); the stored defaults are
+		// unchanged and can still be edited from the settings button when naming the
+		// project (https://github.com/Dart-Code/Dart-Code/issues/4285).
 		const templateAllowsPlatform = flutterCreateTemplatesSupportingPlatforms.includes(template.id);
+		let selectedPlatforms: string[] | undefined;
 		if (config.flutterCreatePromptForPlatforms && templateAllowsPlatform) {
-			if (!await editSetting(this.getCurrentFlutterPlatformSettingEditMetadata(), true)) {
+			const platformSetting = this.getCurrentFlutterPlatformSettingEditMetadata();
+			const accepted = await editSetting({
+				...platformSetting,
+				setValue: (newValues: string[]) => {
+					selectedPlatforms = newValues.length > 0 ? newValues : undefined;
+					return Promise.resolve();
+				},
+			}, true);
+			if (!accepted) {
 				return;
 			}
 		}
@@ -362,7 +377,7 @@ export class FlutterCommands extends BaseSdkCommands {
 		fs.mkdirSync(projectFolderPath);
 
 		const triggerData: FlutterCreateTriggerData | undefined = template
-			? { template: template.id, empty: template.empty }
+			? { template: template.id, empty: template.empty, ...(selectedPlatforms ? { platforms: selectedPlatforms } : {}) }
 			: undefined;
 		writeFlutterTriggerFile(projectFolderPath, triggerData);
 
@@ -455,7 +470,7 @@ export class FlutterCommands extends BaseSdkCommands {
 		return "application";
 	}
 
-	private getCurrentFlutterPlatformSettingEditMetadata(): PickableSetting {
+	private getCurrentFlutterPlatformSettingEditMetadata(): Extract<PickableSetting, { settingKind: "MULTI_ENUM" }> {
 		return {
 			currentValue: config.flutterCreatePlatforms ?? flutterCreateAvailablePlatforms,
 			doNotAskNextTimeOption: {
