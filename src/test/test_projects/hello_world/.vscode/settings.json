@@ -17,4 +17,5 @@
 	},
 	"dart.experimentalDtdHandlers": true,
 	"dart.normalizeFileCasing": true,
+	"dart.showTodos": false,
 }
