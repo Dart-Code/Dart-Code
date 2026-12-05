@@ -22,11 +22,11 @@ describe("OpenInOtherEditorCommands", () => {
 
 	const studioExecutableName = isWin ? "studio64.exe" : "studio";
 
-	function makeAndroidStudioDir(withExecutable: boolean): string {
+	function makeAndroidStudioDir(withExecutable: boolean, executableName = studioExecutableName): string {
 		const dir = makeTempDir();
 		if (withExecutable) {
 			fs.mkdirSync(path.join(dir, "bin"), { recursive: true });
-			fs.writeFileSync(path.join(dir, "bin", studioExecutableName), "");
+			fs.writeFileSync(path.join(dir, "bin", executableName), "");
 		}
 		return dir;
 	}
@@ -118,6 +118,25 @@ describe("OpenInOtherEditorCommands", () => {
 			await waitForResult(() => spawn.calls.length >= 2);
 
 			const expectedBin = path.join(studioDir, androidStudioPaths[0]);
+			assert.deepEqual(spawn.calls[1], { cwd: folderPath, bin: expectedBin, args: [folderPath] });
+		});
+
+		it("falls back to studio.sh when studio is unavailable", async function () {
+			if (isWin)
+				this.skip();
+
+			const studioDir = makeAndroidStudioDir(true, "studio.sh");
+			sb.stub(privateApi.workspaceContext.sdks, "flutter").value("/fake/flutter-sdk");
+			const folder = makeTempDir();
+			const folderPath = fsPath(vs.Uri.file(folder));
+			const spawn = ChildProcessSpawnStub.flutterConfigAndEditorSpawns({
+				configResult: { stdout: JSON.stringify({ "android-studio-dir": studioDir }) },
+			});
+
+			await vs.commands.executeCommand("flutter.openInAndroidStudio", vs.Uri.file(folder));
+			await waitForResult(() => spawn.calls.length >= 2);
+
+			const expectedBin = path.join(studioDir, androidStudioPaths[1]);
 			assert.deepEqual(spawn.calls[1], { cwd: folderPath, bin: expectedBin, args: [folderPath] });
 		});
 
