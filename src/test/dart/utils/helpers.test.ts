@@ -42,7 +42,10 @@ describe("helpers", () => {
 				closeEvents++;
 		}));
 
-		const NUMBER_FILE_OPENS = 2;
+		// A single open/close cycle is enough to prove closeFile triggers
+		// onDidCloseTextDocument; each additional cycle costs a full dummy-file
+		// buffer flush (~4s). See https://github.com/Dart-Code/Dart-Code/issues/6543.
+		const NUMBER_FILE_OPENS = 1;
 		for (let i = 0; i < NUMBER_FILE_OPENS; i++) {
 			await openFile(helloWorldMainFile);
 			await closeFile(helloWorldMainFile);
