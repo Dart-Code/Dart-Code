@@ -50,8 +50,11 @@ export class StatusBarVersionTracker implements IAmDisposable {
 
 	private addStatusBarItem(id: string, kind: string, versionNumber: string, command: string | undefined) {
 		const statusBarItem = getLanguageStatusItem(id, ANALYSIS_FILTERS);
-		statusBarItem.text = versionNumber;
-		statusBarItem.detail = `${kind} SDK`;
+		// Use the same "<Kind>: v<version>" combined-text format as the Pub
+		// Status row. Omit the "v" prefix for the latest/unknown sentinels.
+		const versionPrefix = versionNumber === "latest" || versionNumber === "unknown" ? "" : "v";
+		statusBarItem.text = `${kind}: ${versionPrefix}${versionNumber}`;
+		statusBarItem.detail = undefined;
 		statusBarItem.name = `${kind} SDK`;
 		if (command) {
 			statusBarItem.command = {
