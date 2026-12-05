@@ -403,8 +403,9 @@ import "package:test/test.dart";
 void main() => test("test 1", () {});
 		`);
 
-		// Try to wait for the tree to update and include the test.
-		await waitFor(() => makeTestTextTree({ uriFilter: helloWorldRenameTestFile }).join("\n").includes("test 1"));
+		// Wait for the current outline, then update discovery without waiting for the debounce.
+		await getExpectedOutline();
+		privateApi.testDiscoverer.forceUpdate(helloWorldRenameTestFile);
 
 		let actualResults = makeTestTextTree({ uriFilter: helloWorldRenameTestFile }).join("\n");
 		checkTreeNodeResults(actualResults, `
@@ -419,8 +420,9 @@ import "package:test/test.dart";
 void main() => test("test 2", () {});
 		`);
 
-		// Try to wait for the tree to update and include the new test.
-		await waitFor(() => makeTestTextTree({ uriFilter: helloWorldRenameTestFile }).join("\n").includes("test 2"));
+		// Wait for the current outline, then update discovery without waiting for the debounce.
+		await getExpectedOutline();
+		privateApi.testDiscoverer.forceUpdate(helloWorldRenameTestFile);
 
 		actualResults = makeTestTextTree({ uriFilter: helloWorldRenameTestFile }).join("\n");
 		checkTreeNodeResults(actualResults, `
@@ -439,7 +441,8 @@ import "package:test/test.dart";
 void main() => test("test 1", () {});
 		`);
 
-		await waitFor(() => makeTestTextTree({ uriFilter: helloWorldRenameTestFile }).join("\n").includes("test 1"));
+		await getExpectedOutline();
+		privateApi.testDiscoverer.forceUpdate(helloWorldRenameTestFile);
 
 		const suitePath = fsPath(helloWorldRenameTestFile);
 		const model = privateApi.testModel;
@@ -458,7 +461,8 @@ import "package:test/test.dart";
 void main() => test("test 2", () {});
 		`);
 
-		await waitFor(() => makeTestTextTree({ uriFilter: helloWorldRenameTestFile }).join("\n").includes("test 2"));
+		await getExpectedOutline();
+		privateApi.testDiscoverer.forceUpdate(helloWorldRenameTestFile);
 		// The TestSource.Result node should still be present while the suite run is in progress.
 		assert.ok(makeTestTextTree({ uriFilter: helloWorldRenameTestFile }).join("\n").includes("(tearDownAll)"));
 
