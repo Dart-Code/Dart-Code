@@ -1,4 +1,4 @@
-import { BreakpointsChangeEvent, CancellationToken, DebugAdapterDescriptor, DebugConfiguration, DebugConfigurationProvider, DebugSession, DebugSessionCustomEvent, DecorationOptions, McpServerDefinitionProvider, OutputChannel, Progress, QuickPickItem, StatusBarItem, TestController, TestItem, TestRun, TestRunRequest, TextDocument, TextEditor, ThemeColor, TreeDataProvider, TreeItem, Uri } from "vscode";
+import { BreakpointsChangeEvent, CancellationToken, DebugAdapterDescriptor, DebugConfiguration, DebugConfigurationProvider, DebugSession, DebugSessionCustomEvent, DecorationOptions, LanguageStatusItem, McpServerDefinitionProvider, OutputChannel, Progress, QuickPickItem, StatusBarItem, TestController, TestItem, TestRun, TestRunRequest, TextDocument, TextEditor, ThemeColor, TreeDataProvider, TreeItem, Uri } from "vscode";
 import * as lsp from "../analysis/lsp/custom_protocol";
 import { Analyzer } from "../analyzer";
 import { DartCapabilities } from "../capabilities/dart";
@@ -221,6 +221,18 @@ export interface InternalExtensionApi {
 		getInstalledVersion(packageName: string, packageID: string): Promise<string | undefined>;
 		uninstall(packageID: string): Promise<void>;
 	};
+	pubPackageCommandState: {
+		readonly busy: boolean;
+		begin(): void;
+		end(): void;
+	};
+	pubStatusItem: {
+		readonly statusItem: Omit<LanguageStatusItem, "dispose">;
+		start(): void;
+		refresh(): Promise<void>;
+		notifyPubspecChanged(): void;
+		dispose(): void;
+	} | undefined;
 	safeToolSpawn: (workingDirectory: string | undefined, binPath: string, args: string[], envOverrides?: Record<string, string | undefined>) => SpawnedProcess;
 	showUserPrompts: () => Promise<void>;
 	testController: {

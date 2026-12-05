@@ -158,7 +158,7 @@ export class PackageCommands extends BaseSdkCommands {
 			}, (progress, token) => this.runPackageCommand(uri, { progressReporter: progress, cancellationToken: token }, options, { onlyShowWorkspaceRoots }));
 		}
 
-		pubPackageCommandState.busy = true;
+		pubPackageCommandState.begin();
 		try {
 			if (Array.isArray(uri)) {
 				uri = getPubWorkspaceOrPackageFolderUris(uri);
@@ -182,7 +182,7 @@ export class PackageCommands extends BaseSdkCommands {
 
 			return await options.runForUri(resolvedUri, operationProgress);
 		} finally {
-			pubPackageCommandState.busy = false;
+			pubPackageCommandState.end();
 		}
 	}
 
@@ -248,6 +248,12 @@ export class PackageCommands extends BaseSdkCommands {
 		this.disposables.push(watcher);
 		watcher.onDidChange(this.handlePubspecChange.bind(this));
 		watcher.onDidCreate(this.handlePubspecChange.bind(this));
+		// Deleting a pubspec also changes the workspace's Pub status, but there
+		// is nothing to run "pub get" for.
+		watcher.onDidDelete((uri) => {
+			this.logger.info(`Pubspec ${fsPath(uri)} was deleted`);
+			this.pubStatusItem?.notifyPubspecChanged();
+		});
 	}
 
 	public handlePubspecChange(uri: vs.Uri) {

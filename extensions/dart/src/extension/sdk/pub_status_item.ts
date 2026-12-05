@@ -16,15 +16,19 @@ import { config } from "../config";
  * from this row, a prompt, or a command palette action).
  */
 class PubPackageCommandState {
-	private _busy = false;
+	private _activeCount = 0;
 	readonly changed = new EventEmitter<boolean>();
-	set busy(value: boolean) {
-		if (this._busy === value)
-			return;
-		this._busy = value;
-		this.changed.fire(value);
+	begin(): void {
+		this._activeCount++;
+		if (this._activeCount === 1)
+			this.changed.fire(true);
 	}
-	get busy(): boolean { return this._busy; }
+	end(): void {
+		this._activeCount = Math.max(0, this._activeCount - 1);
+		if (this._activeCount === 0)
+			this.changed.fire(false);
+	}
+	get busy(): boolean { return this._activeCount > 0; }
 	dispose() { this.changed.dispose(); }
 }
 
@@ -44,8 +48,10 @@ export class PubStatusItem implements IAmDisposable {
 	private readonly disposables: IAmDisposable[] = [];
 	private dismissed = false;
 	private refreshTimer: NodeJS.Timeout | undefined;
+	private refreshSeq = 0;
 	private lastStatuses: PubPackageStatus[] = [];
 	private isDisposed = false;
+	private started = false;
 
 	constructor(
 		private readonly logger: Logger,
@@ -55,13 +61,32 @@ export class PubStatusItem implements IAmDisposable {
 		this.item.name = "Pub Status";
 		this.disposables.push(this.workspaceContext.events.onPackageMapChange.listen(() => this.scheduleRefresh(true)));
 		this.disposables.push(pubPackageCommandState.changed.listen((busy) => {
+			// Reflect the spinner immediately, then refresh the status once the
+			// last command finishes (its package_config writes may have changed it).
+			this.updateDisplay();
 			if (!busy)
 				this.scheduleRefresh();
-			else
-				this.updateDisplay();
 		}));
 		this.disposables.push(vs.commands.registerCommand("dart.pubStatus.actions", () => this.showActions()));
+		// Deliberately does not refresh on construction: the workspace scan would
+		// compete with LSP startup. start() is called once the initial package
+		// check runs (after initial analysis or the fallback timeout).
+	}
+
+	/**
+	 * Enables the status row and performs the initial refresh. Called from the
+	 * same deferred point as the startup package check so the filesystem scan
+	 * does not compete with analysis startup.
+	 */
+	public start(): void {
+		if (this.started || this.isDisposed)
+			return;
+		this.started = true;
 		this.scheduleRefresh();
+	}
+
+	public get statusItem(): Omit<vs.LanguageStatusItem, "dispose"> {
+		return this.item;
 	}
 
 	/**
@@ -74,7 +99,7 @@ export class PubStatusItem implements IAmDisposable {
 	}
 
 	private scheduleRefresh(resetDismissal = false): void {
-		if (this.isDisposed)
+		if (!this.started || this.isDisposed)
 			return;
 		if (resetDismissal)
 			this.dismissed = false;
@@ -87,20 +112,32 @@ export class PubStatusItem implements IAmDisposable {
 	}
 
 	public async refresh(): Promise<void> {
-		if (this.isDisposed || !config.enablePub || this.workspaceContext.config.disableAutomaticPub)
-			return;
+		const seq = ++this.refreshSeq;
+		try {
+			if (this.isDisposed || !config.enablePub || this.workspaceContext.config.disableAutomaticPub)
+				return;
 
-		const projectFolders = await getAllProjectFolders(this.logger, this.getExcludedFolders, { requirePubspec: true, searchDepth: config.projectSearchDepth });
-		const folderUris = uniq(projectFolders)
-			.map((folder) => vs.Uri.file(folder))
-			.filter((uri) => config.for(uri).promptToGetPackages);
+			const projectFolders = await getAllProjectFolders(this.logger, this.getExcludedFolders, { requirePubspec: true, searchDepth: config.projectSearchDepth });
+			// A newer refresh was scheduled while we were scanning, or we were
+			// disposed — discard this (potentially stale) result.
+			if (this.isDisposed || seq !== this.refreshSeq)
+				return;
 
-		const statuses = getPubWorkspaceStatus(this.workspaceContext.sdks, this.logger, folderUris);
-		this.lastStatuses = statuses;
-		this.updateDisplay();
+			const folderUris = uniq(projectFolders)
+				.map((folder) => vs.Uri.file(folder))
+				.filter((uri) => config.for(uri).promptToGetPackages);
+
+			const statuses = getPubWorkspaceStatus(this.workspaceContext.sdks, this.logger, folderUris);
+			this.lastStatuses = statuses;
+			this.updateDisplay();
+		} catch (error) {
+			this.logger.error(`Failed to refresh Pub status: ${error instanceof Error ? error.message : String(error)}`);
+		}
 	}
 
 	private updateDisplay(): void {
+		if (!this.started)
+			return;
 		this.item.busy = pubPackageCommandState.busy;
 
 		if (!config.enablePub || this.workspaceContext.config.disableAutomaticPub)
@@ -140,11 +177,10 @@ export class PubStatusItem implements IAmDisposable {
 		const hasWarning = upgradeUris.length > 0 || outOfSyncUris.length > 0;
 
 		const picks: vs.QuickPickItem[] = [];
-		if (upgradeUris.length > 0)
-			picks.push({ label: "Run 'pub upgrade'", description: "for projects with an outdated SDK" });
-		else
-			picks.push({ label: "Run 'pub upgrade'", description: "choose a project" });
-		picks.push({ label: "Run 'pub get'", description: outOfSyncUris.length > 0 ? "for out-of-sync projects" : "choose a project" });
+		const getPick: vs.QuickPickItem = { label: "Run 'pub get'", description: outOfSyncUris.length > 0 ? "for out-of-sync projects" : "choose a project" };
+		const upgradePick: vs.QuickPickItem = { label: "Run 'pub upgrade'", description: upgradeUris.length > 0 ? "for projects with an outdated SDK" : "choose a project" };
+		// "pub upgrade" is placed first only when an SDK upgrade is recommended.
+		picks.push(...(upgradeUris.length > 0 ? [upgradePick, getPick] : [getPick, upgradePick]));
 		picks.push({ label: "Run 'pub outdated'" });
 		if (outOfSyncUris.length > 0 || upgradeUris.length > 0)
 			picks.push({ label: "Show out-of-sync details" });
