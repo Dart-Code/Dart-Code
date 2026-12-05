@@ -10,16 +10,10 @@ describe("dart_signature_provider", () => {
 		return vs.commands.executeCommand<vs.SignatureHelp>("vscode.executeSignatureHelpProvider", currentDoc().uri, position);
 	}
 
-	it("returns undefined for invalid area", async () => {
-		await setTestContent(`
-main() {
-  print("test
-}
-		`);
-		const sig = await getSignatureAt("^main");
-		assert.ok(!sig);
-	});
-
+	// The full matrix of `textDocument/signatureHelp` cases is covered by the
+	// Dart SDK's `pkg/analysis_server/test/lsp/signature_help_test.dart`, so
+	// only a single end-to-end smoke test remains here to verify the client
+	// wiring (https://github.com/Dart-Code/Dart-Code/issues/6544).
 	it("displays a simple sig", async () => {
 		await setTestContent(`
 main() {
@@ -44,75 +38,5 @@ main() {
 			assert.ok(docString.startsWith("Prints an object to the console."));
 			assert.ok(docString.endsWith("Calls to `print` can be intercepted by [Zone.print]."));
 		}
-	});
-
-	it("displays optional params correctly", async () => {
-		await setTestContent(`
-a(String name, [int age, int otherAge]) {}
-main() {
-  a("here
-}
-		`);
-		const sig = await getSignatureAt("here^");
-		assert.ok(sig);
-		// assert.equal(sig.activeParameter, 0);
-		assert.equal(sig.activeSignature, 0);
-		assert.equal(sig.signatures[0].label, "a(String name, [int age, int otherAge])");
-	});
-
-	it("displays named params correctly", async () => {
-		await setTestContent(`
-a(String name, {int age, int otherAge}) {}
-main() {
-  a("here
-}
-		`);
-		const sig = await getSignatureAt("here^");
-		assert.ok(sig);
-		// assert.equal(sig.activeParameter, 0);
-		assert.equal(sig.activeSignature, 0);
-		assert.equal(sig.signatures[0].label, "a(String name, {int age, int otherAge})");
-	});
-
-	it("displays only named params correctly", async () => {
-		await setTestContent(`
-a({int age, int otherAge}) {}
-main() {
-  a("here
-}
-		`);
-		const sig = await getSignatureAt("here^");
-		assert.ok(sig);
-		// assert.equal(sig.activeParameter, 0);
-		assert.equal(sig.activeSignature, 0);
-		assert.equal(sig.signatures[0].label, "a({int age, int otherAge})");
-	});
-
-	it("displays optional params default values", async () => {
-		await setTestContent(`
-a(String name, [int age, int otherAge = 2]) {}
-main() {
-  a("here
-}
-		`);
-		const sig = await getSignatureAt("here^");
-		assert.ok(sig);
-		// assert.equal(sig.activeParameter, 0);
-		assert.equal(sig.activeSignature, 0);
-		assert.equal(sig.signatures[0].label, "a(String name, [int age, int otherAge = 2])");
-	});
-
-	it("displays named params default values", async () => {
-		await setTestContent(`
-a(String name, {int age, int otherAge: 2}) {}
-main() {
-  a("here
-}
-		`);
-		const sig = await getSignatureAt("here^");
-		assert.ok(sig);
-		// assert.equal(sig.activeParameter, 0);
-		assert.equal(sig.activeSignature, 0);
-		assert.equal(sig.signatures[0].label, "a(String name, {int age, int otherAge = 2})");
 	});
 });
