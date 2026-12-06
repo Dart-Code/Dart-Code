@@ -27,7 +27,7 @@
 	"dependencies": {
 		"@vscode/debugadapter": "~1.68.0",
 		"@vscode/debugprotocol": "~1.68.0",
-		"minimatch": "^11.0.9",
+		"minimatch": "^11.0.10",
 		"semver": "^7.8.6",
 		"vscode-languageclient": "^11.0.0",
 		"vscode-uri": "^3.2.0",
