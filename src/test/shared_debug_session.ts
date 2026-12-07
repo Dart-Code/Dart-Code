@@ -1,113 +1,127 @@
+import { Test } from "mocha";
 import { DebuggerType } from "../shared/enums";
 import { DartDebugClient } from "./dart_debug_client";
 import { createDebugClient, startDebugger, terminateAndCleanupDebugClient, waitAllThrowIfTerminates } from "./debug_helpers";
 
-interface QueuedTest {
-	fn: (this: Mocha.Context) => Promise<unknown> | void;
-	runLast?: boolean;
-	title: string;
-}
-
-interface DebugOutputEvent {
-	body?: {
-		category?: string;
-		output?: string;
-	};
-}
-
+/**
+ * Subset of outgoing DAP request fields inspected via `DebugAdapterTracker.onWillReceiveMessage`.
+ * Intercepted because shared tests send `setBreakpoints` and `continue` directly on `dc` rather
+ * than only through `SharedDebugSession` helpers.
+ */
 interface DebugRequestMessage {
+	/** DAP request arguments for commands like `setBreakpoints`. */
 	arguments?: {
+		/** Breakpoint list being applied; empty/omitted clears breakpoints for the source file. */
 		breakpoints?: unknown[];
+		/** Target source descriptor containing the file path for breakpoint requests. */
 		source?: {
 			path?: string;
 		};
 	};
+	/** DAP request command name (such as `"setBreakpoints"` or `"continue"`). */
 	command?: string;
 }
 
-/** Configuration for a Mocha-native shared debug session across tests. */
+/**
+ * Configuration options for {@link SharedDebugSession}.
+ */
 export interface SharedDebugSessionOptions {
+	/** Optional cleanup callback invoked after terminating/discarding a debug session (e.g., killing `flutter_tester`). */
 	afterTerminate?: () => Promise<unknown>;
+	/** Debugger type passed to {@link createDebugClient} and {@link terminateAndCleanupDebugClient}. */
 	debuggerType: DebuggerType;
+	/** Optional launch configuration overrides forwarded to {@link startDebugger}. */
 	extraConfiguration?: Parameters<typeof startDebugger>[2];
+	/** Callback invoked whenever a new shared {@link DartDebugClient} is created so the test suite's `dc` reference stays current. */
 	onClient: (client: DartDebugClient) => void;
+	/** Entry-point script or launch target passed to {@link startDebugger}. */
 	script: Parameters<typeof startDebugger>[1];
+	/** Promise factory resolving once the launched debug session is ready for tests (e.g., `client.flutterAppStarted()`). */
 	waitForReady: (client: DartDebugClient) => Promise<unknown>;
 }
 
-/** Shares a single debug session across multiple Mocha tests with per-test cleanup and failure recovery. */
+/**
+ * Shares a single launched {@link DartDebugClient} across multiple Mocha tests without merging
+ * their test bodies.
+ *
+ * Constructing an instance inside a Mocha `describe(...)` block immediately creates a nested
+ * `"shared session"` suite with its own `beforeEach`, `afterEach`, and `after` hooks. Calling
+ * {@link SharedDebugSession.it} appends tests directly to that nested suite, keeping tests at
+ * their original file locations while executing them contiguously after outer standalone tests
+ * (avoiding interleaving with outer per-test teardown) with no separate registration step. Outer
+ * `beforeEach` hooks can check {@link SharedDebugSession.ownsTest} to skip creating or tearing
+ * down a per-test debug client.
+ *
+ * The session launches lazily on the first shared test, tracks paused state, touched breakpoint
+ * files, and in-flight hot reloads across direct `dc` calls, resets state between passing tests by
+ * clearing breakpoints and resuming (plus awaiting any pending reload), and discards the session
+ * whenever a test fails, hits an intermediate Mocha retry (`state === undefined`), or errors during
+ * cleanup.
+ */
 export class SharedDebugSession {
+	/** Nested `"shared session"` Mocha suite holding all tests registered via {@link it}. */
+	private readonly suite: Mocha.Suite;
+	/** Active shared debug client, or `undefined` before first launch or after termination/discard. */
 	private client: DartDebugClient | undefined;
+	/** Coalesced startup promise so concurrent callers wait on the same initial launch. */
 	private startPromise: Promise<DartDebugClient> | undefined;
+	/** Whether the isolate is currently stopped at a breakpoint/pause event. */
 	private isPaused = false;
+	/** In-flight `hotReload()` promise started by {@link startReload}, awaited on {@link resume} or `afterEach` cleanup. */
 	private pendingReload: Promise<unknown> | undefined;
+	/** Source file paths that currently have breakpoints set during this session, cleared in `afterEach`. */
 	private readonly breakpointFiles = new Set<string>();
-	private readonly outputByCategory = new Map<string, string>();
-	private readonly tests: QueuedTest[] = [];
-	private readonly ownedTests = new Set<Mocha.Test>();
 
-	constructor(private readonly options: SharedDebugSessionOptions) {}
-
-	/** Queues a test to run inside the shared session suite. */
-	public it(title: string, fn: (this: Mocha.Context) => Promise<unknown> | void, options?: { runLast?: boolean }): void {
-		this.tests.push({ fn, runLast: options?.runLast, title });
-	}
-
-	/** Returns whether a Mocha test belongs to this shared session suite. */
-	public ownsTest(test: Mocha.Runnable | undefined): boolean {
-		return !!test && this.ownedTests.has(test as Mocha.Test);
-	}
-
-	/** Registers all queued tests together in a nested suite so lifecycle hooks stay contiguous. */
-	public registerTests(): void {
+	/**
+	 * Creates the nested `"shared session"` suite and attaches session lifecycle hooks.
+	 *
+	 * @param options Session launch, readiness, and teardown configuration.
+	 */
+	constructor(private readonly options: SharedDebugSessionOptions) {
 		const cleanup = (testState?: Mocha.Test["state"]) => this.cleanupAfterTest(testState);
-		const orderedTests = [
-			...this.tests.filter((t) => !t.runLast),
-			...this.tests.filter((t) => t.runLast),
-		];
-		describe("shared session", () => {
+		this.suite = describe("shared session", () => {
 			beforeEach("ensure shared debug session", () => this.ensureRunning());
 			afterEach("clean up shared debug session", function () {
 				return cleanup(this.currentTest?.state);
 			});
 			after("terminate shared debug session", () => this.discard("passed"));
-
-			for (const testDef of orderedTests) {
-				const mochaTest = it(testDef.title, function () {
-					return testDef.fn.call(this);
-				});
-				this.ownedTests.add(mochaTest);
-			}
 		});
 	}
 
-	/** Asserts that output for a category contains text, including output captured earlier in the session. */
-	public async assertOutputContains(category: string, text: string): Promise<void> {
-		const client = await this.ensureRunning();
-		const normalizedText = text.replace(/\r\n/g, "\n");
-		if (this.hasOutput(category, normalizedText))
-			return;
-
-		let onOutput: (() => void) | undefined;
-		try {
-			await waitAllThrowIfTerminates(
-				client,
-				new Promise<void>((resolve) => {
-					onOutput = () => {
-						if (!this.hasOutput(category, normalizedText))
-							return;
-						resolve();
-					};
-					client.on("output", onOutput);
-				}),
-			);
-		} finally {
-			if (onOutput)
-				client.off("output", onOutput);
-		}
+	/**
+	 * Registers a test directly on the nested `"shared session"` Mocha suite.
+	 *
+	 * @param title Test title passed to Mocha's `Test`.
+	 * @param fn Test callback; omit for a pending (skipped) test.
+	 * @returns The created Mocha `Test` instance.
+	 */
+	public it(title: string, fn?: Mocha.Func | Mocha.AsyncFunc): Mocha.Test {
+		const test = new Test(title, this.suite.isPending() ? undefined : fn);
+		test.file = this.suite.file;
+		this.suite.addTest(test);
+		return test;
 	}
 
-	/** Starts a hot reload without awaiting completion, tracking it until resume or cleanup. */
+	/**
+	 * Returns whether `test` belongs to this shared session suite.
+	 *
+	 * Outer `beforeEach` hooks use this to skip creating a fresh per-test debug client or scheduling
+	 * per-test process cleanup while shared tests are running. Checking `test?.parent` also covers
+	 * cloned test instances created by Mocha retries.
+	 *
+	 * @param test Mocha runnable (typically `this.currentTest` in an outer hook).
+	 * @returns `true` if `test` is directly inside this session's nested suite.
+	 */
+	public ownsTest(test: Mocha.Runnable | undefined): boolean {
+		return test?.parent === this.suite;
+	}
+
+	/**
+	 * Starts a hot reload without awaiting completion, tracking it until {@link resume} or `afterEach` cleanup.
+	 *
+	 * Needed because `hotReload()` does not resolve until the frame finishes building, which blocks
+	 * whenever a test intentionally stops at a breakpoint inside `build()`.
+	 */
 	public async startReload(): Promise<void> {
 		const client = await this.ensureRunning();
 		if (this.pendingReload)
@@ -119,7 +133,11 @@ export class SharedDebugSession {
 		this.pendingReload = reload;
 	}
 
-	/** Sets a single breakpoint, starts a hot reload, and waits until the breakpoint is hit. */
+	/**
+	 * Sets a single breakpoint, triggers a hot reload, and waits until that breakpoint is hit.
+	 *
+	 * @param expectedLocation Breakpoint file path and 1-based line expected to stop.
+	 */
 	public async hitBreakpoint(expectedLocation: { line: number; path: string }): Promise<void> {
 		const client = await this.ensureRunning();
 		await waitAllThrowIfTerminates(
@@ -132,7 +150,9 @@ export class SharedDebugSession {
 		);
 	}
 
-	/** Resumes execution if paused and awaits any in-flight hot reload started by this session. */
+	/**
+	 * Resumes execution if paused and awaits any in-flight hot reload started via {@link startReload}.
+	 */
 	public async resume(): Promise<void> {
 		const client = await this.ensureRunning();
 		const reload = this.pendingReload;
@@ -147,29 +167,21 @@ export class SharedDebugSession {
 		);
 	}
 
-	/** Terminates and cleans up the shared debug session cleanly. */
-	public async terminate(): Promise<void> {
-		await this.discard("passed");
-	}
-
-	private hasOutput(category: string, normalizedText: string): boolean {
-		return (this.outputByCategory.get(category) ?? "").includes(normalizedText);
-	}
-
+	/**
+	 * Resets per-session tracking state without modifying `this.client`.
+	 */
 	private resetState(): void {
 		this.isPaused = false;
 		this.pendingReload = undefined;
 		this.breakpointFiles.clear();
-		this.outputByCategory.clear();
 	}
 
+	/**
+	 * Subscribes to DAP events and outgoing client requests on `client` to track paused state and breakpoints.
+	 *
+	 * @param client Newly created shared debug client.
+	 */
 	private attachListeners(client: DartDebugClient): void {
-		client.on("output", (event: DebugOutputEvent) => {
-			const category = event.body?.category ?? "console";
-			const output = event.body?.output?.replace(/\r\n/g, "\n");
-			if (output)
-				this.outputByCategory.set(category, (this.outputByCategory.get(category) ?? "") + output);
-		});
 		client.on("stopped", () => {
 			this.isPaused = true;
 		});
@@ -180,6 +192,7 @@ export class SharedDebugSession {
 			if (this.client === client)
 				this.resetState();
 		});
+		// Inspect outgoing requests so tests calling dc.setBreakpointsRequest/dc.resume directly stay tracked.
 		client.currentTrackers.push({
 			onWillReceiveMessage: (message: DebugRequestMessage) => {
 				if (message.command === "setBreakpoints" && message.arguments?.source?.path) {
@@ -193,6 +206,11 @@ export class SharedDebugSession {
 		});
 	}
 
+	/**
+	 * Returns the live shared debug client, launching a fresh session if none is active or the prior one terminated.
+	 *
+	 * @returns A launched and ready {@link DartDebugClient}.
+	 */
 	private async ensureRunning(): Promise<DartDebugClient> {
 		if (this.client && !this.client.hasTerminated)
 			return this.client;
@@ -208,6 +226,11 @@ export class SharedDebugSession {
 		}
 	}
 
+	/**
+	 * Creates, configures, and launches a new shared debug client and waits until `waitForReady` settles.
+	 *
+	 * @returns The launched {@link DartDebugClient}.
+	 */
 	private async startSession(): Promise<DartDebugClient> {
 		this.resetState();
 		const client = createDebugClient(this.options.debuggerType, { autoCleanup: false });
@@ -225,6 +248,12 @@ export class SharedDebugSession {
 		return client;
 	}
 
+	/**
+	 * Terminates and cleans up the current shared debug client and runs `afterTerminate`, forcing the
+	 * next shared test (if any) to start from a clean session.
+	 *
+	 * @param testResult Status passed to {@link terminateAndCleanupDebugClient}.
+	 */
 	private async discard(testResult: "passed" | "failed"): Promise<void> {
 		const client = this.client;
 		this.client = undefined;
@@ -236,6 +265,12 @@ export class SharedDebugSession {
 		await this.options.afterTerminate?.();
 	}
 
+	/**
+	 * Restores the shared session to a clean unpaused state after a passing/skipped test, or discards
+	 * it on failure, intermediate Mocha retries, or cleanup errors.
+	 *
+	 * @param testState Mocha's `this.currentTest?.state` in `afterEach`.
+	 */
 	private async cleanupAfterTest(testState?: Mocha.Test["state"]): Promise<void> {
 		if (!this.client)
 			return;

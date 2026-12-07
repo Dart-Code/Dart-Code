@@ -97,12 +97,16 @@ describe(`flutter run debugger (launch on ${flutterTestDeviceId})`, () => {
 		await waitForResult(() => privateApi.debugCommands.vmServices.serviceExtensionIsLoaded(VmServiceExtension.InspectorSelectMode) === false, "Inspector select mode unloaded");
 	});
 
-	shared.it("runs, collects expected output, and exposes expected debugger services/extensions in debug mode and after a hot restart", async () => {
+	it("runs, collects expected output, and exposes expected debugger services/extensions in debug mode and after a hot restart", async () => {
+		const config = await startDebugger(dc, flutterHelloWorldMainFile);
 		await waitAllThrowIfTerminates(dc,
-			shared.assertOutputContains("console", `Launching lib${path.sep}main.dart on ${deviceName} in debug mode...\n`),
-			shared.assertOutputContains("stdout", "Hello, world!"),
-			shared.assertOutputContains("console", "Logging from dart:developer!"),
-			shared.assertOutputContains("console", "<<end_of_long_line>>"),
+			dc.assertOutputContains("console", `Launching lib${path.sep}main.dart on ${deviceName} in debug mode...\n`),
+			dc.assertOutputContains("stdout", "Hello, world!"),
+			dc.assertOutputContains("console", "Logging from dart:developer!"),
+			dc.assertOutputContains("console", "<<end_of_long_line>>"),
+			dc.flutterAppStarted(),
+			dc.configurationSequence(),
+			dc.launch(config),
 		);
 
 		await waitForResult(() => privateApi.debugCommands.vmServices.serviceIsRegistered(VmService.HotReload) === true, "Hot reload registered");
@@ -125,13 +129,16 @@ describe(`flutter run debugger (launch on ${flutterTestDeviceId})`, () => {
 		await delay(1000);
 		await dc.threadsRequest();
 
-		await shared.terminate();
+		await waitAllThrowIfTerminates(dc,
+			dc.waitForEvent("terminated"),
+			dc.terminateRequest(),
+		);
 
 		await waitForResult(() => privateApi.debugCommands.vmServices.serviceIsRegistered(VmService.HotReload) === false, "Hot reload unregistered");
 		await waitForResult(() => privateApi.debugCommands.vmServices.serviceExtensionIsLoaded(VmServiceExtension.DebugPaint) === false, "Debug paint unloaded");
 		await waitForResult(() => privateApi.debugCommands.vmServices.serviceExtensionIsLoaded(VmServiceExtension.DebugBanner) === false, "Debug banner unloaded");
 		await waitForResult(() => privateApi.debugCommands.vmServices.serviceExtensionIsLoaded(VmServiceExtension.InspectorSelectMode) === false, "Inspector select mode unloaded");
-	}, { runLast: true });
+	});
 
 	it("can quit during a build", async () => {
 		const config = await startDebugger(dc, flutterHelloWorldMainFile);
@@ -855,6 +862,4 @@ describe(`flutter run debugger (launch on ${flutterTestDeviceId})`, () => {
 			expectedErrorLines.map((s) => s.toLowerCase()),
 		);
 	});
-
-	shared.registerTests();
 });
