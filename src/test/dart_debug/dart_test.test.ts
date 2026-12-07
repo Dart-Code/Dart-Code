@@ -316,7 +316,7 @@ describe("dart test debugger", () => {
 		// When we run an individual test, it will always have an ID of 1. Since the test we ran might
 		// not have been ID=1 in the previous run, we need to be sure we update the correct node in the tree.
 		// To test it, we'll run the whole suite, ensure the results are as expected, and then re-check it
-		// after running each test individually.
+		// after running a representative subset of tests individually.
 
 		function checkResults(description: string): void {
 			logger.info(description);
@@ -334,7 +334,24 @@ describe("dart test debugger", () => {
 		const visitor = new TestOutlineVisitor(logger, fsPath(helloWorldTestTreeFile));
 		const outline = await getExpectedOutline();
 		visitor.visit(outline);
-		for (const test of visitor.tests.filter((t) => !t.isGroup)) {
+		// Run a representative subset of tests individually rather than every
+		// test node: non-first tests (so their IDs collide with earlier nodes),
+		// a dynamic `$` name, a nested group (colliding parentID), and a skipped
+		// test. Every run still checks the whole tree, without spawning a
+		// `dart test` process per test node.
+		// See https://github.com/Dart-Code/Dart-Code/issues/6543.
+		const allTests = visitor.tests.filter((t) => !t.isGroup);
+		const testNamesToRun = [
+			"failing group 1 failing test 1 $foo",
+			"skipped group 2 skipped group 2.1 passing test 1",
+			"passing group 3 passing test 1",
+		];
+		const testSubset = testNamesToRun.map((fullName) => {
+			const test = allTests.find((t) => t.fullName === fullName);
+			assert.ok(test, `Expected to find test "${fullName}" in outline`);
+			return test;
+		});
+		for (const test of testSubset) {
 			// Run the test.
 			const execInfo = testUtils.getTestExecutionInfo(fsPath(helloWorldTestTreeFile), [testUtils.getTestSelectionForOutline(test)], false);
 			await runWithoutDebugging(
