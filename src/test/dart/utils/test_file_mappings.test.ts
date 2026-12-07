@@ -1,6 +1,14 @@
 import { strict as assert } from "assert";
 import * as path from "path";
-import { defaultTestFileMappings, getCandidateImplementationFiles, getCandidateTestFiles, TestFileMappings } from "../../../shared/utils/test_file_mappings";
+import {
+	defaultTestFileMappings,
+	getCandidateImplementationFiles,
+	getCandidateTestFiles,
+	getDefaultCandidateImplementationFiles,
+	getDefaultCandidateTestFiles,
+	matchConfiguredTestFile,
+	TestFileMappings,
+} from "../../../shared/utils/test_file_mappings";
 import { readJson } from "../../../shared/vscode/extension_utils";
 import { repoRoot } from "../../helpers";
 
@@ -64,6 +72,81 @@ describe("test_file_mappings", () => {
 			assert.deepStrictEqual(
 				getCandidateImplementationFiles(p("lib", "goto", "foo_test.dart"), projectRoot, defaultTestFileMappings),
 				[p("lib", "goto", "foo.dart")],
+			);
+		});
+	});
+
+	describe("getDefaultCandidateTestFiles / getDefaultCandidateImplementationFiles", () => {
+		it("resolves nested sibling lib/test directories without a nested pubspec", () => {
+			assert.deepStrictEqual(
+				getDefaultCandidateTestFiles(p("tools", "lib", "widget.dart"), projectRoot),
+				[p("tools", "test", "widget_test.dart"), p("tools", "lib", "widget_test.dart")],
+			);
+			assert.deepStrictEqual(
+				getDefaultCandidateImplementationFiles(p("tools", "test", "widget_test.dart"), projectRoot),
+				[
+					p("tools", "lib", "widget.dart"),
+					p("tools", "lib", "src", "widget.dart"),
+					p("tools", "test", "widget.dart"),
+				],
+			);
+			assert.deepStrictEqual(
+				getDefaultCandidateTestFiles(p("tools", "lib", "src", "widget.dart"), projectRoot),
+				[
+					p("tools", "test", "src", "widget_test.dart"),
+					p("tools", "test", "widget_test.dart"),
+					p("tools", "lib", "src", "widget_test.dart"),
+				],
+			);
+
+			const winRoot = "C:\\Workspace\\MyApp";
+			assert.deepStrictEqual(
+				getDefaultCandidateTestFiles("C:\\Workspace\\MyApp\\tools\\lib\\widget.dart", winRoot, path.win32),
+				[
+					"C:\\Workspace\\MyApp\\tools\\test\\widget_test.dart",
+					"C:\\Workspace\\MyApp\\tools\\lib\\widget_test.dart",
+				],
+			);
+			assert.deepStrictEqual(
+				getDefaultCandidateImplementationFiles("C:\\Workspace\\MyApp\\tools\\test\\widget_test.dart", winRoot, path.win32),
+				[
+					"C:\\Workspace\\MyApp\\tools\\lib\\widget.dart",
+					"C:\\Workspace\\MyApp\\tools\\lib\\src\\widget.dart",
+					"C:\\Workspace\\MyApp\\tools\\test\\widget.dart",
+				],
+			);
+		});
+
+		it("does not rewrite ancestor lib/test folders outside projectRoot", () => {
+			const rootUnderVarLib = path.join(path.sep, "var", "lib", "my_app");
+			assert.deepStrictEqual(
+				getDefaultCandidateTestFiles(path.join(rootUnderVarLib, "bin", "main.dart"), rootUnderVarLib),
+				[path.join(rootUnderVarLib, "bin", "main_test.dart")],
+			);
+
+			// Without a projectRoot, loose files fall back to segment swapping across the full path.
+			assert.deepStrictEqual(
+				getDefaultCandidateTestFiles(path.join(path.sep, "tmp", "lib", "foo.dart"), undefined),
+				[path.join(path.sep, "tmp", "test", "foo_test.dart"), path.join(path.sep, "tmp", "lib", "foo_test.dart")],
+			);
+		});
+
+		it("preserves _test in test-suffixed implementation filenames", () => {
+			assert.deepStrictEqual(
+				getDefaultCandidateTestFiles(p("lib", "src", "normality_test.dart"), projectRoot),
+				[
+					p("test", "src", "normality_test_test.dart"),
+					p("test", "normality_test_test.dart"),
+					p("lib", "src", "normality_test_test.dart"),
+				],
+			);
+			assert.deepStrictEqual(
+				getDefaultCandidateImplementationFiles(p("test", "src", "normality_test_test.dart"), projectRoot),
+				[
+					p("lib", "src", "normality_test.dart"),
+					p("lib", "src", "src", "normality_test.dart"),
+					p("test", "src", "normality_test.dart"),
+				],
 			);
 		});
 	});
@@ -316,6 +399,88 @@ describe("test_file_mappings", () => {
 			);
 			assert.deepStrictEqual(
 				getCandidateTestFiles(p("lib", "sub", "index.dart"), projectRoot, { "lib/${dir}/index.dart": "test/${dir}/${name}_test.dart" }),
+				[],
+			);
+		});
+
+		it("treats flattened / lossy mappings as forward-only in reverse", () => {
+			const flattenedTestMappings: TestFileMappings = {
+				"lib/${dir}/${name}.dart": ["test/${name}_test.dart"],
+			};
+
+			assert.deepStrictEqual(
+				getCandidateTestFiles(p("lib", "widgets", "button.dart"), projectRoot, flattenedTestMappings),
+				[p("test", "button_test.dart")],
+			);
+			assert.deepStrictEqual(
+				getCandidateTestFiles(p("lib", "button.dart"), projectRoot, flattenedTestMappings),
+				[p("test", "button_test.dart")],
+			);
+			assert.deepStrictEqual(
+				getCandidateImplementationFiles(p("test", "button_test.dart"), projectRoot, flattenedTestMappings),
+				[],
+			);
+			assert.deepStrictEqual(
+				matchConfiguredTestFile(p("test", "button_test.dart"), projectRoot, flattenedTestMappings),
+				{ dir: undefined, name: "button" },
+			);
+
+			const flattenedSpecMappings: TestFileMappings = {
+				"lib/${dir}/${name}.dart": ["tests/${name}_spec.dart"],
+			};
+			assert.deepStrictEqual(
+				getCandidateImplementationFiles(p("tests", "button_spec.dart"), projectRoot, flattenedSpecMappings),
+				[],
+			);
+			assert.deepStrictEqual(
+				matchConfiguredTestFile(p("tests", "button_spec.dart"), projectRoot, flattenedSpecMappings),
+				{ dir: undefined, name: "button" },
+			);
+
+			// Non-lossy empty ${dir} still resolves back to the top-level implementation.
+			const preservingMappings: TestFileMappings = {
+				"lib/${dir}/${name}.dart": ["test/${dir}/${name}_test.dart"],
+			};
+			assert.deepStrictEqual(
+				getCandidateImplementationFiles(p("test", "button_test.dart"), projectRoot, preservingMappings),
+				[p("lib", "button.dart")],
+			);
+			assert.deepStrictEqual(
+				matchConfiguredTestFile(p("test", "button_test.dart"), projectRoot, preservingMappings),
+				{ dir: "", name: "button" },
+			);
+		});
+
+		it("supports repeated ${dir} containing separator directories via backtracking", () => {
+			const mappings: TestFileMappings = {
+				"lib/${dir}/${name}.dart": ["test/${dir}/fixtures/${dir}/${name}_test.dart"],
+			};
+
+			// Non-empty ${dir} containing the separator directory ("fixtures").
+			const nestedImpl = p("lib", "ui", "fixtures", "widgets", "button.dart");
+			const nestedTest = p("test", "ui", "fixtures", "widgets", "fixtures", "ui", "fixtures", "widgets", "button_test.dart");
+			assert.deepStrictEqual(getCandidateTestFiles(nestedImpl, projectRoot, mappings), [nestedTest]);
+			assert.deepStrictEqual(getCandidateImplementationFiles(nestedTest, projectRoot, mappings), [nestedImpl]);
+
+			// Empty ${dir}.
+			const rootImpl = p("lib", "button.dart");
+			const rootTest = p("test", "fixtures", "button_test.dart");
+			assert.deepStrictEqual(getCandidateTestFiles(rootImpl, projectRoot, mappings), [rootTest]);
+			assert.deepStrictEqual(getCandidateImplementationFiles(rootTest, projectRoot, mappings), [rootImpl]);
+
+			// ${dir} equal to the separator directory itself.
+			const separatorImpl = p("lib", "fixtures", "button.dart");
+			const separatorTest = p("test", "fixtures", "fixtures", "fixtures", "button_test.dart");
+			assert.deepStrictEqual(getCandidateTestFiles(separatorImpl, projectRoot, mappings), [separatorTest]);
+			assert.deepStrictEqual(getCandidateImplementationFiles(separatorTest, projectRoot, mappings), [separatorImpl]);
+
+			// Unequal repeated ${dir} does not match.
+			assert.deepStrictEqual(
+				getCandidateImplementationFiles(p("test", "ui", "fixtures", "widgets", "button_test.dart"), projectRoot, mappings),
+				[],
+			);
+			assert.deepStrictEqual(
+				getCandidateImplementationFiles(p("test", "fixtures", "fixtures", "button_test.dart"), projectRoot, mappings),
 				[],
 			);
 		});

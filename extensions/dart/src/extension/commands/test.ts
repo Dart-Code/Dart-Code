@@ -12,7 +12,7 @@ import { sortBy } from "../../../../../src/shared/utils/array";
 import { fsPath, getPackageName, isWithinPath, mkDirRecursive, uriComparisonString } from "../../../../../src/shared/utils/fs";
 import { TestOutlineInfo } from "../../../../../src/shared/utils/outline";
 import { TestSelection, createTestFileAction, defaultTestFileContents, getLaunchConfig, getTestSelectionForNodes, getTestSelectionForOutline } from "../../../../../src/shared/utils/test";
-import { getCandidateImplementationFiles, getCandidateTestFiles } from "../../../../../src/shared/utils/test_file_mappings";
+import { getCandidateImplementationFiles, getCandidateTestFiles, getDefaultCandidateImplementationFiles, getDefaultCandidateTestFiles, matchConfiguredTestFile } from "../../../../../src/shared/utils/test_file_mappings";
 import { getLaunchConfigDefaultTemplate } from "../../../../../src/shared/vscode/debugger";
 import { getActiveRealFileEditor, isDartDocument } from "../../../../../src/shared/vscode/editors";
 import { locateBestProjectRoot } from "../../../../../src/shared/vscode/project";
@@ -377,14 +377,14 @@ export class TestCommands implements IAmDisposable {
 			return;
 
 		const filePath = fsPath(doc.uri);
-		const { isTest, candidateFiles } = this.resolveTestOrImplementationCandidates(doc.uri, filePath);
+		const { isTest, candidateFiles, fallbackSearchFileName } = this.resolveTestOrImplementationCandidates(doc.uri, filePath);
 
 		let otherExistingFile = candidateFiles.find(fs.existsSync);
 		const otherFile = otherExistingFile ?? (candidateFiles.length ? candidateFiles[0] : undefined);
 
 		// If no match and we want to search, search...
 		if (!otherExistingFile && showFindDialogIfNoMatches)
-			return this.showSearchResults(filePath, isTest, otherFile);
+			return this.showSearchResults(filePath, isTest, otherFile, fallbackSearchFileName);
 
 		let selectionOffset: number | undefined;
 		let selectionLength: number | undefined;
@@ -425,10 +425,12 @@ export class TestCommands implements IAmDisposable {
 			editor.selection = new vs.Selection(document.positionAt(selectionOffset), document.positionAt(selectionOffset + selectionLength));
 	}
 
-	private showSearchResults(filePath: string, isTest: boolean, preferredCandidate?: string) {
+	private showSearchResults(filePath: string, isTest: boolean, preferredCandidate?: string, fallbackSearchFileName?: string) {
 		let targetFileName: string;
 		if (preferredCandidate) {
 			targetFileName = path.basename(preferredCandidate);
+		} else if (fallbackSearchFileName) {
+			targetFileName = fallbackSearchFileName;
 		} else {
 			const sourceFileBaseName = path.parse(filePath).name;
 			const targetFileBaseName = isTest
@@ -457,20 +459,37 @@ export class TestCommands implements IAmDisposable {
 		void vs.commands.executeCommand("setContext", CAN_JUMP_BETWEEN_TEST_IMPLEMENTATION, isInTestFileThatHasImplementation || isInImplementationFileThatCanHaveTest);
 	}
 
-	private getProjectRootForMapping(uri: vs.Uri, filePath: string): string {
+	private getProjectRoot(uri: vs.Uri, filePath: string): string | undefined {
 		const workspaceFolder = vs.workspace.getWorkspaceFolder(uri);
 		return locateBestProjectRoot(filePath, true)
-			?? (workspaceFolder ? fsPath(workspaceFolder.uri) : undefined)
-			?? path.dirname(filePath);
+			?? (workspaceFolder ? fsPath(workspaceFolder.uri) : undefined);
 	}
 
-	private resolveTestOrImplementationCandidates(uri: vs.Uri, filePath: string): { isTest: boolean; candidateFiles: string[] } {
-		const projectRoot = this.getProjectRootForMapping(uri, filePath);
-		const mappings = config.for(uri).testFileMappings;
-		const candidateImplementationFiles = getCandidateImplementationFiles(filePath, projectRoot, mappings);
-		const isTest = isTestFile(filePath) || candidateImplementationFiles.length > 0;
+	private resolveTestOrImplementationCandidates(uri: vs.Uri, filePath: string): { isTest: boolean; candidateFiles: string[]; fallbackSearchFileName?: string } {
+		const explicitMappings = config.for(uri).testFileMappings;
+		if (!explicitMappings) {
+			const projectRoot = this.getProjectRoot(uri, filePath);
+			const isTest = isTestFile(filePath);
+			return {
+				candidateFiles: isTest
+					? getDefaultCandidateImplementationFiles(filePath, projectRoot)
+					: getDefaultCandidateTestFiles(filePath, projectRoot),
+				isTest,
+			};
+		}
+
+		const projectRoot = this.getProjectRoot(uri, filePath) ?? path.dirname(filePath);
+		const candidateImplementationFiles = getCandidateImplementationFiles(filePath, projectRoot, explicitMappings);
+		const matchedTestPattern = matchConfiguredTestFile(filePath, projectRoot, explicitMappings);
+		const isTest = isTestFile(filePath) || candidateImplementationFiles.length > 0 || !!matchedTestPattern;
+		const candidateFiles = isTest ? candidateImplementationFiles : getCandidateTestFiles(filePath, projectRoot, explicitMappings);
+		const fallbackSearchFileName = isTest && !candidateImplementationFiles.length && matchedTestPattern?.name
+			? `${matchedTestPattern.name}.dart`
+			: undefined;
+
 		return {
-			candidateFiles: isTest ? candidateImplementationFiles : getCandidateTestFiles(filePath, projectRoot, mappings),
+			candidateFiles,
+			fallbackSearchFileName,
 			isTest,
 		};
 	}

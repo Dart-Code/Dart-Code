@@ -566,6 +566,143 @@ describe("dart.testFileMappings", () => {
 		await setConfigForTest("dart", "testFileMappings", {});
 		await waitForResult(() => privateApi.isInTestFileThatHasImplementation === false && privateApi.isInImplementationFileThatCanHaveTest === false);
 	});
+
+	it("treats flattened / lossy mappings as forward-only and still supports quick open search", async () => {
+		const implDir = path.join(customLibDir, "widgets");
+		const nestedImplFile = vs.Uri.file(path.join(implDir, "button.dart"));
+		const unrelatedTopLevelImplFile = vs.Uri.file(path.join(projectRoot, "lib", "button.dart"));
+		const flattenedTestFile = vs.Uri.file(path.join(projectRoot, "test", "button_test.dart"));
+		const flattenedSpecFile = vs.Uri.file(path.join(customSpecsDir, "button_spec.dart"));
+
+		await setConfigForTest("dart", "testFileMappings", {
+			"lib/${dir}/${name}.dart": ["test/${name}_test.dart"],
+		});
+		defer("Delete custom lib folder", () => tryDelete(customLibDir));
+		createTempTestFile(fsPath(nestedImplFile));
+		createTempTestFile(fsPath(unrelatedTopLevelImplFile));
+		createTempTestFile(fsPath(flattenedTestFile));
+
+		// Forward jump opens the flattened test file.
+		await openFile(nestedImplFile);
+		await waitForResult(() => privateApi.isInTestFileThatHasImplementation === false && privateApi.isInImplementationFileThatCanHaveTest === true);
+		await vs.commands.executeCommand("dart.goToTestOrImplementationFile");
+		assert.equal(currentDoc().uri.toString(), flattenedTestFile.toString());
+
+		// Reverse jump must not synthesize or open unrelated lib/button.dart.
+		await waitForResult(() => privateApi.isInTestFileThatHasImplementation === false && privateApi.isInImplementationFileThatCanHaveTest === false);
+		await vs.commands.executeCommand("dart.goToTestOrImplementationFile");
+		assert.equal(currentDoc().uri.toString(), flattenedTestFile.toString());
+
+		// Find Test/Implementation File still searches for the target implementation filename.
+		const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
+		const quickOpenCommand = executeCommand.withArgs("workbench.action.quickOpen").resolves();
+		await vs.commands.executeCommand("dart.findTestOrImplementationFile");
+		assert.ok(quickOpenCommand.calledOnce);
+		assert.equal(quickOpenCommand.args[0][1], "button.dart");
+
+		// Also verify non-_test.dart flattened mappings trigger Quick Open search in reverse.
+		await setConfigForTest("dart", "testFileMappings", {
+			"lib/${dir}/${name}.dart": ["tests/${name}_spec.dart"],
+		});
+		defer("Delete custom specs folder", () => tryDelete(customSpecsDir));
+		createTempTestFile(fsPath(flattenedSpecFile));
+
+		quickOpenCommand.resetHistory();
+		await openFile(flattenedSpecFile);
+		await waitForResult(() => privateApi.isInTestFileThatHasImplementation === false && privateApi.isInImplementationFileThatCanHaveTest === false);
+		await vs.commands.executeCommand("dart.findTestOrImplementationFile");
+		assert.ok(quickOpenCommand.calledOnce);
+		assert.equal(quickOpenCommand.args[0][1], "button.dart");
+	});
+
+	it("jumps forward and back with repeated ${dir} containing separator directories", async () => {
+		await setConfigForTest("dart", "testFileMappings", {
+			"lib/${dir}/${name}.dart": ["test/${dir}/fixtures/${dir}/${name}_test.dart"],
+		});
+
+		const libUiDir = path.join(projectRoot, "lib", "ui");
+		const testUiDir = path.join(projectRoot, "test", "ui");
+		const testFixturesDir = path.join(projectRoot, "test", "fixtures");
+		const nestedImplFile = vs.Uri.file(path.join(libUiDir, "fixtures", "widgets", "button.dart"));
+		const nestedTestFile = vs.Uri.file(path.join(testUiDir, "fixtures", "widgets", "fixtures", "ui", "fixtures", "widgets", "button_test.dart"));
+		const rootImplFile = vs.Uri.file(path.join(projectRoot, "lib", "button.dart"));
+		const rootTestFile = vs.Uri.file(path.join(testFixturesDir, "button_test.dart"));
+
+		defer("Delete lib/ui folder", () => tryDelete(libUiDir));
+		defer("Delete test/ui folder", () => tryDelete(testUiDir));
+		defer("Delete test/fixtures folder", () => tryDelete(testFixturesDir));
+		createTempTestFile(fsPath(nestedImplFile));
+		createTempTestFile(fsPath(nestedTestFile));
+		createTempTestFile(fsPath(rootImplFile));
+		createTempTestFile(fsPath(rootTestFile));
+
+		// Non-empty repeated ${dir} containing "fixtures".
+		await openFile(nestedImplFile);
+		await waitForResult(() => privateApi.isInTestFileThatHasImplementation === false && privateApi.isInImplementationFileThatCanHaveTest === true);
+		await vs.commands.executeCommand("dart.goToTestOrImplementationFile");
+		assert.equal(currentDoc().uri.toString(), nestedTestFile.toString());
+
+		await waitForResult(() => privateApi.isInTestFileThatHasImplementation === true && privateApi.isInImplementationFileThatCanHaveTest === false);
+		await vs.commands.executeCommand("dart.goToTestOrImplementationFile");
+		assert.equal(currentDoc().uri.toString(), nestedImplFile.toString());
+
+		// Empty ${dir}.
+		await openFile(rootImplFile);
+		await waitForResult(() => privateApi.isInTestFileThatHasImplementation === false && privateApi.isInImplementationFileThatCanHaveTest === true);
+		await vs.commands.executeCommand("dart.goToTestOrImplementationFile");
+		assert.equal(currentDoc().uri.toString(), rootTestFile.toString());
+
+		await waitForResult(() => privateApi.isInTestFileThatHasImplementation === true && privateApi.isInImplementationFileThatCanHaveTest === false);
+		await vs.commands.executeCommand("dart.goToTestOrImplementationFile");
+		assert.equal(currentDoc().uri.toString(), rootImplFile.toString());
+	});
+});
+
+describe("built-in default Go to Test/Implementation behavior", () => {
+	const projectRoot = fsPath(helloWorldFolder);
+
+	beforeEach("activate", () => activate());
+
+	it("treats _test.dart files in lib/ as implementations when allowTestsOutsideTestFolder is disabled", async () => {
+		await setConfigForTest("dart", "allowTestsOutsideTestFolder", false);
+
+		const implFile = vs.Uri.file(path.join(projectRoot, "lib", "src", "normality_test.dart"));
+		const testFile = vs.Uri.file(path.join(projectRoot, "test", "src", "normality_test_test.dart"));
+		const unrelatedImplFile = vs.Uri.file(path.join(projectRoot, "lib", "src", "normality.dart"));
+		createTempTestFile(fsPath(implFile));
+		createTempTestFile(fsPath(testFile));
+
+		// Without an unrelated lib/src/normality.dart file.
+		await openFile(implFile);
+		await waitForResult(() => privateApi.isInTestFileThatHasImplementation === false && privateApi.isInImplementationFileThatCanHaveTest === true);
+		await vs.commands.executeCommand("dart.goToTestOrImplementationFile");
+		assert.equal(currentDoc().uri.toString(), testFile.toString());
+
+		// Even when an unrelated lib/src/normality.dart exists, direction still treats lib/src/normality_test.dart as implementation.
+		createTempTestFile(fsPath(unrelatedImplFile));
+		await openFile(implFile);
+		await waitForResult(() => privateApi.isInTestFileThatHasImplementation === false && privateApi.isInImplementationFileThatCanHaveTest === true);
+		await vs.commands.executeCommand("dart.goToTestOrImplementationFile");
+		assert.equal(currentDoc().uri.toString(), testFile.toString());
+	});
+
+	it("resolves nested sibling lib/test directories without a nested pubspec in both directions", async () => {
+		const toolsDir = path.join(projectRoot, "tools");
+		const nestedImplFile = vs.Uri.file(path.join(toolsDir, "lib", "widget.dart"));
+		const nestedTestFile = vs.Uri.file(path.join(toolsDir, "test", "widget_test.dart"));
+		defer("Delete tools folder", () => tryDelete(toolsDir));
+		createTempTestFile(fsPath(nestedImplFile));
+		createTempTestFile(fsPath(nestedTestFile));
+
+		await openFile(nestedImplFile);
+		await waitForResult(() => privateApi.isInTestFileThatHasImplementation === false && privateApi.isInImplementationFileThatCanHaveTest === true);
+		await vs.commands.executeCommand("dart.goToTestOrImplementationFile");
+		assert.equal(currentDoc().uri.toString(), nestedTestFile.toString());
+
+		await waitForResult(() => privateApi.isInTestFileThatHasImplementation === true && privateApi.isInImplementationFileThatCanHaveTest === false);
+		await vs.commands.executeCommand("dart.goToTestOrImplementationFile");
+		assert.equal(currentDoc().uri.toString(), nestedImplFile.toString());
+	});
 });
 
 
