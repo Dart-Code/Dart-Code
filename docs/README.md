@@ -14,6 +14,7 @@ This folder contains maintainer and contributor documentation for the Dart-Code 
 - **[Flutter Device Management and Daemon Lifecycle](flutter-devices.md)**: Flutter daemon startup modes and remote forwarding, timeout/hang recovery, device auto-selection and persistence, emulator visibility, and platform enablement.
 - **[Test Discovery, Test Model, and Test Explorer](test-explorer.md)**: High-level design and behavioral contracts for static and dynamic test discovery, node merging and pruning, synthetic nodes and counts, debug-session ownership, and LCOV coverage integration.
 - **[Pub and Package Management](pub-and-packages.md)**: Dependency staleness rules (`pub get` vs. `pub upgrade`), Pub Workspace root resolution and folding, startup and `pubspec.yaml` triggers, `pub` execution and concurrency, and package-map cache invalidation.
+- **[DevTools, DTD Integration, and Embedded Views](devtools-and-dtd.md)**: DTD lifecycle, `Editor` services, and consumer sharing; DevTools server startup, port/panel continuity, location routing, and closing behavior; and embedded Flutter Sidebar, Property Editor, Sidebar DevTools, and Widget Preview views.
 
 ### Release and Maintenance
 
