@@ -12,8 +12,8 @@ import { versionIsAtLeast } from "../../shared/utils";
 import { sortBy } from "../../shared/utils/array";
 import { fsPath, getRandomInt } from "../../shared/utils/fs";
 import { DartDebugClient } from "../dart_debug_client";
-import { createDebugClient, ensureFrameCategories, ensureMapEntries, ensureNoVariable, ensureVariable, ensureVariableEvaluateName, ensureVariableWithIndex, getVariablesTree, isExternalPackage, isLocalPackage, isSdkFrame, isUserCode, sdkPathForFile, spawnDartProcessPaused, startDebugger, waitAllThrowIfTerminates } from "../debug_helpers";
-import { activateWithoutAnalysis, closeAllOpenFiles, currentDoc, currentEditor, customScriptExt, defer, delay, emptyFile, ensureHasRunWithArgsStarting, getAttachConfiguration, getDefinition, getLaunchConfiguration, getPackages, helloWorldAssertFile, helloWorldAutoLaunchFile, helloWorldBrokenFile, helloWorldDeferredEntryFile, helloWorldDeferredScriptFile, helloWorldDotDartCodeFolder, helloWorldExampleSubFolder, helloWorldExampleSubFolderMainFile, helloWorldFolder, helloWorldGettersFile, helloWorldGoodbyeFile, helloWorldHttpFile, helloWorldInspectionFile as helloWorldInspectFile, helloWorldLocalPackageFile, helloWorldLongRunningFile, helloWorldMainFile, helloWorldPartEntryFile, helloWorldPartFile, helloWorldStack60File, helloWorldThrowInExternalPackageFile, helloWorldThrowInLocalPackageFile, helloWorldThrowInSdkFile, myPackageFolder, openFile, positionOf, prepareHasRunFile, privateApi, rangeFor, sb, setConfigForTest, setTestContent, tryDelete, uriFor, waitForResult, watchPromise, writeBrokenDartCodeIntoFileForTest } from "../helpers";
+import { createDebugClient, ensureFrameCategories, ensureMapEntries, ensureNoVariable, ensureVariable, ensureVariableEvaluateName, ensureVariableWithIndex, getVariablesTree, isExternalPackage, isLocalPackage, isUserCode, sdkPathForFile, spawnDartProcessPaused, startDebugger, waitAllThrowIfTerminates } from "../debug_helpers";
+import { activateWithoutAnalysis, closeAllOpenFiles, currentDoc, currentEditor, customScriptExt, defer, delay, emptyFile, ensureHasRunWithArgsStarting, getAttachConfiguration, getDefinition, getLaunchConfiguration, getPackages, helloWorldAssertFile, helloWorldAutoLaunchFile, helloWorldBrokenFile, helloWorldDeferredEntryFile, helloWorldDeferredScriptFile, helloWorldDotDartCodeFolder, helloWorldExampleSubFolder, helloWorldExampleSubFolderMainFile, helloWorldFolder, helloWorldGettersFile, helloWorldGoodbyeFile, helloWorldHttpFile, helloWorldInspectionFile as helloWorldInspectFile, helloWorldLocalPackageFile, helloWorldLongRunningFile, helloWorldMainFile, helloWorldPartEntryFile, helloWorldPartFile, helloWorldStack60File, helloWorldThrowInExternalPackageFile, helloWorldThrowInLocalPackageFile, myPackageFolder, openFile, positionOf, prepareHasRunFile, privateApi, rangeFor, sb, setConfigForTest, setTestContent, tryDelete, uriFor, waitForResult, watchPromise, writeBrokenDartCodeIntoFileForTest } from "../helpers";
 
 describe("dart cli debugger", () => {
 	// We have tests that require external packages.
@@ -391,30 +391,13 @@ void printSomething() {
 		await dc.terminateRequest();
 	});
 
-	it("steps into the SDK if debugSdkLibraries is true", async () => {
-		await openFile(helloWorldMainFile);
-		// Get location for `print`
-		const printCall = positionOf("pri^nt(");
-		const expectedDefPath = sdkPathForFile("lib/core/print.dart");
-		const config = await startDebugger(dc, helloWorldMainFile, { debugSdkLibraries: true });
-		await dc.hitBreakpoint(config, {
-			line: printCall.line + 1,
-			path: fsPath(helloWorldMainFile),
-		});
-		await waitAllThrowIfTerminates(dc,
-			dc.assertStoppedLocation("step", {}).then((response) => {
-				// Ensure the top stack frame matches
-				const frame = response.body.stackFrames[0];
-				assert.equal(frame.name, "print");
-				dc.assertPath(frame.source!.path, expectedDefPath);
-				assert.equal(frame.source!.name, "dart:core/print.dart");
-			}),
-			dc.stepIn(),
-		);
 
-		await dc.terminateRequest();
-	});
-
+	// The debugSdkLibraries/debugExternalPackageLibraries stepping and SDK
+	// frame-marking matrices, conditional-breakpoint, and logpoint cases are
+	// covered upstream in dart-lang/sdk's pkg/dap_adapters
+	// (debug_{breakpoints,stack}_test.dart), so only the extension-owned
+	// updateDebugOptions path remains here. See
+	// https://github.com/Dart-Code/Dart-Code/issues/6544.
 	it("steps into the SDK if debugSdkLibraries is enabled during the run", async () => {
 		await openFile(helloWorldMainFile);
 		// Get location for `print`
@@ -441,82 +424,6 @@ void printSomething() {
 		await dc.terminateRequest();
 	});
 
-	it("does not step into the SDK if debugSdkLibraries is false", async () => {
-		await openFile(helloWorldMainFile);
-		// Get location for `print`
-		const printCall = positionOf("pri^nt(");
-		const config = await startDebugger(dc, helloWorldMainFile, { debugSdkLibraries: false });
-		await dc.hitBreakpoint(config, {
-			line: printCall.line + 1,
-			path: fsPath(helloWorldMainFile),
-		});
-		await waitAllThrowIfTerminates(dc,
-			dc.assertStoppedLocation("step", {
-				// Ensure we stayed in the current file
-				path: fsPath(helloWorldMainFile),
-			}),
-			dc.stepIn(),
-		);
-
-		await dc.terminateRequest();
-	});
-
-	it("steps into an external library if debugExternalPackageLibraries is true", async () => {
-		await openFile(helloWorldHttpFile);
-		// Get location for `http.read(`
-		const httpReadCall = positionOf("http.^read(");
-		const httpReadDef = await getDefinition(httpReadCall);
-		const expectedHttpReadDefinitionPath = fsPath(uriFor(httpReadDef));
-		const config = await startDebugger(dc, helloWorldHttpFile, { debugExternalPackageLibraries: true });
-		await dc.hitBreakpoint(config, {
-			column: httpReadCall.character + 1,
-			line: httpReadCall.line + 1,
-			path: fsPath(helloWorldHttpFile),
-		});
-		await waitAllThrowIfTerminates(dc,
-			dc.assertStoppedLocation("step", {
-				// Ensure we stepped into the external file
-				path: expectedHttpReadDefinitionPath,
-			}).then((response) => {
-				// Ensure the top stack frame matches
-				const frame = response.body.stackFrames[0];
-				assert.equal(frame.name, "read");
-				dc.assertPath(frame.source!.path, expectedHttpReadDefinitionPath);
-				assert.equal(frame.source!.name, "package:http/http.dart");
-			}),
-			dc.stepIn(),
-		);
-
-		await dc.terminateRequest();
-	});
-
-	it("does not step into an external library if debugExternalPackageLibraries is false", async () => {
-		await openFile(helloWorldHttpFile);
-		// Get location for `http.read(`
-		const httpReadCall = positionOf("http.re^ad(");
-		const config = await startDebugger(
-			dc,
-			helloWorldHttpFile,
-			{
-				// Override this since it's not really open in the workspace.
-				additionalProjectPaths: [fsPath(myPackageFolder)],
-				debugExternalPackageLibraries: false,
-			},
-		);
-		await dc.hitBreakpoint(config, {
-			line: httpReadCall.line + 1, // vs.Position is 0-based, but DAP is 1-based.
-			path: fsPath(helloWorldHttpFile),
-		});
-		await waitAllThrowIfTerminates(dc,
-			dc.assertStoppedLocation("step", {
-				// Ensure we stayed in the current file
-				path: fsPath(helloWorldHttpFile),
-			}),
-			dc.stepIn(),
-		);
-
-		await dc.terminateRequest();
-	});
 
 	it("steps into a local library even if debugExternalPackageLibraries is false", async () => {
 		await openFile(helloWorldLocalPackageFile);
@@ -554,35 +461,6 @@ void printSomething() {
 		await dc.terminateRequest();
 	});
 
-	it("correctly marks non-debuggable SDK frames when debugSdkLibraries is false", async () => {
-		await openFile(helloWorldThrowInSdkFile);
-		const config = await startDebugger(dc, helloWorldThrowInSdkFile, { debugSdkLibraries: false });
-		await waitAllThrowIfTerminates(dc,
-			dc.configurationSequence(),
-			dc.waitForStop(),
-			dc.launch(config),
-		);
-		const stack = await dc.getStack();
-		ensureFrameCategories(stack.body.stackFrames.filter(isSdkFrame), "deemphasize", "from the SDK");
-		ensureFrameCategories(stack.body.stackFrames.filter(isUserCode), undefined, undefined);
-
-		await dc.terminateRequest();
-	});
-
-	it("correctly marks debuggable SDK frames when debugSdkLibraries is true", async () => {
-		await openFile(helloWorldThrowInSdkFile);
-		const config = await startDebugger(dc, helloWorldThrowInSdkFile, { debugSdkLibraries: true });
-		await waitAllThrowIfTerminates(dc,
-			dc.configurationSequence(),
-			dc.waitForStop(),
-			dc.launch(config),
-		);
-		const stack = await dc.getStack();
-		ensureFrameCategories(stack.body.stackFrames.filter(isSdkFrame), undefined, "from the SDK");
-		ensureFrameCategories(stack.body.stackFrames.filter(isUserCode), undefined, undefined);
-
-		await dc.terminateRequest();
-	});
 
 	it("correctly marks non-debuggable external library frames when debugExternalPackageLibraries is false", async () => {
 		await openFile(helloWorldThrowInExternalPackageFile);
@@ -702,56 +580,6 @@ void printSomething() {
 		await dc.terminateRequest();
 	});
 
-	it("stops at a breakpoint with a condition returning true, not one returning false, and reports evaluation errors", async () => {
-		await openFile(helloWorldMainFile);
-		const config = await startDebugger(dc, helloWorldMainFile);
-
-		const breakpoint1Line = positionOf("^// BREAKPOINT1").line;
-		const breakpoint2Line = positionOf("^// BREAKPOINT2").line;
-		const breakpoint3Line = positionOf("^// BREAKPOINT3").line;
-
-		await waitAllThrowIfTerminates(
-			dc,
-			dc.waitForEvent("initialized")
-				.then(() => dc.setBreakpointsRequest({
-					breakpoints: [
-						{ condition: "1 == 0", line: breakpoint1Line }, // Miss
-						{ condition: "1 + '1'", line: breakpoint2Line }, // Invalid
-						{ condition: "1 == 1", line: breakpoint3Line }, // Hit
-					],
-					source: { path: fsPath(helloWorldMainFile) },
-				}))
-				.then(() => dc.configurationDoneRequest()),
-			watchPromise("assertOutputContains", dc.assertOutputContains("console", `Debugger failed to evaluate breakpoint condition "1 + '1'"`)),
-			watchPromise("assertStoppedLocation", dc.assertStoppedLocation("breakpoint", {
-				line: breakpoint3Line,
-				path: fsPath(helloWorldMainFile),
-			})),
-			watchPromise("launch", dc.launch(config)),
-		);
-
-		await dc.terminateRequest();
-	});
-
-	it("logs expected text (and does not stop) at a logpoint", async () => {
-		await openFile(helloWorldMainFile);
-		const config = await startDebugger(dc, helloWorldMainFile);
-		await waitAllThrowIfTerminates(dc,
-			dc.waitForEvent("initialized").then(() => dc.setBreakpointsRequest({
-				// positionOf is 0-based, but seems to want 1-based
-				breakpoints: [{
-					line: positionOf("^// BREAKPOINT1").line + 1,
-					// VS Code says to use {} for expressions, but we want to support Dart's native too, so
-					// we have examples of both (as well as "escaped" brackets).
-					logMessage: '${s} The \\{year} is """{(new DateTime.now()).year}"""',
-				}],
-				source: { path: fsPath(helloWorldMainFile) },
-			})).then(() => dc.configurationDoneRequest()),
-			dc.waitForEvent("terminated"),
-			dc.assertOutputContains("console", `Hello! The {year} is """${(new Date()).getFullYear()}"""\n`),
-			dc.launch(config),
-		);
-	});
 
 	it("provides local variables when stopped at a breakpoint", async () => {
 		await openFile(helloWorldMainFile);
