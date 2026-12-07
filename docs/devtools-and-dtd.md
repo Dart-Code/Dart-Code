@@ -22,8 +22,8 @@ This document explains how Dart-Code manages the Dart Tooling Daemon (DTD), shar
 
 ## 1. Dart Tooling Daemon (DTD) Lifecycle and Services
 
-- **Startup and process ownership**: DTD and DevTools are separate processes whose lifetimes views consume rather than own (see [`architecture-and-lifecycle.md`](architecture-and-lifecycle.md) for activation order, crash recovery, and teardown). When supported by the SDK and enabled for the workspace (Bazel/Fuchsia opt out; see [`sdk-and-workspace-discovery.md`](sdk-and-workspace-discovery.md)), Dart-Code spawns `dart tooling-daemon --machine` in the first Dart project or workspace folder (DTD treats CWD as project root, [dart-lang/sdk#64641](https://github.com/dart-lang/sdk/issues/64641)) and connects over WebSocket with keepalive pings ([#5794](https://github.com/Dart-Code/Dart-Code/issues/5794)).
-- **Workspace roots**: Using the stdout client secret, Dart-Code pushes Dart workspace roots (`FileSystem.setIDEWorkspaceRoots`) at startup and on folder changes so DTD knows the full IDE project boundary despite its single CWD.
+- **Startup and process ownership**: DTD and DevTools are separate processes whose lifetimes views consume rather than own (see [`architecture-and-lifecycle.md`](architecture-and-lifecycle.md) for activation order, crash recovery, and teardown). When supported by the SDK and enabled for the workspace (Bazel/Fuchsia opt out; see [`sdk-and-workspace-discovery.md`](sdk-and-workspace-discovery.md)), Dart-Code spawns `dart tooling-daemon --machine` in the first Dart project or workspace folder (DTD treats CWD as project root, [dart-lang/sdk#64641](https://github.com/dart-lang/sdk/issues/64641)). Dart-Code reads the WebSocket URI and trusted-client secret emitted on stdout and connects over WebSocket with keepalive pings ([#5794](https://github.com/Dart-Code/Dart-Code/issues/5794)).
+- **Workspace roots**: Authenticating with that trusted-client secret, Dart-Code pushes Dart workspace roots (`FileSystem.setIDEWorkspaceRoots`) at startup and on folder changes so DTD knows the full IDE project boundary despite its single CWD.
 - **`Editor` services and events**: Dart-Code registers `Editor` service methods for active location, `file:` code navigation, debug sessions, hot reload/restart, opening DevTools pages (supporting forced external), and—with a Flutter device manager—device queries, selection, and platform enablement (see [`flutter-devices.md`](flutter-devices.md)). Separate `Editor` stream events emit only active-location, device, and debug-session updates.
 - **Active editor location filtering**: Enabled with LSP-over-DTD support, debounced, and triggered on editor, selection, or active-document edits. Non-tab editors (Output panes, test diffs) are ignored to preserve prior state; real tabs with non-`file:` URIs clear the active document so consumers avoid stale paths or custom URIs; and Windows drive letters uppercase-normalize.
 
@@ -45,7 +45,7 @@ This document explains how Dart-Code manages the Dart Tooling Daemon (DTD), shar
 
 > **Why DevTools remembers its port and embedded panels across reloads:** Internal reloads recreate `DevToolsManager` and restart the server. Re-binding the same port keeps open browser tabs valid, while retained panels reload against the new server and DTD instance.
 
-- **Session tracking and extension discovery**: Once started, DevTools registers active and future sessions, reconnects disconnected embedded views on new sessions, and defers a check for package-recommended VS Code extensions, prompting for at most one unignored, uninstalled extension at a time.
+- **Session tracking and extension discovery**: Once started, DevTools registers active and future sessions, reconnects disconnected embedded views on new sessions, and defers a check for package-recommended VS Code extensions, prompting for at most one unignored extension that is not installed.
 
 ### Location Routing, Launching, and Session Closing
 
