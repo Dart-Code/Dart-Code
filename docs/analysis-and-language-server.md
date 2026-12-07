@@ -12,6 +12,7 @@ This document describes the responsibility split between the Dart SDK LSP analys
 > **Related Documentation:**
 > - **[Extension Architecture, Lifecycle, and Background Services](architecture-and-lifecycle.md)**: Activation ordering, `_dart.reloadExtension` triggers, and shutdown teardown.
 > - **[SDK Discovery and Workspace Classification](sdk-and-workspace-discovery.md)**: Active SDK resolution and `dart.analyzerSshHost` remote-analyzer short-circuiting.
+> - **[Interactive Forms](interactive-forms.md)**: Multi-step LSP command resolution, key UX and validation decisions, and how Interactive Forms relate to older refactor flows.
 > - **[Test Discovery, Test Model, and Test Explorer](test-explorer.md)**: Static test discovery from shared LSP Outlines.
 >
 > **Important:** Any changes to the SDK/extension responsibility split, LSP client startup or configuration, crash recovery, URI/path normalization, or middleware and outline layering must be kept in sync between this document and the implementing files above.
@@ -69,4 +70,4 @@ Extension code must not implement Dart parsers, lexers, or tokenizers in TypeScr
 - **Middleware, workarounds, and interactive flows**:
   - **Response shaping and caching**: Middleware cleans Dartdoc markdown, rewrites icon blocks to local assets, chains follow-up completion/parameter hints, and coalesces concurrent `documentSymbol` requests per document version (`dart.lspCachingMiddleware`).
   - **Client-layered quick fixes and snippets**: Client providers layer Pub-backed missing-dependency quick fixes alongside server actions and patch snippet workspace edits to preserve indentation (`keepWhitespace`) across VS Code and older servers ([#6120](https://github.com/Dart-Code/Dart-Code/issues/6120), [#3996](https://github.com/Dart-Code/Dart-Code/issues/3996)).
-  - **Interactive refactors and safe navigation**: Refactor support spans legacy server-validated prompts, parameter-based interactive refactors, and newer Interactive Forms (`dart.interactiveForms`, tracked for its own doc in [#6556](https://github.com/Dart-Code/Dart-Code/issues/6556)). Custom navigation commands reuse open editor groups when jumping to locations and restrict server-requested URI opens to `file`, `http`, and `https`.
+  - **Interactive refactors and safe navigation**: Refactor support spans legacy server-validated prompts, parameter-based interactive refactors, and newer Interactive Forms (`dart.interactiveForms`; see [`interactive-forms.md`](interactive-forms.md)). Custom navigation commands reuse open editor groups when jumping to locations and restrict server-requested URI opens to `file`, `http`, and `https`.
