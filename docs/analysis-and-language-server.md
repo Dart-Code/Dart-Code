@@ -12,7 +12,7 @@ This document describes the responsibility split between the Dart SDK LSP analys
 > **Related Documentation:**
 > - **[Extension Architecture, Lifecycle, and Background Services](architecture-and-lifecycle.md)**: Activation ordering, `_dart.reloadExtension` triggers, and shutdown teardown.
 > - **[SDK Discovery and Workspace Classification](sdk-and-workspace-discovery.md)**: Active SDK resolution and `dart.analyzerSshHost` remote-analyzer short-circuiting.
-> - **[Interactive Forms](interactive-forms.md)**: Multi-step LSP command resolution, form fields and validation, and how Interactive Forms relate to older refactor flows.
+> - **[Interactive Forms](interactive-forms.md)**: Multi-step LSP command resolution, key UX and validation decisions, and how Interactive Forms relate to older refactor flows.
 > - **[Test Discovery, Test Model, and Test Explorer](test-explorer.md)**: Static test discovery from shared LSP Outlines.
 >
 > **Important:** Any changes to the SDK/extension responsibility split, LSP client startup or configuration, crash recovery, URI/path normalization, or middleware and outline layering must be kept in sync between this document and the implementing files above.
