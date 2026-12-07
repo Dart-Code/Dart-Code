@@ -1,92 +1,29 @@
-import { strict as assert } from "assert";
-import * as path from "path";
 import * as vs from "vscode";
-import { fsPath } from "../../../shared/utils/fs";
-import { activate, currentDoc, ensureLocation, ensureNoLocation, helloWorldFolder, positionOf, rangeOf } from "../../helpers";
-
-const testFile = vs.Uri.file(path.join(fsPath(helloWorldFolder), "lib/go_to_implementation.dart"));
+import { activate, currentDoc, ensureLocation, positionOf, rangeOf, setTestContent } from "../../helpers";
 
 describe("dart_implementation_provider", () => {
-	beforeEach("activate everythingFile", () => activate(testFile));
+	beforeEach("activate everythingFile", () => activate());
 
-	async function getImplementationsAt(searchText: string): Promise<vs.Location[]> {
-		const position = positionOf(searchText);
-		const definitionResults = await vs.commands.executeCommand<vs.Location[]>("vscode.executeImplementationProvider", currentDoc().uri, position);
-
-		return definitionResults || [];
-	}
-
-	it("does not return anything for blank areas of the document", async () => {
-		const impls = await getImplementationsAt("\n^\n");
-		assert.equal(impls.length, 0, "Unexpected results: " + JSON.stringify(impls, undefined, 4));
-	});
-
+	// The full matrix of `textDocument/implementation` cases is covered by the
+	// Dart SDK's `pkg/analysis_server/test/lsp/implementation_test.dart`, so
+	// only a single end-to-end smoke test remains here to verify the client
+	// wiring (https://github.com/Dart-Code/Dart-Code/issues/6544).
 	it("returns direct class implementations", async () => {
-		const impls = await getImplementationsAt("abstract class ^A");
-		ensureLocation(impls, testFile, rangeOf("class |B| extends A"));
-		ensureLocation(impls, testFile, rangeOf("class |C| extends A"));
-	});
+		await setTestContent(`
+			abstract class A {
+				void b();
+			}
+			class B extends A {
+				void b() {}
+			}
+			class C extends A {
+				void b() {}
+			}
+		`);
+		const doc = currentDoc();
+		const impls = await vs.commands.executeCommand<vs.Location[]>("vscode.executeImplementationProvider", doc.uri, positionOf("abstract class ^A"));
 
-	it("returns indirect class implementations", async () => {
-		const impls = await getImplementationsAt("abstract class ^A");
-		ensureLocation(impls, testFile, rangeOf("class |D| extends B"));
-		ensureLocation(impls, testFile, rangeOf("class |E| extends B"));
-		ensureLocation(impls, testFile, rangeOf("class |F| extends E"));
-	});
-
-	it("does not return self (class)", async () => {
-		const impls = await getImplementationsAt("abstract class ^A");
-		ensureNoLocation(impls, testFile, rangeOf("abstract class |A|"));
-	});
-
-	it("does not return super classes", async () => {
-		const impls = await getImplementationsAt("class ^B extends A");
-		ensureNoLocation(impls, testFile, rangeOf("abstract class |A|"));
-	});
-
-	it("returns implementations of concrete classes", async () => {
-		const impls = await getImplementationsAt("class ^B extends A");
-		ensureLocation(impls, testFile, rangeOf("class |E| extends B"));
-	});
-
-	it("returns even if selection is not on class name", async () => {
-		const impls = await getImplementationsAt("^abstract class A");
-		ensureLocation(impls, testFile, rangeOf("class |B| extends A"));
-		ensureLocation(impls, testFile, rangeOf("class |C| extends A"));
-	});
-
-	it("returns direct method implementations", async () => {
-		const impls = await getImplementationsAt("void ^b();");
-		ensureLocation(impls, testFile, rangeOf("void |b|() /* B */ {"));
-		ensureLocation(impls, testFile, rangeOf("void |b|() /* C */ {"));
-	});
-
-	it("returns indirect method implementations", async () => {
-		const impls = await getImplementationsAt("void ^b();");
-		ensureLocation(impls, testFile, rangeOf("void |b|() /* D */ {"));
-		ensureLocation(impls, testFile, rangeOf("void |b|() /* F */ {"));
-	});
-
-	it("does not return self (method)", async () => {
-		const impls = await getImplementationsAt("void ^b();");
-		ensureNoLocation(impls, testFile, rangeOf("void |b|();"));
-	});
-
-	it("does not return super method", async () => {
-		const impls = await getImplementationsAt("void ^b() /* B */ {");
-		ensureNoLocation(impls, testFile, rangeOf("void |b|();"));
-	});
-
-	it("returns overrides of concrete method", async () => {
-		const impls = await getImplementationsAt("void ^b() /* B */ {");
-		ensureLocation(impls, testFile, rangeOf("void |b|() /* D */ {"));
-	});
-
-	it("returns implementations when invoked at call sites", async () => {
-		const impls = await getImplementationsAt("e.^b();");
-		ensureLocation(impls, testFile, rangeOf("void |b|() /* B */ {"));
-		ensureLocation(impls, testFile, rangeOf("void |b|() /* C */ {"));
-		ensureLocation(impls, testFile, rangeOf("void |b|() /* D */ {"));
-		ensureLocation(impls, testFile, rangeOf("void |b|() /* F */ {"));
+		ensureLocation(impls || [], doc.uri, rangeOf("class |B| extends A"));
+		ensureLocation(impls || [], doc.uri, rangeOf("class |C| extends A"));
 	});
 });
