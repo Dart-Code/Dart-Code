@@ -1060,17 +1060,6 @@ export function ensureLocation(locations: vs.Location[] | undefined, uri: vs.Uri
 	);
 }
 
-export function ensureNoLocation(locations: vs.Location[], uri: vs.Uri, range: vs.Range): void {
-	const location = locations.find((l) =>
-		l.uri.toString() === uri.toString()
-		&& l.range.isEqual(range),
-	);
-	assert.ok(
-		!location,
-		`Unexpectedly found location for ${uri.toString()}/${rangeString(range)}`,
-	);
-}
-
 export function checkCurrentEditorSelectionIsPosition(expectedUri: vs.Uri, expectedPosition: vs.Position): boolean {
 	const editor = currentEditor();
 	return fsPath(editor.document.uri) === fsPath(expectedUri)
