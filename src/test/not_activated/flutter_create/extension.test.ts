@@ -59,24 +59,26 @@ describe("command", () => {
 		await projectContainsTriggerFileForExpectedTemplate("flutter.createProject", "app", "application", true);
 	});
 
-	it("Flutter: Create New Project allows modifying platforms during flow", async () => {
+	it("Flutter: Create New Project can select platforms for just this project", async () => {
 		const selectedPlatforms = ["android", "web"];
 		// Clear the current setting.
 		await setConfigForTest("dart", "flutterCreatePlatforms", undefined);
 
 		// Run the create flow, selecting some specific platforms.
-		await projectContainsTriggerFileForExpectedTemplate("flutter.createProject", "app", "application", undefined, selectedPlatforms);
+		const triggerData = await projectContainsTriggerFileForExpectedTemplate("flutter.createProject", "app", "application", undefined, selectedPlatforms);
 
-		// Ensure it was persisted.
-		assert.deepEqual(vs.workspace.getConfiguration("dart").get("flutterCreatePlatforms"), selectedPlatforms);
+		// The selection applies to this project only, via the trigger file; the
+		// stored defaults are not modified (https://github.com/Dart-Code/Dart-Code/issues/4285).
+		assert.deepEqual(triggerData?.platforms, selectedPlatforms);
+		assert.equal(vs.workspace.getConfiguration("dart").inspect("flutterCreatePlatforms")?.globalValue, undefined);
 	});
 
-	it("Flutter: Create New Project doesn't use selected platforms automatically next time by default", async () => {
+	it("Flutter: Create New Project doesn't ask for platforms next time by default", async () => {
 		const selectedPlatforms = ["android", "web"];
 		await setConfigForTest("dart", "flutterCreatePlatforms", undefined);
 		await setConfigForTest("dart", "flutterCreatePromptForPlatforms", true);
 
-		await projectContainsTriggerFileForExpectedTemplate(
+		const triggerData = await projectContainsTriggerFileForExpectedTemplate(
 			"flutter.createProject",
 			"app",
 			"application",
@@ -85,16 +87,17 @@ describe("command", () => {
 			false, // useOptionsAutomaticallyNextTime
 		);
 
-		assert.deepEqual(vs.workspace.getConfiguration("dart").get("flutterCreatePlatforms"), selectedPlatforms);
+		assert.deepEqual(triggerData?.platforms, selectedPlatforms);
+		assert.equal(vs.workspace.getConfiguration("dart").inspect("flutterCreatePlatforms")?.globalValue, undefined);
 		assert.equal(vs.workspace.getConfiguration("dart").get("flutterCreatePromptForPlatforms"), true);
 	});
 
-	it("Flutter: Create New Project uses selected platforms automatically next time if checked", async () => {
+	it("Flutter: Create New Project stops asking for platforms next time if checked", async () => {
 		const selectedPlatforms = ["android", "web"];
 		await setConfigForTest("dart", "flutterCreatePlatforms", undefined);
 		await setConfigForTest("dart", "flutterCreatePromptForPlatforms", true);
 
-		await projectContainsTriggerFileForExpectedTemplate(
+		const triggerData = await projectContainsTriggerFileForExpectedTemplate(
 			"flutter.createProject",
 			"app",
 			"application",
@@ -103,8 +106,36 @@ describe("command", () => {
 			true, // useOptionsAutomaticallyNextTime
 		);
 
-		assert.deepEqual(vs.workspace.getConfiguration("dart").get("flutterCreatePlatforms"), selectedPlatforms);
+		assert.deepEqual(triggerData?.platforms, selectedPlatforms);
+		assert.equal(vs.workspace.getConfiguration("dart").inspect("flutterCreatePlatforms")?.globalValue, undefined);
 		assert.equal(vs.workspace.getConfiguration("dart").get("flutterCreatePromptForPlatforms"), false);
+	});
+
+	it("Flutter: Create New Project aborts when the platform selector is cancelled", async () => {
+		await setConfigForTest("dart", "flutterCreatePromptForPlatforms", true);
+
+		// Return the expected project type from the prompt.
+		const showQuickPick = sb.stub(vs.window, "showQuickPick");
+		showQuickPick.resolves({ template: { id: "app" } });
+		// Cancel (hide) the platform selector.
+		stubCreateQuickPickActions([{ kind: "cancel" }]);
+
+		// Choose a random temp folder for the project output.
+		const showOpenDialog = sb.stub(vs.window, "showOpenDialog");
+		const tempFolder = getRandomTempFolder();
+		showOpenDialog.resolves([vs.Uri.file(tempFolder)]);
+
+		stubCreateInputBox("my_test_flutter_proj");
+
+		// Intercept executeCommand for openFolder so we don't spawn a new instance of Code!
+		const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
+		const openFolder = executeCommand.withArgs("vscode.openFolder", sinon.match.any).resolves();
+		const projectFolderUri: string | undefined = await vs.commands.executeCommand("flutter.createProject");
+
+		assert.equal(projectFolderUri, undefined);
+		assert.ok(!openFolder.called);
+		const createdDirs = fs.existsSync(tempFolder) ? fs.readdirSync(tempFolder).filter((f) => f.startsWith("flutter_")) : [];
+		assert.deepEqual(createdDirs, []);
 	});
 
 	it("Flutter: Create Sample Project can be invoked and creates trigger file", async () => {
@@ -133,7 +164,7 @@ describe("command", () => {
 	});
 });
 
-async function projectContainsTriggerFileForExpectedTemplate(commandToExecute: string, expectedTemplate: string, expectedName: string, empty?: boolean, selectedPlatforms?: string[], useOptionsAutomaticallyNextTime?: boolean): Promise<void> {
+async function projectContainsTriggerFileForExpectedTemplate(commandToExecute: string, expectedTemplate: string, expectedName: string, empty?: boolean, selectedPlatforms?: string[], useOptionsAutomaticallyNextTime?: boolean): Promise<FlutterCreateTriggerData | undefined> {
 	attachLoggingWhenExtensionAvailable();
 
 	// Return the expected project type from the prompt.
@@ -173,4 +204,6 @@ async function projectContainsTriggerFileForExpectedTemplate(commandToExecute: s
 
 	assert.equal(json?.template, expectedTemplate);
 	assert.equal(json?.empty, empty);
+
+	return json;
 }
