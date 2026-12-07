@@ -420,9 +420,9 @@ import "package:test/test.dart";
 void main() => test("test 2", () {});
 		`);
 
-		// Wait for the current outline, then update discovery without waiting for the debounce.
-		await getExpectedOutline();
-		privateApi.testDiscoverer.forceUpdate(helloWorldRenameTestFile);
+		// Wait for the debounced outline update to discover the new name
+		// end-to-end (this is the only remaining live-edit debounce coverage).
+		await waitFor(() => makeTestTextTree({ uriFilter: helloWorldRenameTestFile }).join("\n").includes("test 2"));
 
 		actualResults = makeTestTextTree({ uriFilter: helloWorldRenameTestFile }).join("\n");
 		checkTreeNodeResults(actualResults, `
@@ -435,10 +435,12 @@ hello_world
 	it("does not remove TestSource.Result nodes when an outline update arrives during a test run", async () => {
 		// https://github.com/Dart-Code/Dart-Code/issues/6400
 		await openFile(helloWorldRenameTestFile);
+		// Use distinct-length names so a stale outline can never satisfy the
+		// document-length check in getExpectedOutline().
 		await setTestContent(`
 import "package:test/test.dart";
 
-void main() => test("test 1", () {});
+void main() => test("test 1 before run", () {});
 		`);
 
 		await getExpectedOutline();
@@ -458,13 +460,18 @@ void main() => test("test 1", () {});
 		await setTestContent(`
 import "package:test/test.dart";
 
-void main() => test("test 2", () {});
+void main() => test("test 2 renamed during run", () {});
 		`);
 
 		await getExpectedOutline();
 		privateApi.testDiscoverer.forceUpdate(helloWorldRenameTestFile);
+		// The outline update must have actually renamed the discovered test
+		// before we check that the TestSource.Result node survived.
+		const treeAfterRename = makeTestTextTree({ uriFilter: helloWorldRenameTestFile }).join("\n");
+		assert.ok(treeAfterRename.includes("test 2 renamed during run"), "tree should contain the renamed test");
+		assert.ok(!treeAfterRename.includes("test 1 before run"), "tree should no longer contain the old test name");
 		// The TestSource.Result node should still be present while the suite run is in progress.
-		assert.ok(makeTestTextTree({ uriFilter: helloWorldRenameTestFile }).join("\n").includes("(tearDownAll)"));
+		assert.ok(treeAfterRename.includes("(tearDownAll)"));
 
 		// Once suiteDone runs without "(tearDownAll)" having been re-discovered, it should be removed.
 		model.suiteDone("session-2", suitePath);
