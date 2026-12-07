@@ -134,8 +134,47 @@ describe("command", () => {
 
 		assert.equal(projectFolderUri, undefined);
 		assert.ok(!openFolder.called);
-		const createdDirs = fs.existsSync(tempFolder) ? fs.readdirSync(tempFolder).filter((f) => f.startsWith("flutter_")) : [];
-		assert.deepEqual(createdDirs, []);
+		assert.ok(!fs.existsSync(path.join(tempFolder, "my_test_flutter_proj")));
+	});
+
+	it("Flutter: Create New Project uses stored defaults on the next creation after a one-off selection", async () => {
+		const selectedPlatforms = ["android", "web"];
+		await setConfigForTest("dart", "flutterCreatePlatforms", ["ios"]);
+		await setConfigForTest("dart", "flutterCreatePromptForPlatforms", true);
+
+		// Return the expected project type from the prompt for both create flows.
+		const showQuickPick = sb.stub(vs.window, "showQuickPick");
+		showQuickPick.resolves({ template: { id: "app" } });
+		// Queue both flows' platform selector interactions: the first selects
+		// android+web, the second accepts the pre-checked defaults (ios).
+		stubCreateQuickPickActions([
+			{ kind: "multi", labels: selectedPlatforms },
+			{ kind: "accept-selected" },
+		]);
+
+		// Choose a different temp folder for each project so the same name can be reused.
+		const showOpenDialog = sb.stub(vs.window, "showOpenDialog");
+		const tempFolder1 = getRandomTempFolder();
+		const tempFolder2 = getRandomTempFolder();
+		showOpenDialog.onCall(0).resolves([vs.Uri.file(tempFolder1)]);
+		showOpenDialog.onCall(1).resolves([vs.Uri.file(tempFolder2)]);
+		stubCreateInputBox("my_test_flutter_proj");
+
+		// Intercept executeCommand for openFolder so we don't spawn a new instance of Code!
+		const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
+		const openFolder = executeCommand.withArgs("vscode.openFolder", sinon.match.any).resolves();
+		await vs.commands.executeCommand("flutter.createProject");
+		await vs.commands.executeCommand("flutter.createProject");
+
+		const readTriggerData = (folder: string): FlutterCreateTriggerData =>
+			JSON.parse(fs.readFileSync(path.join(folder, "my_test_flutter_proj", FLUTTER_CREATE_PROJECT_TRIGGER_FILE)).toString()) as FlutterCreateTriggerData;
+
+		// The first project gets the one-off selection; the second gets the
+		// persisted defaults that were never modified.
+		assert.deepEqual(readTriggerData(tempFolder1).platforms, selectedPlatforms);
+		assert.deepEqual(readTriggerData(tempFolder2).platforms, ["ios"]);
+		assert.deepEqual(vs.workspace.getConfiguration("dart").inspect("flutterCreatePlatforms")?.globalValue, ["ios"]);
+		assert.equal(openFolder.callCount, 2);
 	});
 
 	it("Flutter: Create Sample Project can be invoked and creates trigger file", async () => {
