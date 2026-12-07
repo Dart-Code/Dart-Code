@@ -14,17 +14,19 @@ import { fsPath } from "../../../shared/utils/fs";
 import { waitFor } from "../../../shared/utils/promises";
 import { DartDebugClient, isProcessAlive, killProcessTree } from "../../dart_debug_client";
 import { CleanableDebugClient, terminateAndCleanupDebugClient } from "../../debug_helpers";
-import { activate, activateWithoutAnalysis, closeAllOpenFiles, closeFile, currentDoc, currentEditor, customScriptExt, defer, delay, documentEol, emptyFile, ext, fileSafeCurrentTestName, forceDocumentCloseEvents, getFileSafeTestName, getPackages, getRandomTempFolder, helloWorldMainFile, logger, openFile, privateApi, runDeferredFunctions, sb, shouldDeleteTestLog, tryDelete } from "../../helpers";
+import { activate, activateWithoutAnalysis, closeAllOpenFiles, closeFile, currentDoc, currentEditor, customScriptExt, defer, delay, documentEol, emptyFile, ext, fileSafeCurrentTestName, getFileSafeTestName, getPackages, getRandomTempFolder, helloWorldMainFile, logger, openFile, privateApi, runDeferredFunctions, sb, shouldDeleteTestLog, tryDelete } from "../../helpers";
 
 describe("helpers", () => {
 	beforeEach("activate emptyFile", () => activate());
 
 	it("closeFile forces VS Code to run onDidCloseTextDocument", async () => {
-		// Ensure there are no existing docs that could interfere with our numbers, since
-		// we check for an exact count.
-		await closeAllOpenFiles();
-		await forceDocumentCloseEvents();
-		await delay(100);
+		// Use a fresh temp file that cannot already be open from an earlier
+		// test, avoiding the cost of flushing all ~65 open dummy files.
+		const tempFolder = getRandomTempFolder();
+		fs.mkdirSync(tempFolder, { recursive: true });
+		defer("cleanup temp folder", () => tryDelete(tempFolder));
+		const tempFile = vs.Uri.file(path.join(tempFolder, "close_me.dart"));
+		fs.writeFileSync(fsPath(tempFile), "void main() {}\n");
 
 		let openEvents = 0;
 		let closeEvents = 0;
@@ -33,27 +35,24 @@ describe("helpers", () => {
 		defer("dispose", () => disposeAll(disposables));
 
 		disposables.push(vs.workspace.onDidOpenTextDocument((e) => {
-			if (e.uri.scheme === "file" && fsPath(e.uri) === fsPath(helloWorldMainFile))
+			if (e.uri.scheme === "file" && fsPath(e.uri) === fsPath(tempFile))
 				openEvents++;
 		}));
 
 		disposables.push(vs.workspace.onDidCloseTextDocument((e) => {
-			if (e.uri.scheme === "file" && fsPath(e.uri) === fsPath(helloWorldMainFile))
+			if (e.uri.scheme === "file" && fsPath(e.uri) === fsPath(tempFile))
 				closeEvents++;
 		}));
 
 		// A single open/close cycle is enough to prove closeFile triggers
-		// onDidCloseTextDocument; each additional cycle costs a full dummy-file
-		// buffer flush (~4s). See https://github.com/Dart-Code/Dart-Code/issues/6543.
-		const NUMBER_FILE_OPENS = 1;
-		for (let i = 0; i < NUMBER_FILE_OPENS; i++) {
-			await openFile(helloWorldMainFile);
-			await closeFile(helloWorldMainFile);
-		}
+		// onDidCloseTextDocument; each additional cycle costs a full document
+		// buffer flush. See https://github.com/Dart-Code/Dart-Code/issues/6543.
+		await openFile(tempFile);
+		await closeFile(tempFile);
 		await delay(100);
 
-		assert.equal(openEvents, NUMBER_FILE_OPENS);
-		assert.equal(closeEvents, NUMBER_FILE_OPENS);
+		assert.equal(openEvents, 1);
+		assert.equal(closeEvents, 1);
 	});
 
 	it("openFile skips showTextDocument when the target file is already the active editor unless a different column is requested", async () => {
