@@ -209,10 +209,14 @@ export interface InternalExtensionApi {
 	analyzer: Analyzer;
 	nextAnalysis: () => Promise<void>;
 	packageCommands: {
-		fetchPackagesOrPrompt(uri: Uri | undefined, options?: { alwaysPrompt?: boolean, upgradeOnSdkChange?: boolean }): Promise<void>;
 		getPackagesForUri(uri: Uri, operationProgress?: OperationProgress): Promise<RunProcessResult | undefined>;
-		handlePubspecChange(uri: Uri): void;
 		upgradePackagesForUri(uri: Uri, operationProgress?: OperationProgress): Promise<RunProcessResult | undefined>;
+	},
+	pubStatusManager: {
+		fetchPackagesOrPrompt(uri: Uri | undefined, options?: { alwaysPrompt?: boolean, upgradeOnSdkChange?: boolean }): Promise<void>;
+		handlePubspecChange(uri: Uri): void;
+		handlePubspecCreated(uri: Uri): void;
+		handlePubspecDeleted(uri: Uri): void;
 	},
 	packagesTreeProvider: TreeDataProvider<TreeItem> & { deps?: PubDeps, packageMapLoader?: PackageMapLoader, projectFinder?: ProjectFinder };
 	pubGlobal: {

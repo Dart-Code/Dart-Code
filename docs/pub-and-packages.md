@@ -4,7 +4,8 @@ This document explains how Dart-Code detects stale dependencies, handles Pub Wor
 
 > **Key Implementing Files:**
 > - **[`src/shared/vscode/pub.ts`](../src/shared/vscode/pub.ts)**: Dependency staleness checks (`pub get` vs. `pub upgrade`) and Pub Workspace root resolution and folding.
-> - **[`extensions/dart/src/extension/commands/packages.ts`](../extensions/dart/src/extension/commands/packages.ts)**: Package commands, `pubspec.yaml` watching, and debounced auto-fetch and prompting.
+> - **[`extensions/dart/src/extension/commands/packages.ts`](../extensions/dart/src/extension/commands/packages.ts)**: Package commands (`pub get`/`upgrade`/`outdated` execution and folder targeting).
+> - **[`extensions/dart/src/extension/pub/pub_status_manager.ts`](../extensions/dart/src/extension/pub/pub_status_manager.ts)**: `pubspec.yaml` watching (including create/delete cache invalidation), debouncing, and auto-fetch prompting.
 > - **[`extensions/dart/src/extension/commands/sdk.ts`](../extensions/dart/src/extension/commands/sdk.ts)** and **[`extensions/dart/src/extension/commands/batch_progress.ts`](../extensions/dart/src/extension/commands/batch_progress.ts)**: Dart/Flutter `pub` process execution, duplicate chaining, and bounded-concurrency batch runs.
 > - **[`src/shared/pub/package_map.ts`](../src/shared/pub/package_map.ts)** and **[`extensions/dart/src/extension/views/packages_view.ts`](../extensions/dart/src/extension/views/packages_view.ts)**: `.dart_tool/package_config.json` loading and Packages sidebar view refresh handling.
 >
