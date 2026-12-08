@@ -500,10 +500,12 @@ export class SharedDebugSession {
 
 			const reload = this.pendingReload;
 			this.pendingReload = undefined;
-			if (this.isPaused || reload) {
+			const wasPaused = this.isPaused;
+			this.isPaused = false;
+			if (wasPaused || reload) {
 				await waitAllThrowIfTerminates(
 					client,
-					...(this.isPaused ? [client.resume()] : []),
+					...(wasPaused ? [client.resume()] : []),
 					...(reload ? [reload] : []),
 				);
 			}
