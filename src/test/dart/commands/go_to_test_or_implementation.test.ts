@@ -5,7 +5,7 @@ import * as sinon from "sinon";
 import * as vs from "vscode";
 import { createFolderForFile, fsPath } from "../../../shared/utils/fs";
 import { createTestFileAction, defaultTestFileContents } from "../../../shared/utils/test";
-import { activate, createTempTestFile, currentDoc, currentEditor, defer, emptyFile, helloWorldFolder, helloWorldGoToLibFile, helloWorldGoToLibSrcFile, helloWorldGoToTestFile, helloWorldGoToTestSrcFile, helloWorldMainLibFile, helloWorldTestEmptyFile, helloWorldTestMainFile, helloWorldTestTreeFile, openFile, privateApi, sb, tryDelete, waitForResult } from "../../helpers";
+import { activate, createTempTestFile, currentDoc, currentEditor, defer, emptyFile, helloWorldFolder, helloWorldGoToLibFile, helloWorldGoToLibSrcFile, helloWorldGoToTestFile, helloWorldGoToTestSrcFile, helloWorldMainLibFile, helloWorldTestEmptyFile, helloWorldTestMainFile, helloWorldTestTreeFile, openFile, privateApi, sb, setConfigForTest, tryDelete, waitForResult } from "../../helpers";
 
 for (const commandName of ["dart.goToTestOrImplementationFile", "dart.findTestOrImplementationFile"] as const) {
 	describe(commandName, () => {
@@ -114,6 +114,81 @@ for (const commandName of ["dart.goToTestOrImplementationFile", "dart.findTestOr
 			await vs.commands.executeCommand(commandName);
 
 			assert.equal(currentDoc().uri.toString(), helloWorldGoToLibSrcFile.toString());
+		});
+
+		it("treats _test.dart files in lib/ as implementations when allowTestsOutsideTestFolder is disabled", async () => {
+			await setConfigForTest("dart", "allowTestsOutsideTestFolder", false);
+
+			const projectRoot = fsPath(helloWorldFolder);
+			const implFile = vs.Uri.file(path.join(projectRoot, "lib", "src", "normality_test.dart"));
+			const testFile = vs.Uri.file(path.join(projectRoot, "test", "src", "normality_test_test.dart"));
+			const unrelatedImplFile = vs.Uri.file(path.join(projectRoot, "lib", "src", "normality.dart"));
+			createTempTestFile(fsPath(implFile));
+			createTempTestFile(fsPath(testFile));
+
+			// Without an unrelated lib/src/normality.dart file.
+			await openFile(implFile);
+			await waitForResult(() => privateApi.isInTestFileThatHasImplementation === false && privateApi.isInImplementationFileThatCanHaveTest === true);
+			await vs.commands.executeCommand(commandName);
+			assert.equal(currentDoc().uri.toString(), testFile.toString());
+
+			// Even when an unrelated lib/src/normality.dart exists, direction still treats lib/src/normality_test.dart as implementation.
+			createTempTestFile(fsPath(unrelatedImplFile));
+			await openFile(implFile);
+			await waitForResult(() => privateApi.isInTestFileThatHasImplementation === false && privateApi.isInImplementationFileThatCanHaveTest === true);
+			await vs.commands.executeCommand(commandName);
+			assert.equal(currentDoc().uri.toString(), testFile.toString());
+		});
+
+		it("can jump between colocated lib/ implementation and test files when allowTestsOutsideTestFolder is enabled", async () => {
+			await setConfigForTest("dart", "allowTestsOutsideTestFolder", true);
+
+			const colocatedDir = path.join(fsPath(helloWorldFolder), "lib", "goto_colocated");
+			const implFile = vs.Uri.file(path.join(colocatedDir, "foo.dart"));
+			const testFile = vs.Uri.file(path.join(colocatedDir, "foo_test.dart"));
+			defer("Delete colocated goto folder", () => tryDelete(colocatedDir));
+			createTempTestFile(fsPath(implFile));
+			createTempTestFile(fsPath(testFile));
+
+			await openFile(implFile);
+			await waitForResult(() => privateApi.isInTestFileThatHasImplementation === false && privateApi.isInImplementationFileThatCanHaveTest === true);
+			await vs.commands.executeCommand(commandName);
+			assert.equal(currentDoc().uri.toString(), testFile.toString());
+
+			await waitForResult(() => privateApi.isInTestFileThatHasImplementation === true && privateApi.isInImplementationFileThatCanHaveTest === false);
+			await vs.commands.executeCommand(commandName);
+			assert.equal(currentDoc().uri.toString(), implFile.toString());
+		});
+
+		it("can jump between nested sibling lib/ and test/ directories without a nested pubspec", async () => {
+			const toolsDir = path.join(fsPath(helloWorldFolder), "tools");
+			const nestedImplFile = vs.Uri.file(path.join(toolsDir, "lib", "widget.dart"));
+			const nestedTestFile = vs.Uri.file(path.join(toolsDir, "test", "widget_test.dart"));
+			const nestedSrcImplFile = vs.Uri.file(path.join(toolsDir, "lib", "src", "nested_widget.dart"));
+			const nestedSrcCollapsedTestFile = vs.Uri.file(path.join(toolsDir, "test", "nested_widget_test.dart"));
+			defer("Delete tools folder", () => tryDelete(toolsDir));
+			createTempTestFile(fsPath(nestedImplFile));
+			createTempTestFile(fsPath(nestedTestFile));
+			createTempTestFile(fsPath(nestedSrcImplFile));
+			createTempTestFile(fsPath(nestedSrcCollapsedTestFile));
+
+			await openFile(nestedImplFile);
+			await waitForResult(() => privateApi.isInTestFileThatHasImplementation === false && privateApi.isInImplementationFileThatCanHaveTest === true);
+			await vs.commands.executeCommand(commandName);
+			assert.equal(currentDoc().uri.toString(), nestedTestFile.toString());
+
+			await waitForResult(() => privateApi.isInTestFileThatHasImplementation === true && privateApi.isInImplementationFileThatCanHaveTest === false);
+			await vs.commands.executeCommand(commandName);
+			assert.equal(currentDoc().uri.toString(), nestedImplFile.toString());
+
+			await openFile(nestedSrcImplFile);
+			await waitForResult(() => privateApi.isInTestFileThatHasImplementation === false && privateApi.isInImplementationFileThatCanHaveTest === true);
+			await vs.commands.executeCommand(commandName);
+			assert.equal(currentDoc().uri.toString(), nestedSrcCollapsedTestFile.toString());
+
+			await waitForResult(() => privateApi.isInTestFileThatHasImplementation === true && privateApi.isInImplementationFileThatCanHaveTest === false);
+			await vs.commands.executeCommand(commandName);
+			assert.equal(currentDoc().uri.toString(), nestedSrcImplFile.toString());
 		});
 
 
