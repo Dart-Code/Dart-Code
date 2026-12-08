@@ -997,7 +997,7 @@ export function ensureArrayContainsArray<T>(haystack: T[], needle: T[]) {
 	);
 }
 
-export function ensureWorkspaceSymbol(symbols: vs.SymbolInformation[], name: string, kind: vs.SymbolKind, containerName: string | undefined, uriOrMatch: vs.Uri | { endsWith: string }): void {
+export function ensureWorkspaceSymbol(symbols: vs.SymbolInformation[], name: string, kind: vs.SymbolKind, containerName: string | undefined, uri: vs.Uri): void {
 	const symbol = symbols.find((f) =>
 		f.name === name
 		&& f.kind === kind
@@ -1008,17 +1008,11 @@ export function ensureWorkspaceSymbol(symbols: vs.SymbolInformation[], name: str
 		`Couldn't find symbol for ${name}/${vs.SymbolKind[kind]}/${containerName} in\n`
 		+ symbols.map((s) => `        ${s.name}/${vs.SymbolKind[s.kind]}/${s.containerName}`).join("\n"),
 	);
-	if (uriOrMatch instanceof vs.Uri)
-		assert.equal(
-			fsPath(symbol.location.uri),
-			fsPath(uriOrMatch),
-			`${fsPath(symbol.location.uri)} should equal ${fsPath(uriOrMatch)}`
-		);
-	else
-		assert.ok(
-			fsPath(symbol.location.uri).endsWith(uriOrMatch.endsWith),
-			`${fsPath(symbol.location.uri)} should end with ${uriOrMatch.endsWith})`,
-		);
+	assert.equal(
+		fsPath(symbol.location.uri),
+		fsPath(uri),
+		`${fsPath(symbol.location.uri)} should equal ${fsPath(uri)}`
+	);
 	assert.ok(symbol.location);
 	assert.ok(symbol.location.range);
 }
