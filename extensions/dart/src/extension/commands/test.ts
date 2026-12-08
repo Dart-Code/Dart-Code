@@ -12,7 +12,7 @@ import { sortBy } from "../../../../../src/shared/utils/array";
 import { fsPath, getPackageName, isWithinPath, mkDirRecursive, uriComparisonString } from "../../../../../src/shared/utils/fs";
 import { TestOutlineInfo } from "../../../../../src/shared/utils/outline";
 import { TestSelection, createTestFileAction, defaultTestFileContents, getLaunchConfig, getTestSelectionForNodes, getTestSelectionForOutline } from "../../../../../src/shared/utils/test";
-import { getCandidateTestFiles, getDefaultCandidateImplementationFiles, getDefaultCandidateTestFiles, resolveCandidateImplementationFiles } from "../../../../../src/shared/utils/test_file_mappings";
+import { resolveTestOrImplementationFiles } from "../../../../../src/shared/utils/test_file_mappings";
 import { getLaunchConfigDefaultTemplate } from "../../../../../src/shared/vscode/debugger";
 import { getActiveRealFileEditor, isDartDocument } from "../../../../../src/shared/vscode/editors";
 import { locateBestProjectRoot } from "../../../../../src/shared/vscode/project";
@@ -463,34 +463,18 @@ export class TestCommands implements IAmDisposable {
 	 */
 	private resolveTestOrImplementationCandidates(uri: vs.Uri, filePath: string): { isTest: boolean; candidateFiles: string[]; searchFileName?: string } {
 		// Pass allowOutsideWorkspace = true so files opened from path dependencies or external folders still map against their own pub root,
-		// falling back to the enclosing VS Code workspace folder for non-pub projects (such as Bazel).
+		// falling back to the enclosing VS Code workspace folder (e.g. Bazel) or the filesystem root for loose files.
 		const workspaceFolder = vs.workspace.getWorkspaceFolder(uri);
 		const projectRoot = locateBestProjectRoot(filePath, true)
-			?? (workspaceFolder ? fsPath(workspaceFolder.uri) : undefined);
+			?? (workspaceFolder ? fsPath(workspaceFolder.uri) : undefined)
+			?? path.parse(filePath).root;
 
-		const explicitMappings = config.for(uri).testFileMappings;
-		if (!explicitMappings) {
-			// Preserve legacy `isTestFile` direction and `lib`/`test` segment swapping when `dart.testFileMappings` is unset,
-			// so `_test.dart` files inside `lib/` still map forward and nested sibling `lib`/`test` folders still resolve.
-			const isTest = isTestFile(filePath);
-			return {
-				candidateFiles: isTest
-					? getDefaultCandidateImplementationFiles(filePath, projectRoot)
-					: getDefaultCandidateTestFiles(filePath, projectRoot),
-				isTest,
-			};
-		}
-
-		// When custom mappings are configured, require a base directory even for loose files without pubspec/workspace roots.
-		const mappingRoot = projectRoot ?? path.dirname(filePath);
-		const { candidates, isConfiguredTestFile, searchFileName } = resolveCandidateImplementationFiles(filePath, mappingRoot, explicitMappings);
-		const isTest = isTestFile(filePath) || isConfiguredTestFile;
-
-		return {
-			candidateFiles: isTest ? candidates : getCandidateTestFiles(filePath, mappingRoot, explicitMappings),
-			isTest,
-			searchFileName: isTest ? searchFileName : undefined,
-		};
+		return resolveTestOrImplementationFiles(
+			filePath,
+			projectRoot,
+			config.for(uri).testFileMappings,
+			isTestFile(filePath),
+		);
 	}
 
 	public dispose(): void {

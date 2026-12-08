@@ -279,16 +279,16 @@ export class ResourceConfig {
 	}
 
 	/**
-	 * Reads an object-valued setting from the most specific explicitly configured scope without
-	 * shallow-merging with VS Code's manifest `default` or lower-precedence scopes.
+	 * Reads an object-valued setting from the most specific configured scope without shallow-merging
+	 * keys with VS Code's manifest `default` or lower-precedence scopes, falling back to `package.json`'s
+	 * `defaultValue` when unset.
 	 *
 	 * VS Code's `.get()` merges `"type": "object"` settings with `"default"`, which would keep built-in
 	 * default keys ahead of custom entries and prevent users from overriding or clearing mappings.
-	 * Returning `undefined` when unset also lets callers preserve built-in default behavior separately.
 	 */
-	private getExplicitObjectConfig<T extends object>(key: string): T | undefined {
+	private getUnmergedObjectConfig<T extends object>(key: string): T | undefined {
 		const inspected = this.config.inspect<T>(key);
-		for (const candidate of [inspected?.workspaceFolderValue, inspected?.workspaceValue, inspected?.globalValue]) {
+		for (const candidate of [inspected?.workspaceFolderValue, inspected?.workspaceValue, inspected?.globalValue, inspected?.defaultValue]) {
 			if (candidate && typeof candidate === "object" && !Array.isArray(candidate))
 				return candidate;
 		}
@@ -318,7 +318,7 @@ export class ResourceConfig {
 	get showGettersInDebugViews(): boolean { return this.getConfig<boolean>("showGettersInDebugViews", true); }
 	get suppressTestTimeouts(): "never" | "debug" | "always" { return this.getConfig<"never" | "debug" | "always">("suppressTestTimeouts", "debug"); }
 	get testAdditionalArgs(): string[] { return this.getConfig<string[]>("testAdditionalArgs", []); }
-	get testFileMappings(): TestFileMappings | undefined { return this.getExplicitObjectConfig<TestFileMappings>("testFileMappings"); }
+	get testFileMappings(): TestFileMappings { return this.getUnmergedObjectConfig<TestFileMappings>("testFileMappings") ?? {}; }
 	get vmAdditionalArgs(): string[] { return this.getConfig<string[]>("vmAdditionalArgs", []); }
 	get webDaemonLogFile(): undefined | string { return this.getLogFileConfig("webDaemonLogFile"); }
 }

@@ -3241,11 +3241,11 @@
 					"dart.testFileMappings": {
 						"type": "object",
 						"default": {
-							"lib/${dir}/${name}.dart": [
-								"test/${dir}/${name}_test.dart"
+							"**/lib/${dir}/${name}.dart": [
+								"**/test/${dir}/${name}_test.dart"
 							],
-							"lib/src/${dir}/${name}.dart": [
-								"test/${dir}/${name}_test.dart"
+							"**/lib/src/${dir}/${name}.dart": [
+								"**/test/${dir}/${name}_test.dart"
 							],
 							"${dir}/${name}.dart": [
 								"${dir}/${name}_test.dart"
@@ -3260,7 +3260,7 @@
 								"type": "string"
 							}
 						},
-						"markdownDescription": "A map of implementation file patterns to one or more test file patterns (relative to the project root) used by the Go to Test/Implementation File commands. Supports `${dir}` (relative directory path, collapsing any trailing `/` when empty) and `${name}` (base filename without `.dart`). Entries are checked in order; the first matching existing file is opened, or the first candidate test file is offered to be created.",
+						"markdownDescription": "A map of implementation file patterns to one or more test file patterns (relative to the project root) used by the Go to Test/Implementation File commands. Supports an optional leading `**/` (matching zero or more parent directory segments), `${dir}` (relative directory path, collapsing any trailing `/` when empty), and `${name}` (base filename without `.dart`). Configuring this setting replaces the default mappings rather than merging with them. Entries are checked in order; the first matching existing file is opened, or the first candidate test file is offered to be created.",
 						"scope": "resource"
 					},
 					"dart.testInvocationMode": {

@@ -691,6 +691,51 @@ describe("dart.testFileMappings", () => {
 		await vs.commands.executeCommand("dart.goToTestOrImplementationFile");
 		assert.equal(currentDoc().uri.toString(), implFile.toString());
 	});
+
+	it("lets explicit implementation mappings win even when allowTestsOutsideTestFolder is enabled", async () => {
+		await setConfigForTest("dart", "allowTestsOutsideTestFolder", true);
+		await setConfigForTest("dart", "testFileMappings", {
+			"lib/connection_test.dart": ["test/connection_spec.dart"],
+		});
+
+		const implFile = vs.Uri.file(path.join(projectRoot, "lib", "connection_test.dart"));
+		const specFile = vs.Uri.file(path.join(projectRoot, "test", "connection_spec.dart"));
+		defer("Delete lib/connection_test.dart", () => tryDelete(implFile));
+		defer("Delete test/connection_spec.dart", () => tryDelete(specFile));
+		createTempTestFile(fsPath(implFile));
+		createTempTestFile(fsPath(specFile));
+
+		await openFile(implFile);
+		await waitForResult(() => privateApi.isInTestFileThatHasImplementation === false && privateApi.isInImplementationFileThatCanHaveTest === true);
+		await vs.commands.executeCommand("dart.goToTestOrImplementationFile");
+		assert.equal(currentDoc().uri.toString(), specFile.toString());
+
+		await waitForResult(() => privateApi.isInTestFileThatHasImplementation === true && privateApi.isInImplementationFileThatCanHaveTest === false);
+		await vs.commands.executeCommand("dart.goToTestOrImplementationFile");
+		assert.equal(currentDoc().uri.toString(), implFile.toString());
+	});
+
+	it("jumps forward and back with leading **/ in custom mappings on nested folders", async () => {
+		await setConfigForTest("dart", "testFileMappings", {
+			"**/lib/${dir}/${name}.dart": ["**/test/unit_tests/${dir}/${name}_test.dart"],
+		});
+
+		const toolsDir = path.join(projectRoot, "tools");
+		const implFile = vs.Uri.file(path.join(toolsDir, "lib", "widget.dart"));
+		const testFile = vs.Uri.file(path.join(toolsDir, "test", "unit_tests", "widget_test.dart"));
+		defer("Delete tools folder", () => tryDelete(toolsDir));
+		createTempTestFile(fsPath(implFile));
+		createTempTestFile(fsPath(testFile));
+
+		await openFile(implFile);
+		await waitForResult(() => privateApi.isInTestFileThatHasImplementation === false && privateApi.isInImplementationFileThatCanHaveTest === true);
+		await vs.commands.executeCommand("dart.goToTestOrImplementationFile");
+		assert.equal(currentDoc().uri.toString(), testFile.toString());
+
+		await waitForResult(() => privateApi.isInTestFileThatHasImplementation === true && privateApi.isInImplementationFileThatCanHaveTest === false);
+		await vs.commands.executeCommand("dart.goToTestOrImplementationFile");
+		assert.equal(currentDoc().uri.toString(), implFile.toString());
+	});
 });
 
 

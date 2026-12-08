@@ -2,347 +2,306 @@ import * as path from "path";
 import { isWin } from "../constants";
 import { escapeRegExp, uniq } from "../utils";
 
-/**
- * Maps implementation path patterns to one or more test path patterns relative to a project root.
- *
- * Supported placeholders are `${dir}` (relative directory path, collapsing any trailing `/` when empty)
- * and `${name}` (base filename without `.dart`).
- */
-export type TestFileMappings = Readonly<Record<string, string | readonly string[]>>;
+export type TestFileMappings = Record<string, string | string[]>;
 
-/**
- * Result of resolving candidate implementation files for a potential test file using explicit mappings.
- */
-export interface ImplementationCandidateResult {
-	/** Candidate implementation file paths derived from matching test patterns, in configured order. */
-	candidates: string[];
-	/** Whether the file matched at least one configured test pattern (including lossy patterns). */
-	isConfiguredTestFile: boolean;
-	/**
-	 * Resolvable implementation basename (for example `ui_button_widget.dart`) for Quick Open fallback
-	 * when a matching rule omitted `${dir}` so a full path could not be reconstructed.
-	 */
+export interface TestOrImplementationResolution {
+	/** Candidate target file paths (test files if `isTest` is false, implementation files if `isTest` is true). */
+	candidateFiles: string[];
+	/** Whether `filePath` was classified as a test file (so candidates are implementation files). */
+	isTest: boolean;
+	/** Suggested filename for Quick Open search when no full candidate path can be constructed (for example, lossy mappings). */
 	searchFileName?: string;
 }
 
-/** Values captured from `${dir}` and `${name}` placeholders when matching a file path against a pattern. */
+interface ParsedPattern {
+	/** Whether the normalized pattern started with a leading globstar (`**` followed by `/`), matching zero or more parent directory segments. */
+	hasLeadingGlobstar: boolean;
+	/** Pattern body after stripping any leading `./`, `/`, and leading globstar. */
+	body: string;
+}
+
 interface PatternCaptures {
-	/** Captured relative directory path (`""` for empty matched `${dir}`, or `undefined` if pattern had no `${dir}`). */
-	dir: string | undefined;
-	/** Captured filename stem without `.dart`, or `undefined` if pattern had no `${name}`. */
-	name: string | undefined;
+	/** Directory prefix matched by a leading globstar (`""` when empty, `undefined` if pattern had no leading globstar). */
+	prefix?: string;
+	/** Relative directory captured by `${dir}` (`""` when empty, `undefined` if pattern had no `${dir}`). */
+	dir?: string;
+	/** Base filename captured by `${name}` (`undefined` if pattern had no `${name}`). */
+	name?: string;
 }
 
-/** Matches placeholder tokens (consuming trailing `/` after `${dir}` when present) for substitution. */
-const placeholderPattern = /\$\{dir\}\/|\$\{dir\}|\$\{name\}/g;
+type PrefixMode = "none" | "empty" | "nonEmpty";
+type DirMode = "empty" | "nonEmpty";
 
-/** Matches placeholder tokens or literal segments when compiling a pattern into a regex. */
-const patternCompilerTokenPattern = /\$\{dir\}\/|\$\{dir\}|\$\{name\}|[^$]+|\$/g;
-
-/**
- * Normalizes a mapping pattern to POSIX forward slashes without leading `./` or `/` prefixes.
- */
 function normalizePattern(pattern: string): string {
-	return pattern.replace(/\\/g, "/").replace(/^(?:\.\/|\/)+/, "");
+	return pattern
+		.replace(/\\/g, "/")
+		.replace(/\/{2,}/g, "/")
+		.replace(/^(?:\.\/|\/)+/, "");
 }
 
-/**
- * Normalizes a mapping target value (`string | string[]`) into a list of non-empty pattern strings,
- * ignoring malformed entries from user JSON settings.
- */
-function normalizeTargetPatterns(value: string | readonly string[] | undefined): string[] {
-	if (typeof value === "string")
-		return value ? [value] : [];
-	if (Array.isArray(value))
-		return value.filter((item): item is string => typeof item === "string" && item.length > 0);
-	return [];
+function parsePattern(pattern: string): ParsedPattern {
+	const normalized = normalizePattern(pattern);
+	if (normalized.startsWith("**/")) {
+		return {
+			body: normalized.slice(3),
+			hasLeadingGlobstar: true,
+		};
+	}
+	return {
+		body: normalized,
+		hasLeadingGlobstar: false,
+	};
 }
 
-/**
- * Returns `filePath` as a POSIX-separated path relative to `projectRoot`, or `undefined` if `filePath`
- * equals `projectRoot` or lies outside it.
- */
+function normalizeTargetPatterns(value: string | string[]): ParsedPattern[] {
+	const rawPatterns = Array.isArray(value) ? value : [value];
+	return rawPatterns
+		.filter((pattern) => pattern.trim().length > 0)
+		.map(parsePattern)
+		.filter((pattern) => pattern.body.length > 0);
+}
+
 function getRelativePosixPath(filePath: string, projectRoot: string, pathModule: path.PlatformPath): string | undefined {
-	const relativePath = pathModule.relative(projectRoot, filePath).split(pathModule.sep).join("/");
-	if (!relativePath || relativePath === "." || relativePath === ".." || relativePath.startsWith("../") || pathModule.isAbsolute(relativePath))
+	const relativePath = pathModule.relative(projectRoot, filePath);
+	if (!relativePath || relativePath === ".." || relativePath.startsWith(`..${pathModule.sep}`) || pathModule.isAbsolute(relativePath))
 		return undefined;
-	return relativePath;
+	return relativePath.split(pathModule.sep).join("/");
+}
+
+function isCaseInsensitivePath(pathModule: path.PlatformPath): boolean {
+	// Windows paths match case-insensitively while preserving captured filename/directory casing.
+	return pathModule === path.win32 || (pathModule === path && isWin);
 }
 
 /**
- * Compiles `normalizedPattern` into an anchored regex and executes it against `relativePath`.
+ * Transforms literal segments and `${dir}` / `${name}` placeholders in `body` in a single left-to-right
+ * pass without rescanning already-substituted text.
  *
- * When `collapseDir` is `true`, `${dir}` (and any immediately following `/`) expands to empty so files
- * directly inside a parent directory (e.g. `lib/foo.dart`) match `lib/${dir}/${name}.dart`. When `false`,
- * the first `${dir}` captures one or more characters and repeats use named backreference `\k<dir>` so
- * repeated directories enforce equality with backtracking and remain unambiguous before literal digits.
+ * When `${dir}` resolves to `undefined` (empty directory), any segment-separating trailing `/` is collapsed.
  */
-function matchCompiledPattern(
-	relativePath: string,
-	normalizedPattern: string,
-	collapseDir: boolean,
-): PatternCaptures | undefined {
+function transformPatternBody(
+	body: string,
+	transformLiteral: (text: string) => string,
+	transformPlaceholder: (token: "${dir}" | "${name}") => string | undefined,
+): string {
+	const placeholderRegex = /\$\{dir\}|\$\{name\}/g;
+	let result = "";
+	let cursor = 0;
+
+	for (const match of body.matchAll(placeholderRegex)) {
+		const matchStart = match.index;
+		const token = match[0] as "${dir}" | "${name}";
+		result += transformLiteral(body.slice(cursor, matchStart));
+		cursor = matchStart + token.length;
+
+		const replacement = transformPlaceholder(token);
+		if (replacement === undefined) {
+			// Collapse a segment-separating trailing `/` when `${dir}` is empty (for example `lib/${dir}/${name}.dart` -> `lib/${name}.dart`)
+			// while keeping delimiters intact when `${dir}` appears inside a segment name.
+			const atSegmentStart = matchStart === 0 || body[matchStart - 1] === "/";
+			if (atSegmentStart && body[cursor] === "/")
+				cursor++;
+		} else {
+			result += replacement;
+		}
+	}
+
+	return result + transformLiteral(body.slice(cursor));
+}
+
+function compilePatternRegex(pattern: ParsedPattern, prefixMode: PrefixMode, dirMode: DirMode, caseInsensitive: boolean): RegExp {
 	let seenDir = false;
 	let seenName = false;
+	// Lazy `.+?` matches outer directory segments first when combined with `prefixMode` ordering.
+	const prefixRegex = prefixMode === "nonEmpty" ? "(?<prefix>.+?)/" : "";
 
-	const regexSource = normalizedPattern.replace(patternCompilerTokenPattern, (token) => {
-		if (token === "${dir}/" || token === "${dir}") {
-			if (collapseDir)
-				return "";
-
-			const trailingSlash = token === "${dir}/" ? "/" : "";
-			if (!seenDir) {
-				seenDir = true;
-				return `(?<dir>.+)${trailingSlash}`;
+	const bodyRegex = transformPatternBody(
+		pattern.body,
+		escapeRegExp,
+		(token) => {
+			if (token === "${dir}") {
+				if (dirMode === "empty")
+					return undefined;
+				if (!seenDir) {
+					seenDir = true;
+					return "(?<dir>.+?)";
+				}
+				// Wrap named backreference in a non-capturing group to keep repeated placeholders cleanly separated from adjacent literals.
+				return "(?:\\k<dir>)";
 			}
-			// Named backreference avoids `\12` ambiguity when a literal digit follows (e.g. `${dir}2`).
-			return `\\k<dir>${trailingSlash}`;
-		}
 
-		if (token === "${name}") {
 			if (!seenName) {
 				seenName = true;
 				return "(?<name>[^/]+)";
 			}
-			// Named backreference avoids `\12` ambiguity when a literal digit follows (e.g. `${name}2`).
-			return "\\k<name>";
-		}
+			return "(?:\\k<name>)";
+		},
+	);
 
-		return escapeRegExp(token);
-	});
-
-	const match = new RegExp(`^${regexSource}$`).exec(relativePath);
-	if (!match)
-		return undefined;
-
-	return {
-		dir: !seenDir && !collapseDir ? undefined : (match.groups?.dir ?? ""),
-		name: seenName ? match.groups?.name : undefined,
-	};
+	return new RegExp(`^${prefixRegex}${bodyRegex}$`, caseInsensitive ? "i" : undefined);
 }
 
-/**
- * Matches a relative POSIX path against `pattern` and returns captured `${dir}` / `${name}` values.
- */
-function matchPattern(relativePath: string, pattern: string): PatternCaptures | undefined {
-	const normalized = normalizePattern(pattern);
-	if (!normalized)
+function matchPattern(relativePosixPath: string, pattern: ParsedPattern, caseInsensitive: boolean): PatternCaptures | undefined {
+	if (!pattern.body)
 		return undefined;
 
-	if (!normalized.includes("${dir}"))
-		return matchCompiledPattern(relativePath, normalized, false);
+	// Check empty prefix before non-empty prefix so root-level folders (e.g. `lib/lib/foo.dart`) match before nested segments.
+	const prefixModes: PrefixMode[] = pattern.hasLeadingGlobstar ? ["empty", "nonEmpty"] : ["none"];
+	const hasDir = pattern.body.includes("${dir}");
+	const dirModes: DirMode[] = hasDir ? ["empty", "nonEmpty"] : ["empty"];
 
-	// Try empty (collapsed) `${dir}` first, then non-empty `${dir}`.
-	return matchCompiledPattern(relativePath, normalized, true)
-		?? matchCompiledPattern(relativePath, normalized, false);
-}
-
-/**
- * Substitutes `captures` into `pattern`, returning `undefined` if `pattern` references a placeholder
- * that was not captured or produces an empty/directory-only path.
- */
-function applyPattern(pattern: string, captures: PatternCaptures): string | undefined {
-	const normalized = normalizePattern(pattern);
-	if (!normalized)
-		return undefined;
-	// Do not synthesize a path if the target requires a placeholder that the source omitted (lossy mapping).
-	if (normalized.includes("${dir}") && captures.dir === undefined)
-		return undefined;
-	if (normalized.includes("${name}") && captures.name === undefined)
-		return undefined;
-
-	// Use a replacer function so `$` characters in captured filenames are never interpreted as replacement tokens.
-	const applied = normalized.replace(placeholderPattern, (token) => {
-		if (token === "${dir}/")
-			return captures.dir ? `${captures.dir}/` : "";
-		if (token === "${dir}")
-			return captures.dir!;
-		return captures.name!;
-	});
-
-	if (!applied || applied.endsWith("/"))
-		return undefined;
-
-	return applied;
-}
-
-/**
- * Normalizes a file path for self-match comparison, folding case on Windows.
- */
-function normalizeForComparison(filePath: string, pathModule: path.PlatformPath): string {
-	const normalized = pathModule.normalize(filePath);
-	const shouldLowercase = pathModule === path.win32 || (pathModule === path && isWin);
-	return shouldLowercase ? normalized.toLowerCase() : normalized;
-}
-
-/**
- * Computes candidate paths for the built-in default `lib`/`test` segment-swapping rules.
- *
- * When `projectRoot` is known and contains `filePath`, only segments inside `projectRoot` are inspected
- * so ancestor directories outside the package (such as `/var/lib/...`) are never rewritten.
- */
-function getDefaultCandidates(
-	filePath: string,
-	projectRoot: string | undefined,
-	fromFolder: "lib" | "test",
-	toFolder: "lib" | "test",
-	pathModule: path.PlatformPath,
-): string[] {
-	const relativePath = projectRoot ? getRelativePosixPath(filePath, projectRoot, pathModule) : undefined;
-	const segments = relativePath ? relativePath.split("/") : filePath.split(pathModule.sep);
-	if (!segments.length)
-		return [];
-
-	// Search only directory segments (excluding the basename) so a file named `lib.dart` or `test.dart` is not treated as a folder.
-	const folderIndex = segments.length > 1 ? segments.lastIndexOf(fromFolder, segments.length - 2) : -1;
-	const fileName = segments[segments.length - 1];
-	segments[segments.length - 1] = fromFolder === "lib"
-		? fileName.replace(/\.dart$/i, "_test.dart")
-		: fileName.replace(/_test\.dart$/i, ".dart");
-
-	const buildCandidate = (candidateSegments: string[]) => relativePath
-		? pathModule.join(projectRoot!, ...candidateSegments)
-		: candidateSegments.join(pathModule.sep);
-
-	const sourceNormalized = normalizeForComparison(filePath, pathModule);
-	const candidates: string[] = [];
-	const addCandidate = (candidateSegments: string[]) => {
-		const candidatePath = buildCandidate(candidateSegments);
-		if (normalizeForComparison(candidatePath, pathModule) !== sourceNormalized)
-			candidates.push(candidatePath);
-	};
-
-	if (folderIndex !== -1) {
-		const mapped = [...segments];
-		mapped[folderIndex] = toFolder;
-		addCandidate(mapped);
-
-		// Mirror the convention where `lib/src/...` tests omit the `src/` folder under `test/`.
-		if (fromFolder === "test") {
-			mapped.splice(folderIndex + 1, 0, "src");
-			addCandidate(mapped);
-		} else if (mapped[folderIndex + 1] === "src") {
-			mapped.splice(folderIndex + 1, 1);
-			addCandidate(mapped);
+	for (const prefixMode of prefixModes) {
+		for (const dirMode of dirModes) {
+			const regex = compilePatternRegex(pattern, prefixMode, dirMode, caseInsensitive);
+			const match = regex.exec(relativePosixPath);
+			if (match) {
+				const groups = match.groups ?? {};
+				return {
+					dir: hasDir ? (groups.dir ?? "") : undefined,
+					name: pattern.body.includes("${name}") ? groups.name : undefined,
+					prefix: pattern.hasLeadingGlobstar ? (groups.prefix ?? "") : undefined,
+				};
+			}
 		}
 	}
 
-	// Also support tests placed directly alongside their implementation file.
-	addCandidate(segments);
+	return undefined;
+}
 
-	return uniq(candidates);
+function substituteBody(body: string, captures: PatternCaptures): string {
+	return transformPatternBody(
+		body,
+		(text) => text,
+		(token) => {
+			if (token === "${dir}")
+				return captures.dir !== undefined && captures.dir !== "" ? captures.dir : undefined;
+			return captures.name ?? "";
+		},
+	);
+}
+
+function substitutePattern(targetPattern: ParsedPattern, captures: PatternCaptures): string | undefined {
+	if (targetPattern.hasLeadingGlobstar && captures.prefix === undefined)
+		return undefined;
+	if (targetPattern.body.includes("${dir}") && captures.dir === undefined)
+		return undefined;
+	if (targetPattern.body.includes("${name}") && captures.name === undefined)
+		return undefined;
+
+	// Prepend captured prefix after body substitution so literal placeholders inside parent folders are never substituted twice.
+	const body = substituteBody(targetPattern.body, captures);
+	return targetPattern.hasLeadingGlobstar && captures.prefix
+		? `${captures.prefix}/${body}`
+		: body;
+}
+
+function resolveSearchFileName(targetPattern: ParsedPattern, captures: PatternCaptures): string | undefined {
+	const lastSlashIndex = targetPattern.body.lastIndexOf("/");
+	const basenameTemplate = lastSlashIndex === -1 ? targetPattern.body : targetPattern.body.slice(lastSlashIndex + 1);
+	if (!basenameTemplate)
+		return undefined;
+	if (basenameTemplate.includes("${dir}") && captures.dir === undefined)
+		return undefined;
+	if (basenameTemplate.includes("${name}") && captures.name === undefined)
+		return undefined;
+
+	const fileName = substituteBody(basenameTemplate, captures);
+	return fileName ? fileName : undefined;
 }
 
 /**
- * Returns candidate test file paths for an implementation file according to `mappings`,
- * matching and resolving patterns relative to `projectRoot`.
- *
- * `pathModule` defaults to the host `path` implementation and may be overridden (for example with `path.win32`) in tests.
+ * Resolves candidate test or implementation files for `filePath` under `projectRoot` using `mappings`,
+ * and determines whether `filePath` should be classified as a test file (`isTest`).
  */
-export function getCandidateTestFiles(filePath: string, projectRoot: string, mappings: TestFileMappings, pathModule: path.PlatformPath = path): string[] {
-	if (!mappings || typeof mappings !== "object" || Array.isArray(mappings))
-		return [];
-
-	const relativePath = getRelativePosixPath(filePath, projectRoot, pathModule);
-	if (!relativePath)
-		return [];
-
-	const sourceNormalized = normalizeForComparison(filePath, pathModule);
-	const candidates: string[] = [];
-
-	for (const [implPattern, testPatternsValue] of Object.entries(mappings)) {
-		const captures = matchPattern(relativePath, implPattern);
-		if (!captures)
-			continue;
-
-		for (const testPattern of normalizeTargetPatterns(testPatternsValue)) {
-			const candidateRelativePath = applyPattern(testPattern, captures);
-			if (!candidateRelativePath)
-				continue;
-
-			const candidatePath = pathModule.join(projectRoot, ...candidateRelativePath.split("/"));
-			if (normalizeForComparison(candidatePath, pathModule) !== sourceNormalized)
-				candidates.push(candidatePath);
-		}
-	}
-
-	return uniq(candidates);
-}
-
-/**
- * Resolves candidate implementation file paths for a test file according to `mappings` relative to `projectRoot`,
- * reporting whether `filePath` matched any configured test pattern and a fallback basename for lossy rules.
- *
- * `pathModule` defaults to the host `path` implementation and may be overridden (for example with `path.win32`) in tests.
- */
-export function resolveCandidateImplementationFiles(
+export function resolveTestOrImplementationFiles(
 	filePath: string,
 	projectRoot: string,
 	mappings: TestFileMappings,
+	isFileRecognizedAsTest: boolean,
 	pathModule: path.PlatformPath = path,
-): ImplementationCandidateResult {
-	if (!mappings || typeof mappings !== "object" || Array.isArray(mappings))
-		return { candidates: [], isConfiguredTestFile: false, searchFileName: undefined };
+): TestOrImplementationResolution {
+	const relativePosixPath = getRelativePosixPath(filePath, projectRoot, pathModule);
+	if (!relativePosixPath) {
+		return {
+			candidateFiles: [],
+			isTest: isFileRecognizedAsTest,
+		};
+	}
 
-	const relativePath = getRelativePosixPath(filePath, projectRoot, pathModule);
-	if (!relativePath)
-		return { candidates: [], isConfiguredTestFile: false, searchFileName: undefined };
+	const caseInsensitive = isCaseInsensitivePath(pathModule);
+	const testCandidates: string[] = [];
+	const implementationCandidates: string[] = [];
+	let forwardSearchFileName: string | undefined;
+	let reverseSearchFileName: string | undefined;
+	let firstImplRuleIndex: number | undefined;
+	let firstTestRuleIndex: number | undefined;
 
-	const sourceNormalized = normalizeForComparison(filePath, pathModule);
-	const candidates: string[] = [];
-	let isConfiguredTestFile = false;
-	let searchFileName: string | undefined;
+	const toAbsolutePath = (targetRelativePosixPath: string) =>
+		pathModule.join(projectRoot, ...targetRelativePosixPath.split("/"));
 
-	for (const [implPattern, testPatternsValue] of Object.entries(mappings)) {
-		const normalizedImplPattern = normalizePattern(implPattern);
+	const entries = Object.entries(mappings);
+	for (let ruleIndex = 0; ruleIndex < entries.length; ruleIndex++) {
+		const [rawImplPattern, rawTestPatterns] = entries[ruleIndex];
+		const implPattern = parsePattern(rawImplPattern);
+		const testPatterns = normalizeTargetPatterns(rawTestPatterns);
+		if (!implPattern.body || testPatterns.length === 0)
+			continue;
 
-		for (const testPattern of normalizeTargetPatterns(testPatternsValue)) {
-			const captures = matchPattern(relativePath, testPattern);
-			if (!captures)
+		// Forward match: `filePath` matches this rule's implementation pattern -> collect candidate test files.
+		const implCaptures = matchPattern(relativePosixPath, implPattern, caseInsensitive);
+		if (implCaptures) {
+			firstImplRuleIndex ??= ruleIndex;
+			for (const testPattern of testPatterns) {
+				const targetRelative = substitutePattern(testPattern, implCaptures);
+				if (targetRelative)
+					testCandidates.push(toAbsolutePath(targetRelative));
+				else
+					forwardSearchFileName ??= resolveSearchFileName(testPattern, implCaptures);
+			}
+		}
+
+		// Reverse match: `filePath` matches any of this rule's test patterns -> collect candidate implementation files.
+		for (const testPattern of testPatterns) {
+			const testCaptures = matchPattern(relativePosixPath, testPattern, caseInsensitive);
+			if (!testCaptures)
 				continue;
 
-			isConfiguredTestFile = true;
-
-			const candidateRelativePath = applyPattern(normalizedImplPattern, captures);
-			if (candidateRelativePath) {
-				const candidatePath = pathModule.join(projectRoot, ...candidateRelativePath.split("/"));
-				if (normalizeForComparison(candidatePath, pathModule) !== sourceNormalized)
-					candidates.push(candidatePath);
-				continue;
-			}
-
-			// When a full implementation path cannot be rebuilt (e.g. a flattened mapping omitted `${dir}`),
-			// try resolving just the implementation basename for Quick Open so prefixes/suffixes like `ui_${name}_widget.dart` are kept.
-			if (!searchFileName && normalizedImplPattern && !normalizedImplPattern.endsWith("/")) {
-				const implBaseNamePattern = path.posix.basename(normalizedImplPattern);
-				searchFileName = applyPattern(implBaseNamePattern, captures);
-			}
+			firstTestRuleIndex ??= ruleIndex;
+			const targetRelative = substitutePattern(implPattern, testCaptures);
+			if (targetRelative)
+				implementationCandidates.push(toAbsolutePath(targetRelative));
+			else
+				reverseSearchFileName ??= resolveSearchFileName(implPattern, testCaptures);
 		}
 	}
 
+	// Determine navigation direction:
+	// - Matched only a test pattern -> test file.
+	// - Matched only an implementation pattern -> implementation file (explicit config wins over `_test.dart` heuristic).
+	// - Matched neither -> fall back to `isFileRecognizedAsTest`.
+	// - Matched both -> honor `isFileRecognizedAsTest` (e.g. `dart.allowTestsOutsideTestFolder`), or let an earlier/equal
+	//   test rule beat an overlapping catch-all implementation rule (while letting default `lib/` rules beat `${dir}/${name}_test.dart`).
+	let isTest: boolean;
+	if (firstTestRuleIndex !== undefined && firstImplRuleIndex === undefined)
+		isTest = true;
+	else if (firstImplRuleIndex !== undefined && firstTestRuleIndex === undefined)
+		isTest = false;
+	else if (firstTestRuleIndex === undefined && firstImplRuleIndex === undefined)
+		isTest = isFileRecognizedAsTest;
+	else
+		isTest = isFileRecognizedAsTest || firstTestRuleIndex! <= firstImplRuleIndex!;
+
+	// Exclude `filePath` itself in case an overlapping pattern maps back onto the source file.
+	const selfNormalized = caseInsensitive ? filePath.toLowerCase() : filePath;
+	const rawCandidates = isTest ? implementationCandidates : testCandidates;
+	const candidateFiles = uniq(rawCandidates).filter((candidate) =>
+		(caseInsensitive ? candidate.toLowerCase() : candidate) !== selfNormalized);
+
 	return {
-		candidates: uniq(candidates),
-		isConfiguredTestFile,
-		searchFileName,
+		candidateFiles,
+		isTest,
+		searchFileName: candidateFiles.length === 0
+			? (isTest ? reverseSearchFileName : forwardSearchFileName)
+			: undefined,
 	};
-}
-
-/**
- * Returns candidate test file paths using the built-in `lib`/`test` segment-swapping behavior,
- * scoped to `projectRoot` when available.
- *
- * `pathModule` defaults to the host `path` implementation and may be overridden (for example with `path.win32`) in tests.
- */
-export function getDefaultCandidateTestFiles(filePath: string, projectRoot?: string, pathModule: path.PlatformPath = path): string[] {
-	return getDefaultCandidates(filePath, projectRoot, "lib", "test", pathModule);
-}
-
-/**
- * Returns candidate implementation file paths using the built-in `test`/`lib` segment-swapping behavior,
- * scoped to `projectRoot` when available.
- *
- * `pathModule` defaults to the host `path` implementation and may be overridden (for example with `path.win32`) in tests.
- */
-export function getDefaultCandidateImplementationFiles(filePath: string, projectRoot?: string, pathModule: path.PlatformPath = path): string[] {
-	return getDefaultCandidates(filePath, projectRoot, "test", "lib", pathModule);
 }
