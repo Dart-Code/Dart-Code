@@ -1,3 +1,4 @@
+import { DebugProtocol } from "@vscode/debugprotocol";
 import { Test } from "mocha";
 import { DebuggerType } from "../shared/enums";
 import { DartDebugClient } from "./dart_debug_client";
@@ -26,26 +27,30 @@ export interface SharedDebugSessionOptions {
  * their test bodies.
  *
  * Constructing an instance inside a Mocha `describe(...)` block immediately creates a nested
- * `"shared session"` suite with its own `beforeEach`, `afterEach`, and `after` hooks. Calling
- * {@link SharedDebugSession.it} appends tests directly to that nested suite, keeping tests at
- * their original file locations while executing them contiguously after outer standalone tests
+ * `"shared session"` suite with `afterEach` and `after` hooks. Calling
+ * {@link SharedDebugSession.it} appends wrapped tests directly to that nested suite, keeping tests
+ * at their original file locations while executing them contiguously after outer standalone tests
  * (avoiding interleaving with outer per-test teardown) with no separate registration step. Outer
  * `beforeEach` hooks call {@link SharedDebugSession.ownsTest} to skip creating or tearing down
  * a per-test debug client.
  *
- * Before each shared test, `options.onClient` is called with a guarded `Proxy<DartDebugClient>`
- * (overwriting the suite's `dc` variable so the raw client is never in scope inside shared tests).
- * The proxy implements `dc.startReload()` and `dc.reloadToBreakpoint()`, tracks touched breakpoint
- * files (`setBreakpointsRequest`) and resume calls (`resume` / `continueRequest`), awaits any
- * settled or unpaused in-flight hot reload before subsequent `setBreakpointsRequest()` or
- * `hotReload()` calls, tracks test-added event listeners so `afterEach` removes leftovers, and
- * throws if a test accidentally calls lifecycle methods like `start()`, `launch()`,
- * `hitBreakpoint()`, or `terminateRequest()`.
+ * Each shared test calls `ensureRunning()` inside its wrapped test body so lazy startup runs inside
+ * Mocha's retry/isolation boundary (allowing `retries: 2` on CI to retry transient launch flakes
+ * without aborting remaining shared tests), and binds `options.onClient` to a guarded
+ * `Proxy<DartDebugClient>` (overwriting the suite's `dc` variable so the raw client is never in
+ * scope inside shared tests). The proxy implements `dc.startReload()` and
+ * `dc.reloadToBreakpoint()`, tracks touched breakpoint files (`setBreakpointsRequest`) and resume
+ * calls (`resume` / `continueRequest`), awaits any settled or unpaused in-flight hot reload before
+ * subsequent `setBreakpointsRequest()` or `hotReload()` calls (failing fast if paused), tracks
+ * test-added event listeners so `afterEach` removes leftovers, and throws if a test accidentally
+ * calls lifecycle methods like `start()`, `launch()`, `hitBreakpoint()`, `restartRequest()`,
+ * `removeAllListeners()`, or `terminateRequest()`.
  *
  * The session launches lazily on the first shared test, resets state between passing tests by
  * removing test-added listeners, clearing breakpoints, and resuming (plus awaiting any pending
- * reload), and discards the session whenever a test fails, hits an intermediate Mocha retry
- * (`state === undefined`), or errors during cleanup.
+ * reload), and discards the session (running `dc.stop()` and `afterTerminate`) whenever a test
+ * fails, hits an intermediate Mocha retry (`state === undefined`), terminates unexpectedly, or
+ * errors during cleanup.
  */
 export class SharedDebugSession {
 	/**
@@ -56,9 +61,13 @@ export class SharedDebugSession {
 	 *   `SharedDebugSession`, so calling these again would conflict with the live session, hang waiting
 	 *   for one-time startup events like `initialized`, or mask that a test requires its own launch
 	 *   configuration.
-	 * - Teardown methods (`terminateRequest`, `disconnectRequest`, `stop`, `stopAdapter`): stopping the
-	 *   adapter from inside a test would kill the shared session for subsequent tests (tests verifying
-	 *   shutdown or termination behavior should remain standalone `it(...)` tests).
+	 * - Teardown/restart methods (`terminateRequest`, `disconnectRequest`, `restartRequest`, `stop`,
+	 *   `stopAdapter`): stopping or restarting the adapter/debuggee from inside a test would kill or
+	 *   disrupt the shared session for subsequent tests (tests verifying shutdown or termination
+	 *   behavior should remain standalone `it(...)` tests).
+	 * - Listener wipe (`removeAllListeners`): bypassing the proxy to strip all listeners would detach
+	 *   `DartDebugClient`'s internal handlers and `SharedDebugSession`'s `stopped`/`continued`/`terminated`
+	 *   trackers (`afterEach` already cleans up listeners registered by a test).
 	 *
 	 * `hitBreakpoint` is guarded separately in {@link createClientProxy} with a tailored message
 	 * directing callers to `dc.reloadToBreakpoint()`.
@@ -71,6 +80,8 @@ export class SharedDebugSession {
 		"initializeRequest",
 		"launch",
 		"launchRequest",
+		"removeAllListeners",
+		"restartRequest",
 		"setBreakpointWithoutHitting",
 		"start",
 		"stop",
@@ -96,14 +107,13 @@ export class SharedDebugSession {
 	private readonly testListeners: Array<{ event: string | symbol; listener: (...args: unknown[]) => void }> = [];
 
 	/**
-	 * Creates the nested `"shared session"` suite and attaches session lifecycle hooks.
+	 * Creates the nested `"shared session"` suite and attaches per-test cleanup and suite teardown hooks.
 	 *
 	 * @param options Session launch, readiness, and teardown configuration.
 	 */
 	constructor(private readonly options: SharedDebugSessionOptions) {
 		const cleanup = (testState?: Mocha.Test["state"]) => this.cleanupAfterTest(testState);
 		this.suite = describe("shared session", () => {
-			beforeEach("ensure shared debug session", () => this.ensureRunning());
 			afterEach("clean up shared debug session", function () {
 				return cleanup(this.currentTest?.state);
 			});
@@ -112,14 +122,22 @@ export class SharedDebugSession {
 	}
 
 	/**
-	 * Registers a test directly on the nested `"shared session"` Mocha suite.
+	 * Registers a test directly on the nested `"shared session"` Mocha suite, wrapping its body to
+	 * ensure the shared session is launched and bound to `dc` within Mocha's retry boundary.
 	 *
 	 * @param title Test title passed to Mocha's `Test`.
 	 * @param fn Test callback; omit for a pending (skipped) test.
 	 * @returns The created Mocha `Test` instance.
 	 */
-	public it(title: string, fn?: Mocha.Func | Mocha.AsyncFunc): Mocha.Test {
-		const test = new Test(title, this.suite.isPending() ? undefined : fn);
+	public it(title: string, fn?: (this: Mocha.Context) => Promise<unknown> | void): Mocha.Test {
+		const ensureRunning = () => this.ensureRunning();
+		const wrappedFn: Mocha.AsyncFunc | undefined = fn && !this.suite.isPending()
+			? async function (this: Mocha.Context) {
+				await ensureRunning();
+				return fn.call(this);
+			}
+			: undefined;
+		const test = new Test(title, wrappedFn);
 		test.file = this.suite.file;
 		this.suite.addTest(test);
 		return test;
@@ -170,6 +188,8 @@ export class SharedDebugSession {
 				}
 				if (prop === "hotReload") {
 					return async () => {
+						if (this.isPaused)
+							throw new Error("Cannot hot reload while the shared debug session is paused; call dc.resume() first.");
 						if (this.pendingReload)
 							await this.awaitPendingReload(target);
 						return target.hotReload();
@@ -218,12 +238,16 @@ export class SharedDebugSession {
 	private async startReload(client: DartDebugClient): Promise<void> {
 		if (this.client !== client || client.hasTerminated)
 			throw new Error("Shared debug session is no longer active.");
+		if (this.isPaused)
+			throw new Error("Cannot hot reload while the shared debug session is paused; call dc.resume() first.");
 
 		if (this.pendingReload)
 			await this.awaitPendingReload(client);
 
 		if (this.client !== client || client.hasTerminated)
 			throw new Error("Shared debug session is no longer active.");
+		if (this.isPaused)
+			throw new Error("Cannot hot reload while the shared debug session is paused; call dc.resume() first.");
 
 		const reload = client.hotReload();
 		// Clear once settled normally; keep rejections unhandled-safe until awaited in cleanup/later calls.
@@ -271,14 +295,31 @@ export class SharedDebugSession {
 	private async reloadToBreakpoint(client: DartDebugClient, expectedLocation: { line: number; path: string }): Promise<void> {
 		if (this.client !== client || client.hasTerminated)
 			throw new Error("Shared debug session is no longer active.");
+		if (this.isPaused)
+			throw new Error("Cannot reload to breakpoint while the shared debug session is paused; call dc.resume() first.");
+
+		const stopped = client.assertStoppedLocation("breakpoint", expectedLocation);
+		// Suppress unhandled rejection if setBreakpoints/startReload fails before stopped settles.
+		void stopped.catch(() => undefined);
+
+		const startAndWatchReloadFailure = this.setBreakpoints(client, {
+			breakpoints: [{ line: expectedLocation.line }],
+			source: { path: expectedLocation.path },
+		})
+			.then(() => this.startReload(client))
+			.then(() => {
+				const reload = this.pendingReload;
+				if (!reload)
+					return new Promise<never>(() => undefined);
+				return reload.then(
+					() => new Promise<never>(() => undefined),
+					(error: unknown) => Promise.reject(error instanceof Error ? error : new Error(String(error))),
+				);
+			});
 
 		await waitAllThrowIfTerminates(
 			client,
-			client.assertStoppedLocation("breakpoint", expectedLocation),
-			this.setBreakpoints(client, {
-				breakpoints: [{ line: expectedLocation.line }],
-				source: { path: expectedLocation.path },
-			}).then(() => this.startReload(client)),
+			Promise.race([stopped, startAndWatchReloadFailure]),
 		);
 	}
 
@@ -334,8 +375,9 @@ export class SharedDebugSession {
 	 * @param client Newly created raw shared debug client.
 	 */
 	private attachListeners(client: DartDebugClient): void {
-		client.on("stopped", () => {
-			this.isPaused = true;
+		client.on("stopped", (event?: DebugProtocol.StoppedEvent) => {
+			if (event?.body?.reason !== "entry")
+				this.isPaused = true;
 		});
 		client.on("continued", () => {
 			this.isPaused = false;
@@ -347,19 +389,20 @@ export class SharedDebugSession {
 	}
 
 	/**
-	 * Returns the live shared debug client, launching a fresh session if none is active or the prior
-	 * one terminated, and ensures `options.onClient` is updated with the current guarded proxy.
+	 * Returns the live shared debug client, coalescing concurrent startup calls, launching a fresh
+	 * session if none is active or the prior one terminated, and ensuring `options.onClient` is
+	 * updated with the current guarded proxy.
 	 *
 	 * @returns The launched and ready raw {@link DartDebugClient}.
 	 */
 	private async ensureRunning(): Promise<DartDebugClient> {
+		if (this.startPromise)
+			return this.startPromise;
+
 		if (this.client && !this.client.hasTerminated) {
 			this.options.onClient(this.clientProxy!);
 			return this.client;
 		}
-
-		if (this.startPromise)
-			return this.startPromise;
 
 		this.startPromise = this.startSession();
 		try {
@@ -370,12 +413,16 @@ export class SharedDebugSession {
 	}
 
 	/**
-	 * Creates, configures, and launches a new shared debug client and binds its guarded proxy via
-	 * `options.onClient`, waiting until `waitForReady` settles.
+	 * Discards any previously terminated session, creates and launches a new shared debug client,
+	 * binds its guarded proxy via `options.onClient`, and discards on startup failure so no
+	 * half-started client remains assigned.
 	 *
 	 * @returns The launched raw {@link DartDebugClient}.
 	 */
 	private async startSession(): Promise<DartDebugClient> {
+		if (this.client)
+			await this.discard("passed");
+
 		this.resetState();
 		const client = createDebugClient(this.options.debuggerType, { autoCleanup: false });
 		this.client = client;
@@ -383,14 +430,19 @@ export class SharedDebugSession {
 		this.options.onClient(this.clientProxy);
 		this.attachListeners(client);
 
-		const config = await startDebugger(client, this.options.script, this.options.extraConfiguration);
-		await waitAllThrowIfTerminates(
-			client,
-			client.configurationSequence(),
-			this.options.waitForReady(client),
-			client.launch(config),
-		);
-		return client;
+		try {
+			const config = await startDebugger(client, this.options.script, this.options.extraConfiguration);
+			await waitAllThrowIfTerminates(
+				client,
+				client.configurationSequence(),
+				this.options.waitForReady(client),
+				client.launch(config),
+			);
+			return client;
+		} catch (error) {
+			await this.discard("failed");
+			throw error;
+		}
 	}
 
 	/**
@@ -432,9 +484,7 @@ export class SharedDebugSession {
 		}
 
 		if (client.hasTerminated) {
-			this.resetState();
-			this.client = undefined;
-			this.clientProxy = undefined;
+			await this.discard("passed");
 			return;
 		}
 
