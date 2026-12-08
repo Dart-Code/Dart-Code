@@ -19,6 +19,8 @@ Dart Code extends [Visual Studio Code](https://code.visualstudio.com/) with supp
 - `src/test/` — Automated test suites and test projects
 - `docs/` — Maintainer and contributor documentation ([Documentation Index](docs/README.md))
 
+See [docs/repository-layout.md](docs/repository-layout.md) for full layout details, build and import boundaries, test organization, and the planned target layout.
+
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, coding conventions, and instructions for running the extension and automated tests, and [docs/README.md](docs/README.md) for maintainer documentation.

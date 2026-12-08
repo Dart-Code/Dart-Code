@@ -1,19 +1,19 @@
 # Extension Architecture, Lifecycle, and Background Services
 
-This document describes the process topology, activation and reload lifecycle, and bundle/API boundaries of the **Dart** and **Flutter** extensions.
+This document describes the process topology, activation and reload lifecycle, and extension API boundaries of the **Dart** and **Flutter** extensions.
 
 > **Key Implementing Files:**
 > - **[`extensions/dart/src/extension/extension.ts`](../extensions/dart/src/extension/extension.ts)**: Dart extension `activate()` / `deactivate()`, `_dart.reloadExtension`, and config reload handling.
 > - **[`extensions/flutter/src/extension.ts`](../extensions/flutter/src/extension.ts)**: Companion Flutter extension entry point consuming `PublicDartExtensionApi`.
 > - **[`src/shared/vscode/extension_api.ts`](../src/shared/vscode/extension_api.ts)** and **[`extensions/dart/src/extension/api/extension_api.ts`](../extensions/dart/src/extension/api/extension_api.ts)**: Public extension API contract and implementation.
 > - **[`src/shared/vscode/interfaces.ts`](../src/shared/vscode/interfaces.ts)**: Test-only `InternalExtensionApi` (`privateApi`) contract.
-> - **[`webpack.config.js`](../webpack.config.js)**, **[`tsconfig.build.json`](../tsconfig.build.json)**, and **[`eslint.config.js`](../eslint.config.js)**: Bundle entry points, unpacked test compilation, and import/state lint rules.
 >
 > **Related Documentation:**
+> - **[Repository Layout and Target Structure](repository-layout.md)**: Top-level directory layout, Webpack/TypeScript build outputs, ESLint import/state boundaries, and test suite layout.
 > - **[SDK Discovery and Workspace Classification](sdk-and-workspace-discovery.md)**: Project scanning, workspace classification, SDK search precedence, and missing-SDK behavior.
 > - **[Release Process (Technical Details)](release-process.md)**: Lock-step Dart and Flutter packaging and release pipeline.
 >
-> **Important:** Any changes to process ownership, startup ordering, reload/disposal behavior, or bundle/API boundaries must be kept in sync between this document and the implementing files above.
+> **Important:** Any changes to process ownership, startup ordering, reload/disposal behavior, or Public/Private API boundaries must be kept in sync between this document and the implementing files above.
 
 ---
 
@@ -92,22 +92,9 @@ Rather than reloading the entire VS Code window when SDKs, workspace classificat
 
 ---
 
-## 4. Bundle and API Boundaries
+## 4. Public and Test-Only Extension APIs
 
-### Packaging, Bundles, and Test Compilation
-
-- **Pure extension manifests**: Root [`package.json`](../package.json) holds shared scripts and dependencies; [`extensions/dart/package.json`](../extensions/dart/package.json) and [`extensions/flutter/package.json`](../extensions/flutter/package.json) are pure manifests kept in sync on `version`, `publisher`, and `engines.vscode` (tested automatically) and packaged independently with `vsce package --no-dependencies`.
-- **Single Webpack config ([`webpack.config.js`](../webpack.config.js))**: Outputs three CommonJS bundles—Dart extension (`extensions/dart/out/dist/extension.js`), legacy debug adapter (`extensions/dart/out/dist/debug.js`), and Flutter extension (`extensions/flutter/out/dist/extension.js`)—sharing one TypeScript program to avoid a `MultiStats` pitfall where VS Code's `$ts-webpack-watch` matcher completes before reading errors from later compilers.
-- **Unpacked test compilation ([`tsconfig.build.json`](../tsconfig.build.json))**: Compiles `src/shared/` and `src/test/` unpacked into `extensions/dart/out/` (excluding extension sources from root inputs while allowing direct test imports of legacy helpers in `extensions/dart/src/debug/`) so `require("vscode")` in tests resolves against `Dart-Code.dart-code`.
-- **Dev and test co-loading ([`.vscode/launch.json`](../.vscode/launch.json), [`src/test/test_all.ts`](../src/test/test_all.ts))**: `"Extensions"` launch configs and Flutter/multi-project test suites pass dual `--extensionDevelopmentPath` arguments to co-load both extensions; `"Extension (Dart only)"` and pure-Dart suites pass `--disable-extension=Dart-Code.flutter`.
-
-### Import Rules and Multi-Bundle Shared Code
-
-[`eslint.config.js`](../eslint.config.js) enforces three boundaries: `extensions/dart/src/extension/` and `extensions/flutter/src/` cannot be imported outside their own extension folder; `extensions/dart/src/debug/` cannot be imported outside itself except in `src/test/`; and `src/shared/` cannot import `vscode` except under `src/shared/vscode/`.
-
-> **Why `src/shared/` forbids mutable global state and cross-bundle `instanceof`:** Because `src/shared/` is bundled separately into each Webpack bundle *and* loaded unpacked during tests, every `src/shared/` module can be instantiated multiple times in one host process. Immutable constants and lazy deterministic environment caches are safe, whereas mutable singletons and cross-bundle `instanceof` checks (extension↔test or Dart↔Flutter) fail across separate module graphs.
-
-### Public and Test-Only Extension APIs
+See [`repository-layout.md`](repository-layout.md) for packaging, Webpack/TypeScript build outputs, ESLint import boundaries, and why `src/shared/` forbids mutable global state and cross-bundle `instanceof`. Across those bundle boundaries, Dart-Code exposes two typed contracts:
 
 - **Public API (`PublicDartExtensionApi`)**: Defined in [`src/shared/vscode/extension_api.ts`](../src/shared/vscode/extension_api.ts) so Dart, Flutter, and tests share identical types without cross-extension imports. Returned by `activate()` (or `undefined` when SDKs are missing), versioned, returns defensive copies/snapshots (SDKs, DTD URI, outlines/projects, SDK runners, stackable CodeLens suppression), and keeps identity across internal reloads.
 - **Test-Only Private API (`privateApi`)**: Defined by `InternalExtensionApi` in [`src/shared/vscode/interfaces.ts`](../src/shared/vscode/interfaces.ts) and attached onto the exported API under [`internalApiSymbol`](../src/shared/symbols.ts) only when `DART_CODE_IS_TEST_RUN` is set. It uses a **string property key** rather than a JavaScript `Symbol()` (since `src/shared/symbols.ts` is duplicated across bundled and unpacked module graphs where distinct `Symbol()` instances would not match) and updates property descriptors on that preserved object in place across internal reloads.

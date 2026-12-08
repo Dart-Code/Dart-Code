@@ -16,43 +16,11 @@ For general details on developing VS Code extensions see the [VS Code API docs](
 
 The Dart and Flutter extensions use a [Language Server Protocol](https://microsoft.github.io/language-server-protocol/) implementation [in the Dart analysis server](https://github.com/dart-lang/sdk/blob/main/pkg/analysis_server/tool/lsp_spec/README.md) for language integration and a [Debug Adapter Protocol](https://microsoft.github.io/debug-adapter-protocol/) implementation shipped in the [Dart](https://github.com/dart-lang/sdk/blob/main/third_party/pkg/dap/tool/README.md) and [Flutter](https://github.com/flutter/flutter/blob/master/packages/flutter_tools/lib/src/debug_adapters/README.md) SDKs for debugging.
 
-A legacy TypeScript DAP implementation remains in `extensions/dart/src/debug` for older SDKs, but new language and debugging work should generally be done in the SDK LSP/DAP servers (except where the protocols do not support the required functionality).
+A legacy TypeScript DAP implementation remains frozen in `extensions/dart/src/debug` for the legacy `Web` target only, and should not be modified; new language and debugging work should generally be done in the SDK LSP/DAP servers (except where the protocols do not support the required functionality).
 
 ## Project Structure
 
-Dart Code is currently written in TypeScript. Extension configuration and contributions are defined in `extensions/dart/package.json` and `extensions/flutter/package.json`, with extension entry points at `extensions/dart/src/extension/extension.ts` and `extensions/flutter/src/extension.ts`. Functionality is split into classes that provide small pieces of functionality via the Code APIs ([which are documented here](https://code.visualstudio.com/docs/extensionAPI/vscode-api)).
-
-Source code is split into several main folders:
-
-### extensions/dart/src/extension
-
-The folder contains VS Code extension-specific code for the Dart extension - for example VS Code providers and the extension activation/deactivation code. This code should not be imported directly into any files outside of `extensions/dart/src/extension/`.
-
-The `extensions/dart/src/extension/analysis` and `extensions/dart/src/extension/lsp` folders contain classes for interacting with the Dart LSP analysis server and layering additional VS Code features on top of LSP.
-
-The `extensions/dart/src/extension/commands` folder contains commands that Dart Code handles that are not tied to API providers, such as the command executed when a debug session starts and commands added to the command palette like **Dart: Get Packages**.
-
-The `extensions/dart/src/extension/providers` folder contains VS Code providers wired up in `extensions/dart/src/extension/extension.ts` during activation for features not handled directly by the LSP client (such as debug configuration/adapter providers, MCP server definitions, and snippet completions).
-
-### extensions/dart/src/debug
-
-This folder contains the original Debug adapter code that implements the [Debug Adapter Protocol](https://microsoft.github.io/debug-adapter-protocol/) which is being superseded by the Dart/Flutter SDK implementations. This code (or the SDK equiv) is in charge of launching Dart and Flutter apps and forwarding the DAP requests on to the VM via the [Dart VM Service protocol](https://github.com/dart-lang/sdk/blob/master/runtime/vm/service/service.md).
-
-Debug adapters run out-of-process from the main extension code. Code in this folder should therefore not call any VS Code APIs directly (only DAP APIs). `CustomEvent`s can be used to communicate with the main VS Code extension host process.
-
-Code in this folder must not be imported outside of `extensions/dart/src/debug` or `src/test`. Code in this folder may import code from `src/shared` as long as it's not inside a folder named `vscode`.
-
-### extensions/flutter/src
-
-This folder contains the VS Code extension-specific code for the Flutter extension (such as its activation entry point and Flutter-specific SDK commands). This code should not be imported directly into any files outside of `extensions/flutter/`.
-
-### src/shared
-
-This folder contains all shared code that can be used by extension, debug, and test code (including `src/shared/services` for spawning and communicating with daemons and tools over `stdin`/`stdout` or WebSockets). This code should not contain any global state, nor should it define classes that may be tested with `instanceof`. This is because the extension code is packed with webpack and any state/classes will be duplicated in both packed and unpacked code (leading to multiple copies and unexpected behaviour during test runs). Any code in here that uses the `vscode` module should be inside a folder named `vscode` to allow the lints to detect it being imported into debug adapters (`extensions/dart/src/debug`).
-
-### src/test
-
-Code for automated tests, including some test projects (in `src/test/test_projects`) required by the tests. Code here should not be imported into any files outside of this folder. Small classes are tested with unit tests, but classes that interact directly with VS Code are usually tested with integration tests which can run with both Dart Code+SDK implementations of the DAP (via different launch configurations).
+Dart Code is written in TypeScript, with extension configuration and contributions defined in `extensions/dart/package.json` and `extensions/flutter/package.json` and entry points at `extensions/dart/src/extension/extension.ts` and `extensions/flutter/src/extension.ts`. See [Repository Layout and Target Structure](docs/repository-layout.md) for the full directory layout, build/lint import boundaries, and test suite structure.
 
 
 ## Cloning and Running Dart Code
@@ -96,7 +64,7 @@ Debug adapters run out-of-process so are not directly debuggable with the extens
   - Indent with tabs
   - Reformat files (`Alt+Shift+F`) before committing (or use `editor.formatOnSave`/`editor.formatOnType`)
   - Prefer arrow functions over anonymous function expressions
-  - Only surround arrow function parameters with parens when necessary
+  - Always surround arrow function parameters with parentheses
 
 
 ## Issue Triage
