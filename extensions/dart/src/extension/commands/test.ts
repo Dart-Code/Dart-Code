@@ -42,6 +42,7 @@ export class TestCommands implements IAmDisposable {
 			vs.commands.registerCommand("dart.goToTestOrImplementationFile", () => this.goToTestOrImplementationFile(), this),
 			vs.commands.registerCommand("dart.findTestOrImplementationFile", () => this.findTestOrImplementationFile(), this),
 			vs.window.onDidChangeActiveTextEditor((e) => this.updateEditorContexts(e)),
+			// Refresh navigation context keys immediately when test file mapping settings are edited.
 			vs.workspace.onDidChangeConfiguration((e) => {
 				if (e.affectsConfiguration("dart.testFileMappings"))
 					this.updateEditorContexts(vs.window.activeTextEditor);
@@ -369,6 +370,10 @@ export class TestCommands implements IAmDisposable {
 		return this.locateTestOrImplementationFile(undefined, { showFindDialogIfNoMatches: true });
 	}
 
+	/**
+	 * Navigates between a Dart implementation file and its corresponding test file, prompting to create
+	 * a test file or opening Quick Open search when no existing match is found.
+	 */
 	private async locateTestOrImplementationFile(resource?: vs.Uri, { showFindDialogIfNoMatches }: { showFindDialogIfNoMatches?: boolean } = {}): Promise<void> {
 		const doc = resource
 			? await vs.workspace.openTextDocument(resource)
@@ -440,6 +445,9 @@ export class TestCommands implements IAmDisposable {
 		void vs.commands.executeCommand("workbench.action.quickOpen", targetFileName);
 	}
 
+	/**
+	 * Updates context keys controlling whether Test/Implementation navigation commands are enabled for `e`.
+	 */
 	private updateEditorContexts(e: vs.TextEditor | undefined): void {
 		isInTestFileThatHasImplementation = false;
 		isInImplementationFileThatCanHaveTest = false;
@@ -463,18 +471,25 @@ export class TestCommands implements IAmDisposable {
 	 */
 	private resolveTestOrImplementationCandidates(uri: vs.Uri, filePath: string): { isTest: boolean; candidateFiles: string[]; searchFileName?: string } {
 		// Pass allowOutsideWorkspace = true so files opened from path dependencies or external folders still map against their own pub root,
-		// falling back to the enclosing VS Code workspace folder (e.g. Bazel) or the filesystem root for loose files.
+		// falling back to the enclosing VS Code workspace folder (e.g. Bazel).
 		const workspaceFolder = vs.workspace.getWorkspaceFolder(uri);
 		const projectRoot = locateBestProjectRoot(filePath, true)
-			?? (workspaceFolder ? fsPath(workspaceFolder.uri) : undefined)
-			?? path.parse(filePath).root;
+			?? (workspaceFolder ? fsPath(workspaceFolder.uri) : undefined);
+		const mappings = config.for(uri).testFileMappings;
+		const isRecognizedTest = isTestFile(filePath);
 
-		return resolveTestOrImplementationFiles(
-			filePath,
-			projectRoot,
-			config.for(uri).testFileMappings,
-			isTestFile(filePath),
-		);
+		if (projectRoot)
+			return resolveTestOrImplementationFiles(filePath, projectRoot, mappings, isRecognizedTest);
+
+		// For loose files outside any project or workspace, try the filesystem root first so leading-globstar rules
+		// (such as sibling `lib/` and `test/` folders) still work, then fall back to the file's directory so
+		// filename-only rules (such as `${name}.dart`) also match.
+		const rootResult = resolveTestOrImplementationFiles(filePath, path.parse(filePath).root, mappings, isRecognizedTest);
+		if (rootResult.candidateFiles.length > 0 || rootResult.searchFileName)
+			return rootResult;
+
+		const dirResult = resolveTestOrImplementationFiles(filePath, path.dirname(filePath), mappings, isRecognizedTest);
+		return dirResult.candidateFiles.length > 0 || dirResult.searchFileName ? dirResult : rootResult;
 	}
 
 	public dispose(): void {

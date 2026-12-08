@@ -86,6 +86,7 @@ describe("test_file_mappings", () => {
 				{
 					candidateFiles: [
 						p("test", "lib", "foo_test.dart"),
+						p("lib", "test", "foo_test.dart"),
 						p("lib", "lib", "foo_test.dart"),
 					],
 					isTest: false,
@@ -562,6 +563,128 @@ describe("test_file_mappings", () => {
 						"C:\\App\\lib\\SubDir\\MyWidget.dart",
 						"C:\\App\\lib\\src\\SubDir\\MyWidget.dart",
 						"C:\\App\\TEST\\SubDir\\MyWidget.dart",
+					],
+					isTest: true,
+					searchFileName: undefined,
+				},
+			);
+		});
+
+		it("ignores malformed non-string target entries without throwing", () => {
+			const mappings = {
+				"bin/${name}.dart": null,
+				"tool/${name}.dart": 123,
+				"example/${name}.dart": {},
+				"lib/${dir}/${name}.dart": [null, 42, "test/${dir}/${name}_test.dart"],
+			} as unknown as TestFileMappings;
+
+			assert.deepStrictEqual(
+				resolveTestOrImplementationFiles(p("bin", "script.dart"), projectRoot, mappings, false),
+				{
+					candidateFiles: [],
+					isTest: false,
+					searchFileName: undefined,
+				},
+			);
+
+			assert.deepStrictEqual(
+				resolveTestOrImplementationFiles(p("lib", "foo.dart"), projectRoot, mappings, false),
+				{
+					candidateFiles: [
+						p("test", "foo_test.dart"),
+					],
+					isTest: false,
+					searchFileName: undefined,
+				},
+			);
+		});
+
+		it("lets more specific explicit test rules beat earlier broad implementation rules", () => {
+			const mappings: TestFileMappings = {
+				"lib/${dir}/${name}.dart": ["test/${dir}/${name}_test.dart"],
+				"lib/widgets/button.dart": ["lib/widgets/button_spec.dart"],
+			};
+
+			assert.deepStrictEqual(
+				resolveTestOrImplementationFiles(p("lib", "widgets", "button_spec.dart"), projectRoot, mappings, false),
+				{
+					candidateFiles: [
+						p("lib", "widgets", "button.dart"),
+					],
+					isTest: true,
+					searchFileName: undefined,
+				},
+			);
+
+			const wildcardSpecMappings: TestFileMappings = {
+				"lib/${dir}/${name}.dart": ["test/${dir}/${name}_test.dart"],
+				"lib/widgets/${name}.dart": ["lib/widgets/${name}_spec.dart"],
+			};
+
+			assert.deepStrictEqual(
+				resolveTestOrImplementationFiles(p("lib", "widgets", "button_spec.dart"), projectRoot, wildcardSpecMappings, false),
+				{
+					candidateFiles: [
+						p("lib", "widgets", "button.dart"),
+					],
+					isTest: true,
+					searchFileName: undefined,
+				},
+			);
+
+			// Default `lib/` rules still beat the generic `_test.dart` fallback for `_test.dart` implementation files.
+			assert.deepStrictEqual(
+				resolveTestOrImplementationFiles(p("lib", "src", "normality_test.dart"), projectRoot, defaultMappings, false),
+				{
+					candidateFiles: [
+						p("test", "src", "normality_test_test.dart"),
+						p("test", "normality_test_test.dart"),
+						p("lib", "src", "normality_test_test.dart"),
+					],
+					isTest: false,
+					searchFileName: undefined,
+				},
+			);
+		});
+
+		it("resolves nested sibling implementations under outer test directories before same-directory fallbacks", () => {
+			assert.deepStrictEqual(
+				resolveTestOrImplementationFiles(p("test", "fixtures", "test", "button_test.dart"), projectRoot, defaultMappings, true),
+				{
+					candidateFiles: [
+						p("lib", "fixtures", "test", "button.dart"),
+						p("test", "fixtures", "lib", "button.dart"),
+						p("lib", "src", "fixtures", "test", "button.dart"),
+						p("test", "fixtures", "lib", "src", "button.dart"),
+						p("test", "fixtures", "test", "button.dart"),
+					],
+					isTest: true,
+					searchFileName: undefined,
+				},
+			);
+		});
+
+		it("supports filename-only mappings when resolved relative to the containing directory", () => {
+			const mappings: TestFileMappings = {
+				"${name}.dart": ["${name}_spec.dart"],
+			};
+
+			assert.deepStrictEqual(
+				resolveTestOrImplementationFiles("/tmp/button.dart", "/tmp", mappings, false, path.posix),
+				{
+					candidateFiles: [
+						"/tmp/button_spec.dart",
+					],
+					isTest: false,
+					searchFileName: undefined,
+				},
+			);
+
+			assert.deepStrictEqual(
+				resolveTestOrImplementationFiles("/tmp/button_spec.dart", "/tmp", mappings, false, path.posix),
+				{
+					candidateFiles: [
+						"/tmp/button.dart",
 					],
 					isTest: true,
 					searchFileName: undefined,

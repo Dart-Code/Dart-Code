@@ -1,5 +1,6 @@
 import { strict as assert } from "assert";
 import * as fs from "fs";
+import * as os from "os";
 import * as path from "path";
 import * as sinon from "sinon";
 import * as vs from "vscode";
@@ -731,6 +732,69 @@ describe("dart.testFileMappings", () => {
 		await waitForResult(() => privateApi.isInTestFileThatHasImplementation === false && privateApi.isInImplementationFileThatCanHaveTest === true);
 		await vs.commands.executeCommand("dart.goToTestOrImplementationFile");
 		assert.equal(currentDoc().uri.toString(), testFile.toString());
+
+		await waitForResult(() => privateApi.isInTestFileThatHasImplementation === true && privateApi.isInImplementationFileThatCanHaveTest === false);
+		await vs.commands.executeCommand("dart.goToTestOrImplementationFile");
+		assert.equal(currentDoc().uri.toString(), implFile.toString());
+	});
+
+	it("jumps from a colocated spec to its implementation even after an earlier broad lib rule", async () => {
+		await setConfigForTest("dart", "testFileMappings", {
+			"lib/${dir}/${name}.dart": ["test/${dir}/${name}_test.dart"],
+			"lib/widgets/button.dart": ["lib/widgets/button_spec.dart"],
+		});
+
+		const widgetsDir = path.join(projectRoot, "lib", "widgets");
+		const implFile = vs.Uri.file(path.join(widgetsDir, "button.dart"));
+		const specFile = vs.Uri.file(path.join(widgetsDir, "button_spec.dart"));
+		defer("Delete lib/widgets folder", () => tryDelete(widgetsDir));
+		createTempTestFile(fsPath(implFile));
+		createTempTestFile(fsPath(specFile));
+
+		await openFile(specFile);
+		await waitForResult(() => privateApi.isInTestFileThatHasImplementation === true && privateApi.isInImplementationFileThatCanHaveTest === false);
+		await vs.commands.executeCommand("dart.goToTestOrImplementationFile");
+		assert.equal(currentDoc().uri.toString(), implFile.toString());
+
+		await waitForResult(() => privateApi.isInTestFileThatHasImplementation === false && privateApi.isInImplementationFileThatCanHaveTest === true);
+		await vs.commands.executeCommand("dart.goToTestOrImplementationFile");
+		assert.equal(currentDoc().uri.toString(), specFile.toString());
+	});
+
+	it("jumps forward and back between nested sibling lib and test folders inside a test directory", async () => {
+		const fixturesDir = path.join(projectRoot, "test", "fixtures");
+		const implFile = vs.Uri.file(path.join(fixturesDir, "lib", "button.dart"));
+		const testFile = vs.Uri.file(path.join(fixturesDir, "test", "button_test.dart"));
+		defer("Delete test/fixtures folder", () => tryDelete(fixturesDir));
+		createTempTestFile(fsPath(implFile));
+		createTempTestFile(fsPath(testFile));
+
+		await openFile(implFile);
+		await waitForResult(() => privateApi.isInTestFileThatHasImplementation === false && privateApi.isInImplementationFileThatCanHaveTest === true);
+		await vs.commands.executeCommand("dart.goToTestOrImplementationFile");
+		assert.equal(currentDoc().uri.toString(), testFile.toString());
+
+		await waitForResult(() => privateApi.isInTestFileThatHasImplementation === true && privateApi.isInImplementationFileThatCanHaveTest === false);
+		await vs.commands.executeCommand("dart.goToTestOrImplementationFile");
+		assert.equal(currentDoc().uri.toString(), implFile.toString());
+	});
+
+	it("supports filename-only mappings for loose Dart files outside a project or workspace", async () => {
+		await setConfigForTest("dart", "testFileMappings", {
+			"${name}.dart": ["${name}_spec.dart"],
+		});
+
+		const looseDir = fs.mkdtempSync(path.join(os.tmpdir(), "dart-code-loose-"));
+		const implFile = vs.Uri.file(path.join(looseDir, "button.dart"));
+		const specFile = vs.Uri.file(path.join(looseDir, "button_spec.dart"));
+		defer("Delete loose temp folder", () => tryDelete(looseDir));
+		createTempTestFile(fsPath(implFile));
+		createTempTestFile(fsPath(specFile));
+
+		await openFile(implFile);
+		await waitForResult(() => privateApi.isInTestFileThatHasImplementation === false && privateApi.isInImplementationFileThatCanHaveTest === true);
+		await vs.commands.executeCommand("dart.goToTestOrImplementationFile");
+		assert.equal(currentDoc().uri.toString(), specFile.toString());
 
 		await waitForResult(() => privateApi.isInTestFileThatHasImplementation === true && privateApi.isInImplementationFileThatCanHaveTest === false);
 		await vs.commands.executeCommand("dart.goToTestOrImplementationFile");

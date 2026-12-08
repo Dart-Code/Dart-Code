@@ -289,6 +289,7 @@ export class ResourceConfig {
 	private getUnmergedObjectConfig<T extends object>(key: string): T | undefined {
 		const inspected = this.config.inspect<T>(key);
 		for (const candidate of [inspected?.workspaceFolderValue, inspected?.workspaceValue, inspected?.globalValue, inspected?.defaultValue]) {
+			// Guard against malformed non-object entries (such as `null` or arrays) in user JSON settings.
 			if (candidate && typeof candidate === "object" && !Array.isArray(candidate))
 				return candidate;
 		}
