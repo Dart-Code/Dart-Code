@@ -1,12 +1,10 @@
 import { strict as assert } from "assert";
 import * as vs from "vscode";
 import { versionIsAtLeast } from "../../../shared/utils";
-import { activate, currentDoc, everythingFile, getPackages, positionOf, privateApi, rangeOf, setTestContent } from "../../helpers";
+import { activate, currentDoc, everythingFile, positionOf, privateApi, rangeOf, setTestContent } from "../../helpers";
 
 describe("dart_hover_provider", () => {
 
-	// We have tests that read tooltips from external packages so we need to ensure packages have been fetched.
-	before("get packages", () => getPackages());
 	beforeEach("activate everythingFile", () => activate(everythingFile));
 
 	async function getHoversAt(searchText: string): Promise<Array<{ displayText: string, documentation?: string, range: vs.Range | undefined }>> {
@@ -47,22 +45,6 @@ describe("dart_hover_provider", () => {
 		return hovers[0];
 	}
 
-	function getExpectedDoc(doc: string | undefined, packagePath: string, className?: string): string {
-		doc ??= "";
-		const em = versionIsAtLeast(privateApi.dartCapabilities.version, "3.12.0-0") ? "*" : "_";
-		return className
-			? `Declared in \`${className}\` in ${em}${packagePath}${em}.\n\n${doc}`.trim()
-			: packagePath
-				? `Declared in ${em}${packagePath}${em}.\n\n${doc}`.trim()
-				: doc;
-
-	}
-
-	it("does not return hovers for blank areas of the document", async () => {
-		const hovers = await getHoversAt("\n^\n");
-		assert.equal(hovers.length, 0);
-	});
-
 	// The full matrix of SDK hover formatting cases is covered by the Dart
 	// SDK's `pkg/analysis_server/test/lsp/hover_test.dart`, so only a single
 	// end-to-end smoke test remains here to verify the client wiring, plus a
@@ -71,22 +53,29 @@ describe("dart_hover_provider", () => {
 	it("returns expected information for a class", async () => {
 		const hover = await getHoverAt("class My^TestClass");
 		assert.equal(hover.displayText, "class MyTestClass");
-		assert.equal(hover.documentation, getExpectedDoc("This is my class.", "package:hello_world/everything.dart"));
+		const em = versionIsAtLeast(privateApi.dartCapabilities.version, "3.12.0-0") ? "*" : "_";
+		assert.equal(hover.documentation, `Declared in ${em}package:hello_world/everything.dart${em}.\n\nThis is my class.`);
 		assert.deepStrictEqual(hover.range, rangeOf("class |MyTestClass|"));
 	});
 
-	it("cleans dartdoc directives and old-style references in hover documentation", async () => {
+	it("cleans dartdoc in hover documentation", async () => {
 		await setTestContent(`
-/// Has a directive:
-/// {@template templateName}
+/// Has an icon:
+/// <i class="material-icons md-36">star</i> &#x2014; a star.
 /// And a [:oldStyle:] reference.
 class HoverDocTest {}
 `);
 		const hover = await getHoverAt("HoverDoc^Test");
 		assert.equal(hover.displayText, "class HoverDocTest");
 		assert.ok(hover.documentation, "expected hover documentation");
-		assert.ok(hover.documentation.includes("And a [oldStyle] reference."), `unexpected documentation: ${hover.documentation}`);
-		assert.ok(!hover.documentation.includes("{@template"), `directive was not cleaned: ${hover.documentation}`);
+		assert.match(hover.documentation, /!\[star\]\(.+\/media\/doc-icons\/material\/star%402x\.png\|width=32,height=32\)/, `icon was not rewritten: ${hover.documentation}`);
+		assert.ok(hover.documentation.includes("[oldStyle]"), `old-style reference was not cleaned: ${hover.documentation}`);
+		assert.ok(!hover.documentation.includes("material-icons"), `icon HTML was not cleaned: ${hover.documentation}`);
 		assert.ok(!hover.documentation.includes("[:oldStyle:]"), `old-style reference was not cleaned: ${hover.documentation}`);
+	});
+
+	it("does not return hovers for blank areas of the document", async () => {
+		const hovers = await getHoversAt("\n^\n");
+		assert.equal(hovers.length, 0);
 	});
 });

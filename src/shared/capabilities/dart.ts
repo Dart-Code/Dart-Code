@@ -14,8 +14,6 @@ export class DartCapabilities {
 
 	get isUnsupportedSoon() { return false; }
 
-	get omitsClassNameForConstructors() { return versionIsAtLeast(this.version, "3.10.0-0"); }
-	get omitsVoidForSetters() { return versionIsAtLeast(this.version, "3.3.0-0"); }
 	get usesDartRunForCli() { return versionIsAtLeast(this.version, "3.12.0-0"); }
 	get includesClassNameInNamedConstructorInWorkspaceSymbols() { return versionIsAtLeast(this.version, "3.12.0-0"); }
 	// TODO(dantup): Fix this when it's clearer what augmentations will look like.
