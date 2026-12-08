@@ -521,24 +521,25 @@ export async function forceDocumentCloseEvents(fileUri?: vs.Uri) {
 	// or have tests behave differently (for example even if we mock the close/open,
 	// we'd still see onDidChangeTextDocument events that might interfere with things
 	// like the position trackers).
-	const openedDummyUris: vs.Uri[] = [];
-	const MAX_DUMMY_FILES = 65; // In testing, it seems to require around 58 files to trigger the cleanup. Round up a little to give some margin.
-	for (let i = 0; i < MAX_DUMMY_FILES; i++) {
-		// If we had a file uri, we only care about that one and can stop creating dummies when we see it's gone.
-		if (fileUri && !vs.workspace.textDocuments.find((d) => d.uri.toString() === fileUri.toString())) {
-			// File is already gone so we don't need to open any more dummies.
-			break;
-		}
+	// If we had a file uri and it's already gone, we don't need to open any dummies.
+	if (fileUri && !vs.workspace.textDocuments.find((d) => d.uri.toString() === fileUri.toString()))
+		return;
 
-		// Otherwise, open a dummy.
-		// Unfortunately we have to also open the editor here, because otherwise
-		// tabgroups will not contain it (at least not immediately), despite the editor
-		// becoming visible. However this shouldn't interfere with anything because it's
-		// a non-Dart file that we don't do anything with.
+	// Unfortunately we have to also open the editor here, because otherwise
+	// tabgroups will not contain it (at least not immediately), despite the editor
+	// becoming visible. However this shouldn't interfere with anything because it's
+	// a non-Dart file that we don't do anything with.
+	// The opens are issued concurrently: each round-trip to the workbench is mostly
+	// asynchronous, so overlapping them is significantly faster than awaiting each.
+	const MAX_DUMMY_FILES = 65; // In testing, it seems to require around 58 files to trigger the cleanup. Round up a little to give some margin.
+	const openedDummyUris: vs.Uri[] = [];
+	const opens: Array<Thenable<vs.TextEditor>> = [];
+	for (let i = 0; i < MAX_DUMMY_FILES; i++) {
 		const dummyUri = vs.Uri.parse(`untitled:dummy-${i}`);
-		await vs.window.showTextDocument(dummyUri);
 		openedDummyUris.push(dummyUri);
+		opens.push(vs.window.showTextDocument(dummyUri));
 	}
+	await Promise.all(opens);
 
 	closeTabs(openedDummyUris);
 }
