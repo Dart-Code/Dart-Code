@@ -5,10 +5,12 @@ import * as sinon from "sinon";
 import * as vs from "vscode";
 import { defaultLaunchJson, ExtensionRestartReason, flutterCreateAvailablePlatforms } from "../../../shared/constants";
 import { DebuggerType } from "../../../shared/enums";
+import { FlutterCreateSettingsDraft } from "../../../shared/interfaces";
 import { RunProcessResult } from "../../../shared/processes";
 import { fsPath } from "../../../shared/utils/fs";
+import { PickableSetting } from "../../../shared/vscode/input";
 import { startFakeDebugSession } from "../../debug_helpers";
-import { activate, flutterHelloWorldFolder, getRandomTempFolder, privateApi, sb, setConfigForTest, stubCreateQuickPickActions } from "../../helpers";
+import { activate, flutterHelloWorldFolder, getRandomTempFolder, privateApi, sb, setConfigForTest, stubCreateInputBoxActions, stubCreateQuickPickActions } from "../../helpers";
 
 describe("flutter commands", () => {
 	before("activate", () => activate());
@@ -181,6 +183,74 @@ describe("flutter commands", () => {
 		]);
 	});
 
+	it("flutterCreate prefers triggerData offline over stored defaults, including false", async () => {
+		const projectFolder = getRandomTempFolder();
+		const runFlutterInFolder = sb.stub(privateApi.flutterCommands, "runFlutterInFolder").resolves({ exitCode: 0, stdout: "", stderr: "" });
+
+		// Stored defaults would enable offline mode, but the trigger file opts out.
+		await setConfigForTest("dart", "offline", true);
+		await setConfigForTest("dart", "flutterCreateOrganization", undefined);
+		await setConfigForTest("dart", "flutterCreateIOSLanguage", "swift");
+		await setConfigForTest("dart", "flutterCreateAndroidLanguage", "kotlin");
+
+		await vs.commands.executeCommand("_flutter.create", {
+			packagePath: projectFolder,
+			triggerData: { template: "app", offline: false },
+		});
+
+		assert.ok(runFlutterInFolder.calledOnce);
+		assert.ok(!runFlutterInFolder.firstCall.args[1].includes("--offline"));
+	});
+
+	it("flutterCreate uses triggerData offline when stored defaults do not enable it", async () => {
+		const projectFolder = getRandomTempFolder();
+		const runFlutterInFolder = sb.stub(privateApi.flutterCommands, "runFlutterInFolder").resolves({ exitCode: 0, stdout: "", stderr: "" });
+
+		await setConfigForTest("dart", "offline", false);
+		await setConfigForTest("dart", "flutterCreateOrganization", undefined);
+		await setConfigForTest("dart", "flutterCreateIOSLanguage", "swift");
+		await setConfigForTest("dart", "flutterCreateAndroidLanguage", "kotlin");
+
+		await vs.commands.executeCommand("_flutter.create", {
+			packagePath: projectFolder,
+			triggerData: { template: "app", offline: true },
+		});
+
+		assert.ok(runFlutterInFolder.calledOnce);
+		assert.ok(runFlutterInFolder.firstCall.args[1].includes("--offline"));
+	});
+
+	it("flutterCreate prefers triggerData organization and languages over stored defaults", async () => {
+		const projectFolder = getRandomTempFolder();
+		const runFlutterInFolder = sb.stub(privateApi.flutterCommands, "runFlutterInFolder").resolves({ exitCode: 0, stdout: "", stderr: "" });
+
+		await setConfigForTest("dart", "offline", false);
+		await setConfigForTest("dart", "flutterCreateOrganization", "com.stored");
+		await setConfigForTest("dart", "flutterCreateIOSLanguage", "swift");
+		await setConfigForTest("dart", "flutterCreateAndroidLanguage", "kotlin");
+		sb.stub(privateApi.flutterCapabilities, "supportsIOSLanguage").get(() => true);
+
+		await vs.commands.executeCommand("_flutter.create", {
+			packagePath: projectFolder,
+			triggerData: { template: "app", organization: "com.project", iosLanguage: "objc", androidLanguage: "java" },
+		});
+
+		assert.ok(runFlutterInFolder.calledOnce);
+		assert.deepEqual(runFlutterInFolder.firstCall.args[1], [
+			"create",
+			"--org",
+			"com.project",
+			"--ios-language",
+			"objc",
+			"--android-language",
+			"java",
+			"--template",
+			"app",
+			"--overwrite",
+			".",
+		]);
+	});
+
 	it("writeDefaultLaunchJson writes the default launch.json when one does not exist", () => {
 		const projectFolder = getRandomTempFolder();
 
@@ -206,43 +276,72 @@ describe("flutter commands", () => {
 		assert.ok(!templates.some((template) => template.label === "Skeleton Application"));
 	});
 
-	it("getCurrentFlutterCreateSettings exposes the current flutter create settings", async () => {
+	it("getFlutterCreateSettingsEditMetadata exposes the draft flutter create settings", async () => {
 		await setConfigForTest("dart", "flutterCreateOrganization", undefined);
 		await setConfigForTest("dart", "flutterCreateAndroidLanguage", "kotlin");
 		await setConfigForTest("dart", "flutterCreateIOSLanguage", "swift");
 		await setConfigForTest("dart", "offline", false);
 		await setConfigForTest("dart", "flutterCreatePlatforms", undefined);
 
-		const settings = privateApi.flutterCommands.getCurrentFlutterCreateSettingsEditMetadata();
-		const organizationSetting = settings[0];
-		const platformsSetting = settings[4];
+		const draft: FlutterCreateSettingsDraft = {
+			androidLanguage: "kotlin",
+			iosLanguage: "swift",
+			offline: false,
+			platforms: undefined,
+			saveChangesAsDefaults: false,
+		};
+		const settings = privateApi.flutterCommands.getFlutterCreateSettingsEditMetadata(draft);
+		const organizationSetting = settings[0] as Extract<PickableSetting, { settingKind: "STRING" | "ENUM" }>;
+		const platformsSetting = settings[4] as Extract<PickableSetting, { settingKind: "MULTI_ENUM" }>;
+		const applyToSetting = settings[6] as Extract<PickableSetting, { settingKind: "STRING" | "ENUM" }>;
 
-		assert.equal(settings.length, 5);
-		assert.deepEqual(settings.map((setting: { label: string }) => setting.label), [
+		assert.equal(settings.length, 7);
+		assert.deepEqual(settings.map((setting) => setting.label), [
 			"Organization",
 			"Android Language",
 			"iOS Language",
 			"Offline Mode",
 			"Platforms",
+			"",
+			"Apply changes to",
 		]);
+		assert.equal(settings[5].kind, vs.QuickPickItemKind.Separator);
 		assert.equal(organizationSetting.settingKind, "STRING");
 		assert.equal(organizationSetting.currentValue, "com.example");
 		assert.equal(platformsSetting.settingKind, "MULTI_ENUM");
 		assert.equal(platformsSetting.description, "all");
 		assert.deepEqual(platformsSetting.currentValue, flutterCreateAvailablePlatforms);
 		assert.deepEqual(platformsSetting.enumValues, flutterCreateAvailablePlatforms);
+		assert.equal(applyToSetting.currentValue, "this project only");
 
+		// Edits update the in-memory draft only; VS Code settings are untouched.
 		await organizationSetting.setValue("com.example.changed");
 		await platformsSetting.setValue([...flutterCreateAvailablePlatforms]);
+		await applyToSetting.setValue("all future projects");
 
-		assert.equal(vs.workspace.getConfiguration("dart").get("flutterCreateOrganization"), "com.example.changed");
+		assert.equal(draft.organization, "com.example.changed");
+		assert.deepEqual(draft.platforms, flutterCreateAvailablePlatforms);
+		assert.equal(draft.saveChangesAsDefaults, true);
+		assert.equal(vs.workspace.getConfiguration("dart").get("flutterCreateOrganization"), null);
 		assert.equal(vs.workspace.getConfiguration("dart").inspect("flutterCreatePlatforms")?.globalValue, undefined);
 	});
 
 	describe("settings editor", () => {
-		it("updates the organization", async () => {
+		function newDraft(overrides?: Partial<FlutterCreateSettingsDraft>): FlutterCreateSettingsDraft {
+			return {
+				androidLanguage: "kotlin",
+				iosLanguage: "swift",
+				offline: false,
+				platforms: undefined,
+				saveChangesAsDefaults: false,
+				...overrides,
+			};
+		}
+
+		it("updates the organization in the draft without persisting", async () => {
 			const projectFolder = getRandomTempFolder();
 			await setConfigForTest("dart", "flutterCreateOrganization", undefined);
+			const draft = newDraft();
 			stubCreateInputBoxActions([
 				{ kind: "settings" },
 				{ kind: "accept", value: "valid_project" },
@@ -253,16 +352,20 @@ describe("flutter commands", () => {
 			]);
 			const showInputBox = sb.stub(vs.window, "showInputBox").resolves("com.example.changed");
 
-			const result = await privateApi.flutterCommands.promptForNameWithSettings("valid_project", projectFolder);
+			const result = await privateApi.flutterCommands.promptForNameWithSettings("valid_project", projectFolder, draft);
 
-			assert.equal(result, "valid_project");
+			assert.equal(result.name, "valid_project");
+			assert.equal(result.openedSettingsEditor, true);
 			assert.ok(showInputBox.calledOnce);
-			assert.equal(vs.workspace.getConfiguration("dart").get("flutterCreateOrganization"), "com.example.changed");
+			assert.equal(draft.organization, "com.example.changed");
+			// The edit is project-scoped: the stored default is untouched.
+			assert.equal(vs.workspace.getConfiguration("dart").get("flutterCreateOrganization"), null);
 		});
 
-		it("updates enum settings", async () => {
+		it("updates enum settings in the draft without persisting", async () => {
 			const projectFolder = getRandomTempFolder();
 			await setConfigForTest("dart", "flutterCreateAndroidLanguage", "kotlin");
+			const draft = newDraft();
 			stubCreateInputBoxActions([
 				{ kind: "settings" },
 				{ kind: "accept", value: "enum_project" },
@@ -273,15 +376,17 @@ describe("flutter commands", () => {
 				{ kind: "cancel" },
 			]);
 
-			const result = await privateApi.flutterCommands.promptForNameWithSettings("enum_project", projectFolder);
+			const result = await privateApi.flutterCommands.promptForNameWithSettings("enum_project", projectFolder, draft);
 
-			assert.equal(result, "enum_project");
-			assert.equal(vs.workspace.getConfiguration("dart").get("flutterCreateAndroidLanguage"), "java");
+			assert.equal(result.name, "enum_project");
+			assert.equal(draft.androidLanguage, "java");
+			assert.equal(vs.workspace.getConfiguration("dart").get("flutterCreateAndroidLanguage"), "kotlin");
 		});
 
-		it("updates boolean settings", async () => {
+		it("updates boolean settings in the draft without persisting", async () => {
 			const projectFolder = getRandomTempFolder();
 			await setConfigForTest("dart", "offline", false);
+			const draft = newDraft();
 			stubCreateInputBoxActions([
 				{ kind: "settings" },
 				{ kind: "accept", value: "offline_project" },
@@ -292,16 +397,18 @@ describe("flutter commands", () => {
 			]);
 			const showQuickPick = sb.stub(vs.window, "showQuickPick").resolves({ label: "enable" } satisfies vs.QuickPickItem);
 
-			const result = await privateApi.flutterCommands.promptForNameWithSettings("offline_project", projectFolder);
+			const result = await privateApi.flutterCommands.promptForNameWithSettings("offline_project", projectFolder, draft);
 
-			assert.equal(result, "offline_project");
+			assert.equal(result.name, "offline_project");
 			assert.ok(showQuickPick.calledOnce);
-			assert.equal(vs.workspace.getConfiguration("dart").get("offline"), true);
+			assert.equal(draft.offline, true);
+			assert.equal(vs.workspace.getConfiguration("dart").get("offline"), false);
 		});
 
-		it("updates multi-enum settings", async () => {
+		it("updates multi-enum settings in the draft without persisting", async () => {
 			const projectFolder = getRandomTempFolder();
 			await setConfigForTest("dart", "flutterCreatePlatforms", undefined);
+			const draft = newDraft();
 			stubCreateInputBoxActions([
 				{ kind: "settings" },
 				{ kind: "accept", value: "platform_project" },
@@ -312,95 +419,67 @@ describe("flutter commands", () => {
 				{ kind: "cancel" },
 			]);
 
-			const result = await privateApi.flutterCommands.promptForNameWithSettings("platform_project", projectFolder);
+			const result = await privateApi.flutterCommands.promptForNameWithSettings("platform_project", projectFolder, draft);
 
-			assert.equal(result, "platform_project");
-			assert.deepEqual(vs.workspace.getConfiguration("dart").get("flutterCreatePlatforms"), ["android", "web"]);
+			assert.equal(result.name, "platform_project");
+			assert.deepEqual(draft.platforms, ["android", "web"]);
+			assert.equal(vs.workspace.getConfiguration("dart").get("flutterCreatePlatforms"), null);
+		});
+
+		it("toggles 'Apply changes to' in the draft without persisting", async () => {
+			const projectFolder = getRandomTempFolder();
+			const draft = newDraft();
+			stubCreateInputBoxActions([
+				{ kind: "settings" },
+				{ kind: "accept", value: "toggle_project" },
+			]);
+			stubCreateQuickPickActions([
+				{ kind: "top-level-setting", label: "Apply changes to" },
+				{ kind: "enum", label: "all future projects" },
+				{ kind: "cancel" },
+			]);
+
+			const result = await privateApi.flutterCommands.promptForNameWithSettings("toggle_project", projectFolder, draft);
+
+			assert.equal(result.name, "toggle_project");
+			assert.equal(draft.saveChangesAsDefaults, true);
+		});
+
+		it("treats accepting the platforms setting with nothing selected as a cancel", async () => {
+			const projectFolder = getRandomTempFolder();
+			const draft = newDraft({ platforms: ["ios"] });
+			stubCreateInputBoxActions([
+				{ kind: "settings" },
+				{ kind: "accept", value: "empty_platform_project" },
+			]);
+			stubCreateQuickPickActions([
+				{ kind: "top-level-setting", label: "Platforms" },
+				// Accept with an empty selection: requireSelection treats this as a
+				// cancel, returning to the settings menu where we then cancel out.
+				{ kind: "multi", labels: [] },
+				{ kind: "cancel" },
+			]);
+
+			const result = await privateApi.flutterCommands.promptForNameWithSettings("empty_platform_project", projectFolder, draft);
+
+			assert.equal(result.name, "empty_platform_project");
+			// The empty accept was rejected, so the draft keeps its previous value.
+			assert.deepEqual(draft.platforms, ["ios"]);
 		});
 
 		it("continues after cancelling the settings editor", async () => {
 			const projectFolder = getRandomTempFolder();
+			const draft = newDraft();
 			stubCreateInputBoxActions([
 				{ kind: "settings" },
 				{ kind: "accept", value: "cancel_project" },
 			]);
 			stubCreateQuickPickActions([{ kind: "cancel" }]);
 
-			const result = await privateApi.flutterCommands.promptForNameWithSettings("cancel_project", projectFolder);
+			const result = await privateApi.flutterCommands.promptForNameWithSettings("cancel_project", projectFolder, draft);
 
-			assert.equal(result, "cancel_project");
+			assert.equal(result.name, "cancel_project");
+			assert.equal(result.openedSettingsEditor, true);
 		});
 	});
 });
-
-
-/**
- * Scripted actions for the project-name input box shown by promptForNameWithSettings().
- */
-type InputBoxAction =
-	// Simulate clicking the settings button.
-	| { kind: "settings" }
-	// Simulate entering a project name and clicking accept.
-	| { kind: "accept"; value: string };
-
-/**
- * Replaces createInputBox() with a deterministic scripted input box.
- *
- * This lets each test navigate through the real prompt/settings loop without needing
- * UI interaction (but still exercising the event handlers).
- */
-function stubCreateInputBoxActions(actions: InputBoxAction[]): void {
-	const createInputBox = sb.stub(vs.window, "createInputBox");
-	createInputBox.callsFake(() => {
-		let acceptHandler: () => void;
-		let changeHandler: (value: string) => void;
-		let hideHandler: () => void;
-		let triggerHandler: () => void;
-		const input = {
-			buttons: [] as vs.QuickInputButton[],
-			dispose: sb.stub(),
-			hide: () => hideHandler?.(),
-			ignoreFocusOut: false,
-			onDidAccept: (handler: () => void) => {
-				acceptHandler = handler;
-				return { dispose: () => undefined };
-			},
-			onDidChangeValue: (handler: (value: string) => void) => {
-				changeHandler = handler;
-				return { dispose: () => undefined };
-			},
-			onDidHide: (handler: () => void) => {
-				hideHandler = handler;
-				return { dispose: () => undefined };
-			},
-			onDidTriggerButton: (handler: () => void) => {
-				triggerHandler = handler;
-				return { dispose: () => undefined };
-			},
-			placeholder: undefined as string | undefined,
-			prompt: undefined as string | undefined,
-			show: () => {
-				const action = actions.shift();
-				if (!action)
-					throw new Error("No more input box actions were available");
-
-				// Defer callbacks until after the implementation code has finished wiring up
-				// all event handlers.
-				setImmediate(() => {
-					if (action.kind === "settings") {
-						triggerHandler?.();
-					} else {
-						input.value = action.value;
-						changeHandler?.(action.value);
-						acceptHandler?.();
-					}
-				});
-			},
-			title: undefined as string | undefined,
-			validationMessage: undefined as string | undefined,
-			value: "",
-		};
-
-		return input as unknown as vs.InputBox;
-	});
-}

@@ -117,6 +117,37 @@ export interface FlutterCreateTriggerData {
 	readonly empty?: boolean;
 	/** Platforms selected for this project only, overriding the stored defaults. */
 	readonly platforms?: string[];
+	/** Organization for this project only, overriding the stored default. */
+	readonly organization?: string;
+	/** Android language for this project only, overriding the stored default. */
+	readonly androidLanguage?: "java" | "kotlin";
+	/** iOS language for this project only, overriding the stored default. */
+	readonly iosLanguage?: "objc" | "swift";
+	/** Offline mode for this project only, overriding the stored defaults. */
+	readonly offline?: boolean;
+}
+
+/**
+ * In-memory copy of the `flutter create` settings being edited during a single
+ * project creation flow. Values are initialized from the stored defaults and
+ * only persisted back to VS Code settings if the user opts to save them as
+ * defaults; otherwise they are carried to the new project via the trigger file.
+ */
+export interface FlutterCreateSettingsDraft {
+	organization?: string;
+	androidLanguage?: "java" | "kotlin";
+	iosLanguage?: "objc" | "swift";
+	offline?: boolean;
+	/** Explicit platform selection for this project; `undefined` inherits the stored default. */
+	platforms?: string[];
+	/** Whether edits should also be persisted as defaults for future projects. */
+	saveChangesAsDefaults: boolean;
+}
+
+export interface FlutterProjectNamePromptResult {
+	name?: string;
+	/** Whether the user opened the settings editor during the name prompt. */
+	openedSettingsEditor: boolean;
 }
 
 export interface Logger {
