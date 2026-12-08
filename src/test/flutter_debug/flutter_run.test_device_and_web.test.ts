@@ -167,7 +167,7 @@ describe(`flutter run debugger (launch on ${flutterTestDeviceId})`, () => {
 			line: positionOf("^// BREAKPOINT1").line, // positionOf is 0-based, and seems to want 1-based, BUT comment is on next line!
 			path: fsPath(flutterHelloWorldMainFile),
 		};
-		await watchPromise("stops_at_a_breakpoint->hitBreakpoint", shared.hitBreakpoint(expectedLocation));
+		await watchPromise("stops_at_a_breakpoint->hitBreakpoint", dc.reloadToBreakpoint(expectedLocation));
 		const initialStack = await dc.getStack();
 		const initialFrames = initialStack.body.stackFrames;
 		// Web/Flutter have slightly different representations of this
@@ -179,7 +179,7 @@ describe(`flutter run debugger (launch on ${flutterTestDeviceId})`, () => {
 		dc.assertPath(initialFrames[0].source!.path, expectedLocation.path);
 		assert.equal(initialFrames[0].source!.name, "package:flutter_hello_world/main.dart");
 
-		await watchPromise("stops_at_a_breakpoint->resume", shared.resume());
+		await watchPromise("stops_at_a_breakpoint->resume", dc.resume());
 
 		// Add some invalid breakpoints because in the past they've caused us issues
 		// https://github.com/Dart-Code/Dart-Code/issues/1437.
@@ -477,7 +477,7 @@ describe(`flutter run debugger (launch on ${flutterTestDeviceId})`, () => {
 					{ condition: "1 == 1", line: breakpoint1Line }, // Hit
 				],
 				source: { path: fsPath(flutterHelloWorldMainFile) },
-			}).then(() => shared.startReload()),
+			}).then(() => dc.startReload()),
 		);
 	});
 
@@ -502,7 +502,7 @@ describe(`flutter run debugger (launch on ${flutterTestDeviceId})`, () => {
 						{ line: breakpoint1Line },
 					],
 					source: { path: fsPath(flutterHelloWorldMainFile) },
-				}).then(() => shared.startReload()),
+				}).then(() => dc.startReload()),
 			);
 
 			const stack = await dc.getStack();
@@ -520,7 +520,7 @@ describe(`flutter run debugger (launch on ${flutterTestDeviceId})`, () => {
 				dc.resume(),
 			);
 		} else {
-			await shared.hitBreakpoint({
+			await dc.reloadToBreakpoint({
 				line: breakpoint1Line,
 				path: fsPath(flutterHelloWorldMainFile),
 			});

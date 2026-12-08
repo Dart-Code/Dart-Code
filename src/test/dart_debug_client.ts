@@ -569,4 +569,20 @@ export class DartDebugClient extends DebugClient {
 			this.customRequest("hotReload"),
 		]);
 	}
+
+	/**
+	 * Starts a hot reload without awaiting completion; only supported inside a shared debug session
+	 * (where `SharedDebugSession` tracks and awaits the reload).
+	 */
+	public startReload(): Promise<void> {
+		return Promise.reject(new Error("dc.startReload() is only supported in a shared debug session; use dc.hotReload() in standalone tests."));
+	}
+
+	/**
+	 * Sets a breakpoint, triggers a hot reload, and waits until it is hit; only supported inside a
+	 * shared debug session (where `SharedDebugSession` tracks and awaits the reload).
+	 */
+	public reloadToBreakpoint(_expectedLocation: { line: number; path: string }): Promise<void> {
+		return Promise.reject(new Error("dc.reloadToBreakpoint() is only supported in a shared debug session; use dc.hitBreakpoint() in standalone tests."));
+	}
 }
