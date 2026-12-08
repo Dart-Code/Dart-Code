@@ -89,6 +89,7 @@ import { PubGlobal } from "./pub/global";
 import { ExtensionRecommentations } from "./recommendations/recommendations";
 import { DevToolsManager } from "./sdk/dev_tools/manager";
 import { StatusBarVersionTracker } from "./sdk/status_bar_version_tracker";
+import { PubStatusItem, pubPackageCommandState } from "./sdk/pub_status_item";
 import { SdkUtils } from "./sdk/utils";
 import { VsCodeTestController } from "./test/vs_test_controller";
 import { handleNewProjects, showUserPrompts as showUserPromptsImpl } from "./user_prompts";
@@ -368,11 +369,20 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 	const dartCommands = new DartCommands(logger, extContext, workspaceContext, sdkUtils, dartCapabilities, analytics);
 	const flutterCommands = new FlutterCommands(logger, extContext, workspaceContext, sdkUtils, dartCapabilities, flutterCapabilities, deviceManager, analytics);
 	const packageCommands = new PackageCommands(logger, extContext, workspaceContext, dartCapabilities);
+	// The Pub Status language status row is hidden for workspaces that suppress
+	// automatic pub (e.g. the Dart SDK / Fuchsia trees).
+	const pubStatusItem = config.enablePub && !workspaceContext.config.disableAutomaticPub
+		? new PubStatusItem(logger, workspaceContext, util.getExcludedFolders)
+		: undefined;
+	if (pubStatusItem)
+		packageCommands.pubStatusItem = pubStatusItem;
 	const addDependencyCommand = new AddDependencyCommand(logger, extContext, workspaceContext, dartCapabilities, pubApi, analytics);
 	context.subscriptions.push(sdkCommands);
 	context.subscriptions.push(dartCommands);
 	context.subscriptions.push(flutterCommands);
 	context.subscriptions.push(packageCommands);
+	if (pubStatusItem)
+		context.subscriptions.push(pubStatusItem);
 	context.subscriptions.push(addDependencyCommand);
 
 	// Handle new projects before creating the analyer to avoid a few issues with
@@ -691,6 +701,9 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 		// Don't prompt for package updates in the Fuchsia tree/Dart SDK repo.
 		if (workspaceContext.config.disableAutomaticPub)
 			return;
+		// The Pub Status row shares this deferred point so its initial workspace
+		// scan does not compete with LSP startup either.
+		pubStatusItem?.start();
 		void packageCommands.fetchPackagesOrPrompt(undefined, { alwaysPrompt: true, upgradeOnSdkChange: true });
 	}
 	// Defer the initial package check until initial analysis completes (or a short fallback
@@ -800,6 +813,8 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 			packageCommands,
 			packagesTreeProvider: dartPackagesProvider,
 			pubGlobal,
+			pubPackageCommandState,
+			pubStatusItem,
 			safeToolSpawn,
 			sdkUtils,
 			showUserPrompts,
