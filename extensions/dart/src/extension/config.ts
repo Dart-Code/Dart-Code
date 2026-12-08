@@ -278,6 +278,14 @@ export class ResourceConfig {
 		return prepareLogFilePath(insertWorkspaceName(resolvePaths(this.getConfig<null | string>(key, null))));
 	}
 
+	/**
+	 * Reads an object-valued setting from the most specific explicitly configured scope without
+	 * shallow-merging with VS Code's manifest `default` or lower-precedence scopes.
+	 *
+	 * VS Code's `.get()` merges `"type": "object"` settings with `"default"`, which would keep built-in
+	 * default keys ahead of custom entries and prevent users from overriding or clearing mappings.
+	 * Returning `undefined` when unset also lets callers preserve built-in default behavior separately.
+	 */
 	private getExplicitObjectConfig<T extends object>(key: string): T | undefined {
 		const inspected = this.config.inspect<T>(key);
 		for (const candidate of [inspected?.workspaceFolderValue, inspected?.workspaceValue, inspected?.globalValue]) {

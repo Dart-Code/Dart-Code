@@ -12,7 +12,7 @@ import { sortBy } from "../../../../../src/shared/utils/array";
 import { fsPath, getPackageName, isWithinPath, mkDirRecursive, uriComparisonString } from "../../../../../src/shared/utils/fs";
 import { TestOutlineInfo } from "../../../../../src/shared/utils/outline";
 import { TestSelection, createTestFileAction, defaultTestFileContents, getLaunchConfig, getTestSelectionForNodes, getTestSelectionForOutline } from "../../../../../src/shared/utils/test";
-import { getCandidateImplementationFiles, getCandidateTestFiles, getDefaultCandidateImplementationFiles, getDefaultCandidateTestFiles, matchConfiguredTestFile } from "../../../../../src/shared/utils/test_file_mappings";
+import { getCandidateTestFiles, getDefaultCandidateImplementationFiles, getDefaultCandidateTestFiles, resolveCandidateImplementationFiles } from "../../../../../src/shared/utils/test_file_mappings";
 import { getLaunchConfigDefaultTemplate } from "../../../../../src/shared/vscode/debugger";
 import { getActiveRealFileEditor, isDartDocument } from "../../../../../src/shared/vscode/editors";
 import { locateBestProjectRoot } from "../../../../../src/shared/vscode/project";
@@ -377,14 +377,14 @@ export class TestCommands implements IAmDisposable {
 			return;
 
 		const filePath = fsPath(doc.uri);
-		const { isTest, candidateFiles, fallbackSearchFileName } = this.resolveTestOrImplementationCandidates(doc.uri, filePath);
+		const { isTest, candidateFiles, searchFileName } = this.resolveTestOrImplementationCandidates(doc.uri, filePath);
 
 		let otherExistingFile = candidateFiles.find(fs.existsSync);
 		const otherFile = otherExistingFile ?? (candidateFiles.length ? candidateFiles[0] : undefined);
 
 		// If no match and we want to search, search...
 		if (!otherExistingFile && showFindDialogIfNoMatches)
-			return this.showSearchResults(filePath, isTest, otherFile, fallbackSearchFileName);
+			return this.showSearchResults(filePath, isTest, otherFile ? path.basename(otherFile) : searchFileName);
 
 		let selectionOffset: number | undefined;
 		let selectionLength: number | undefined;
@@ -425,13 +425,12 @@ export class TestCommands implements IAmDisposable {
 			editor.selection = new vs.Selection(document.positionAt(selectionOffset), document.positionAt(selectionOffset + selectionLength));
 	}
 
-	private showSearchResults(filePath: string, isTest: boolean, preferredCandidate?: string, fallbackSearchFileName?: string) {
-		let targetFileName: string;
-		if (preferredCandidate) {
-			targetFileName = path.basename(preferredCandidate);
-		} else if (fallbackSearchFileName) {
-			targetFileName = fallbackSearchFileName;
-		} else {
+	/**
+	 * Opens Quick Open seeded with `targetFileName` when available, or falls back to adding/stripping `_test.dart`.
+	 */
+	private showSearchResults(filePath: string, isTest: boolean, targetFileName?: string) {
+		if (!targetFileName) {
+			// Fall back to the standard Dart `_test.dart` suffix convention when no configured rule supplied a filename.
 			const sourceFileBaseName = path.parse(filePath).name;
 			const targetFileBaseName = isTest
 				? (sourceFileBaseName.endsWith("_test") ? sourceFileBaseName.substring(0, sourceFileBaseName.length - "_test".length) : sourceFileBaseName)
@@ -459,16 +458,20 @@ export class TestCommands implements IAmDisposable {
 		void vs.commands.executeCommand("setContext", CAN_JUMP_BETWEEN_TEST_IMPLEMENTATION, isInTestFileThatHasImplementation || isInImplementationFileThatCanHaveTest);
 	}
 
-	private getProjectRoot(uri: vs.Uri, filePath: string): string | undefined {
+	/**
+	 * Resolves candidate test or implementation files for `filePath` and determines which direction to navigate.
+	 */
+	private resolveTestOrImplementationCandidates(uri: vs.Uri, filePath: string): { isTest: boolean; candidateFiles: string[]; searchFileName?: string } {
+		// Pass allowOutsideWorkspace = true so files opened from path dependencies or external folders still map against their own pub root,
+		// falling back to the enclosing VS Code workspace folder for non-pub projects (such as Bazel).
 		const workspaceFolder = vs.workspace.getWorkspaceFolder(uri);
-		return locateBestProjectRoot(filePath, true)
+		const projectRoot = locateBestProjectRoot(filePath, true)
 			?? (workspaceFolder ? fsPath(workspaceFolder.uri) : undefined);
-	}
 
-	private resolveTestOrImplementationCandidates(uri: vs.Uri, filePath: string): { isTest: boolean; candidateFiles: string[]; fallbackSearchFileName?: string } {
 		const explicitMappings = config.for(uri).testFileMappings;
 		if (!explicitMappings) {
-			const projectRoot = this.getProjectRoot(uri, filePath);
+			// Preserve legacy `isTestFile` direction and `lib`/`test` segment swapping when `dart.testFileMappings` is unset,
+			// so `_test.dart` files inside `lib/` still map forward and nested sibling `lib`/`test` folders still resolve.
 			const isTest = isTestFile(filePath);
 			return {
 				candidateFiles: isTest
@@ -478,19 +481,15 @@ export class TestCommands implements IAmDisposable {
 			};
 		}
 
-		const projectRoot = this.getProjectRoot(uri, filePath) ?? path.dirname(filePath);
-		const candidateImplementationFiles = getCandidateImplementationFiles(filePath, projectRoot, explicitMappings);
-		const matchedTestPattern = matchConfiguredTestFile(filePath, projectRoot, explicitMappings);
-		const isTest = isTestFile(filePath) || candidateImplementationFiles.length > 0 || !!matchedTestPattern;
-		const candidateFiles = isTest ? candidateImplementationFiles : getCandidateTestFiles(filePath, projectRoot, explicitMappings);
-		const fallbackSearchFileName = isTest && !candidateImplementationFiles.length && matchedTestPattern?.name
-			? `${matchedTestPattern.name}.dart`
-			: undefined;
+		// When custom mappings are configured, require a base directory even for loose files without pubspec/workspace roots.
+		const mappingRoot = projectRoot ?? path.dirname(filePath);
+		const { candidates, isConfiguredTestFile, searchFileName } = resolveCandidateImplementationFiles(filePath, mappingRoot, explicitMappings);
+		const isTest = isTestFile(filePath) || isConfiguredTestFile;
 
 		return {
-			candidateFiles,
-			fallbackSearchFileName,
+			candidateFiles: isTest ? candidates : getCandidateTestFiles(filePath, mappingRoot, explicitMappings),
 			isTest,
+			searchFileName: isTest ? searchFileName : undefined,
 		};
 	}
 

@@ -1,12 +1,10 @@
 import { strict as assert } from "assert";
 import * as path from "path";
 import {
-	defaultTestFileMappings,
-	getCandidateImplementationFiles,
 	getCandidateTestFiles,
 	getDefaultCandidateImplementationFiles,
 	getDefaultCandidateTestFiles,
-	matchConfiguredTestFile,
+	resolveCandidateImplementationFiles,
 	TestFileMappings,
 } from "../../../shared/utils/test_file_mappings";
 import { readJson } from "../../../shared/vscode/extension_utils";
@@ -15,7 +13,7 @@ import { repoRoot } from "../../helpers";
 interface ExtensionManifestWithConfig {
 	contributes?: {
 		configuration?: Array<{
-			properties?: Record<string, { default?: unknown }>;
+			properties?: Record<string, { default?: TestFileMappings }>;
 		}>;
 	};
 }
@@ -23,54 +21,62 @@ interface ExtensionManifestWithConfig {
 describe("test_file_mappings", () => {
 	const projectRoot = path.join(path.sep, "workspace", "my_app");
 	const p = (...segments: string[]) => path.join(projectRoot, ...segments);
+	const getCandidateImplementationFiles = (
+		filePath: string,
+		root: string,
+		mappings: TestFileMappings,
+		pathModule: path.PlatformPath = path,
+	) => resolveCandidateImplementationFiles(filePath, root, mappings, pathModule).candidates;
 
-	describe("defaultTestFileMappings", () => {
-		it("matches package.json default", () => {
-			const dartManifest = readJson(path.join(repoRoot, "extensions", "dart", "package.json")) as ExtensionManifestWithConfig;
-			const settingDefault = dartManifest.contributes?.configuration
-				?.map((section) => section.properties?.["dart.testFileMappings"]?.default)
-				.find((value) => value !== undefined);
-			assert.deepStrictEqual(settingDefault, defaultTestFileMappings);
+	const dartManifest = readJson(path.join(repoRoot, "extensions", "dart", "package.json")) as ExtensionManifestWithConfig;
+	const packageDefaultMappings = dartManifest.contributes?.configuration
+		?.map((section) => section.properties?.["dart.testFileMappings"]?.default)
+		.find((value) => value !== undefined);
+
+	describe("package.json default mappings", () => {
+		it("defines non-empty default mappings in package.json", () => {
+			assert.ok(packageDefaultMappings);
+			assert.ok(Object.keys(packageDefaultMappings).length > 0);
 		});
 
 		it("resolves implementation -> test candidates matching legacy defaults", () => {
 			assert.deepStrictEqual(
-				getCandidateTestFiles(p("lib", "foo.dart"), projectRoot, defaultTestFileMappings),
+				getCandidateTestFiles(p("lib", "foo.dart"), projectRoot, packageDefaultMappings!),
 				[p("test", "foo_test.dart"), p("lib", "foo_test.dart")],
 			);
 			assert.deepStrictEqual(
-				getCandidateTestFiles(p("lib", "goto", "foo.dart"), projectRoot, defaultTestFileMappings),
+				getCandidateTestFiles(p("lib", "goto", "foo.dart"), projectRoot, packageDefaultMappings!),
 				[p("test", "goto", "foo_test.dart"), p("lib", "goto", "foo_test.dart")],
 			);
 			assert.deepStrictEqual(
-				getCandidateTestFiles(p("lib", "src", "foo.dart"), projectRoot, defaultTestFileMappings),
+				getCandidateTestFiles(p("lib", "src", "foo.dart"), projectRoot, packageDefaultMappings!),
 				[p("test", "src", "foo_test.dart"), p("test", "foo_test.dart"), p("lib", "src", "foo_test.dart")],
 			);
 			assert.deepStrictEqual(
-				getCandidateTestFiles(p("lib", "src", "goto", "foo.dart"), projectRoot, defaultTestFileMappings),
+				getCandidateTestFiles(p("lib", "src", "goto", "foo.dart"), projectRoot, packageDefaultMappings!),
 				[p("test", "src", "goto", "foo_test.dart"), p("test", "goto", "foo_test.dart"), p("lib", "src", "goto", "foo_test.dart")],
 			);
 			assert.deepStrictEqual(
-				getCandidateTestFiles(p("foo.dart"), projectRoot, defaultTestFileMappings),
+				getCandidateTestFiles(p("foo.dart"), projectRoot, packageDefaultMappings!),
 				[p("foo_test.dart")],
 			);
 		});
 
 		it("resolves test -> implementation candidates matching legacy defaults", () => {
 			assert.deepStrictEqual(
-				getCandidateImplementationFiles(p("test", "foo_test.dart"), projectRoot, defaultTestFileMappings),
+				getCandidateImplementationFiles(p("test", "foo_test.dart"), projectRoot, packageDefaultMappings!),
 				[p("lib", "foo.dart"), p("lib", "src", "foo.dart"), p("test", "foo.dart")],
 			);
 			assert.deepStrictEqual(
-				getCandidateImplementationFiles(p("test", "goto", "foo_test.dart"), projectRoot, defaultTestFileMappings),
+				getCandidateImplementationFiles(p("test", "goto", "foo_test.dart"), projectRoot, packageDefaultMappings!),
 				[p("lib", "goto", "foo.dart"), p("lib", "src", "goto", "foo.dart"), p("test", "goto", "foo.dart")],
 			);
 			assert.deepStrictEqual(
-				getCandidateImplementationFiles(p("test", "src", "goto", "foo_test.dart"), projectRoot, defaultTestFileMappings),
+				getCandidateImplementationFiles(p("test", "src", "goto", "foo_test.dart"), projectRoot, packageDefaultMappings!),
 				[p("lib", "src", "goto", "foo.dart"), p("lib", "src", "src", "goto", "foo.dart"), p("test", "src", "goto", "foo.dart")],
 			);
 			assert.deepStrictEqual(
-				getCandidateImplementationFiles(p("lib", "goto", "foo_test.dart"), projectRoot, defaultTestFileMappings),
+				getCandidateImplementationFiles(p("lib", "goto", "foo_test.dart"), projectRoot, packageDefaultMappings!),
 				[p("lib", "goto", "foo.dart")],
 			);
 		});
@@ -300,6 +306,50 @@ describe("test_file_mappings", () => {
 			);
 		});
 
+		it("supports repeated ${dir} and ${name} followed by literal digits", () => {
+			const dirWithDigitMappings: TestFileMappings = {
+				"lib/${dir}/${name}.dart": ["test/${dir}/${dir}2/${name}_test.dart"],
+			};
+
+			assert.deepStrictEqual(
+				getCandidateTestFiles(p("lib", "ui", "button.dart"), projectRoot, dirWithDigitMappings),
+				[p("test", "ui", "ui2", "button_test.dart")],
+			);
+			assert.deepStrictEqual(
+				getCandidateImplementationFiles(p("test", "ui", "ui2", "button_test.dart"), projectRoot, dirWithDigitMappings),
+				[p("lib", "ui", "button.dart")],
+			);
+			assert.deepStrictEqual(
+				getCandidateImplementationFiles(p("test", "ui", "ui20", "button_test.dart"), projectRoot, dirWithDigitMappings),
+				[],
+			);
+			// Empty ${dir}.
+			assert.deepStrictEqual(
+				getCandidateTestFiles(p("lib", "button.dart"), projectRoot, dirWithDigitMappings),
+				[p("test", "2", "button_test.dart")],
+			);
+			assert.deepStrictEqual(
+				getCandidateImplementationFiles(p("test", "2", "button_test.dart"), projectRoot, dirWithDigitMappings),
+				[p("lib", "button.dart")],
+			);
+
+			const nameWithDigitMappings: TestFileMappings = {
+				"lib/${dir}/${name}.dart": ["test/${dir}/${name}/${name}2_test.dart"],
+			};
+			assert.deepStrictEqual(
+				getCandidateTestFiles(p("lib", "ui", "button.dart"), projectRoot, nameWithDigitMappings),
+				[p("test", "ui", "button", "button2_test.dart")],
+			);
+			assert.deepStrictEqual(
+				getCandidateImplementationFiles(p("test", "ui", "button", "button2_test.dart"), projectRoot, nameWithDigitMappings),
+				[p("lib", "ui", "button.dart")],
+			);
+			assert.deepStrictEqual(
+				getCandidateImplementationFiles(p("test", "ui", "button", "button20_test.dart"), projectRoot, nameWithDigitMappings),
+				[],
+			);
+		});
+
 		it("escapes regex metacharacters and preserves literal $ in filenames", () => {
 			const mappings: TestFileMappings = {
 				"lib/v1.0/${dir}/${name}.dart": "test/v1.0/${dir}/${name}_test.dart",
@@ -337,7 +387,7 @@ describe("test_file_mappings", () => {
 		it("handles Windows paths and case-insensitive self-match filtering", () => {
 			const winRoot = "C:\\Workspace\\MyApp";
 			assert.deepStrictEqual(
-				getCandidateTestFiles("C:\\Workspace\\MyApp\\lib\\src\\goto\\foo.dart", winRoot, defaultTestFileMappings, path.win32),
+				getCandidateTestFiles("C:\\Workspace\\MyApp\\lib\\src\\goto\\foo.dart", winRoot, packageDefaultMappings!, path.win32),
 				[
 					"C:\\Workspace\\MyApp\\test\\src\\goto\\foo_test.dart",
 					"C:\\Workspace\\MyApp\\test\\goto\\foo_test.dart",
@@ -345,7 +395,7 @@ describe("test_file_mappings", () => {
 				],
 			);
 			assert.deepStrictEqual(
-				getCandidateImplementationFiles("C:\\Workspace\\MyApp\\test\\goto\\foo_test.dart", winRoot, defaultTestFileMappings, path.win32),
+				getCandidateImplementationFiles("C:\\Workspace\\MyApp\\test\\goto\\foo_test.dart", winRoot, packageDefaultMappings!, path.win32),
 				[
 					"C:\\Workspace\\MyApp\\lib\\goto\\foo.dart",
 					"C:\\Workspace\\MyApp\\lib\\src\\goto\\foo.dart",
@@ -364,21 +414,24 @@ describe("test_file_mappings", () => {
 
 		it("handles edge cases, malformed values, and deduplication", () => {
 			assert.deepStrictEqual(getCandidateTestFiles(p("lib", "foo.dart"), projectRoot, {}), []);
-			assert.deepStrictEqual(getCandidateImplementationFiles(p("test", "foo_test.dart"), projectRoot, {}), []);
+			assert.deepStrictEqual(
+				resolveCandidateImplementationFiles(p("test", "foo_test.dart"), projectRoot, {}),
+				{ candidates: [], isConfiguredTestFile: false, searchFileName: undefined },
+			);
 
 			// Outside projectRoot (POSIX and Windows cross-drive).
 			assert.deepStrictEqual(
-				getCandidateTestFiles(path.join(path.sep, "other", "lib", "foo.dart"), projectRoot, defaultTestFileMappings),
+				getCandidateTestFiles(path.join(path.sep, "other", "lib", "foo.dart"), projectRoot, packageDefaultMappings!),
 				[],
 			);
 			assert.deepStrictEqual(
-				getCandidateTestFiles("D:\\other\\lib\\foo.dart", "C:\\workspace\\my_app", defaultTestFileMappings, path.win32),
+				getCandidateTestFiles("D:\\other\\lib\\foo.dart", "C:\\workspace\\my_app", packageDefaultMappings!, path.win32),
 				[],
 			);
 
 			// File named `..foo.dart` inside projectRoot is valid (not treated as `..`).
 			assert.deepStrictEqual(
-				getCandidateTestFiles(p("..foo.dart"), projectRoot, defaultTestFileMappings),
+				getCandidateTestFiles(p("..foo.dart"), projectRoot, packageDefaultMappings!),
 				[p("..foo_test.dart")],
 			);
 
@@ -403,7 +456,7 @@ describe("test_file_mappings", () => {
 			);
 		});
 
-		it("treats flattened / lossy mappings as forward-only in reverse", () => {
+		it("treats flattened / lossy mappings as forward-only in reverse and preserves impl basename for search", () => {
 			const flattenedTestMappings: TestFileMappings = {
 				"lib/${dir}/${name}.dart": ["test/${name}_test.dart"],
 			};
@@ -417,24 +470,34 @@ describe("test_file_mappings", () => {
 				[p("test", "button_test.dart")],
 			);
 			assert.deepStrictEqual(
-				getCandidateImplementationFiles(p("test", "button_test.dart"), projectRoot, flattenedTestMappings),
-				[],
+				resolveCandidateImplementationFiles(p("test", "button_test.dart"), projectRoot, flattenedTestMappings),
+				{ candidates: [], isConfiguredTestFile: true, searchFileName: "button.dart" },
 			);
+
+			// Prefixed/suffixed implementation basename is preserved when parent ${dir} was omitted from test path.
+			const flattenedAffixMappings: TestFileMappings = {
+				"lib/${dir}/ui_${name}_widget.dart": ["test/${name}_test.dart"],
+			};
 			assert.deepStrictEqual(
-				matchConfiguredTestFile(p("test", "button_test.dart"), projectRoot, flattenedTestMappings),
-				{ dir: undefined, name: "button" },
+				resolveCandidateImplementationFiles(p("test", "button_test.dart"), projectRoot, flattenedAffixMappings),
+				{ candidates: [], isConfiguredTestFile: true, searchFileName: "ui_button_widget.dart" },
+			);
+
+			// If even the basename depends on missing ${dir}, no synthetic searchFileName is returned.
+			const unresolvableBaseNameMappings: TestFileMappings = {
+				"lib/${dir}/${dir}_${name}.dart": ["test/${name}_test.dart"],
+			};
+			assert.deepStrictEqual(
+				resolveCandidateImplementationFiles(p("test", "button_test.dart"), projectRoot, unresolvableBaseNameMappings),
+				{ candidates: [], isConfiguredTestFile: true, searchFileName: undefined },
 			);
 
 			const flattenedSpecMappings: TestFileMappings = {
 				"lib/${dir}/${name}.dart": ["tests/${name}_spec.dart"],
 			};
 			assert.deepStrictEqual(
-				getCandidateImplementationFiles(p("tests", "button_spec.dart"), projectRoot, flattenedSpecMappings),
-				[],
-			);
-			assert.deepStrictEqual(
-				matchConfiguredTestFile(p("tests", "button_spec.dart"), projectRoot, flattenedSpecMappings),
-				{ dir: undefined, name: "button" },
+				resolveCandidateImplementationFiles(p("tests", "button_spec.dart"), projectRoot, flattenedSpecMappings),
+				{ candidates: [], isConfiguredTestFile: true, searchFileName: "button.dart" },
 			);
 
 			// Non-lossy empty ${dir} still resolves back to the top-level implementation.
@@ -442,12 +505,8 @@ describe("test_file_mappings", () => {
 				"lib/${dir}/${name}.dart": ["test/${dir}/${name}_test.dart"],
 			};
 			assert.deepStrictEqual(
-				getCandidateImplementationFiles(p("test", "button_test.dart"), projectRoot, preservingMappings),
-				[p("lib", "button.dart")],
-			);
-			assert.deepStrictEqual(
-				matchConfiguredTestFile(p("test", "button_test.dart"), projectRoot, preservingMappings),
-				{ dir: "", name: "button" },
+				resolveCandidateImplementationFiles(p("test", "button_test.dart"), projectRoot, preservingMappings),
+				{ candidates: [p("lib", "button.dart")], isConfiguredTestFile: true, searchFileName: undefined },
 			);
 		});
 
