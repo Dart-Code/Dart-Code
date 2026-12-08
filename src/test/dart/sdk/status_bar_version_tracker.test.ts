@@ -4,9 +4,11 @@ import { formatSdkVersionStatusText } from "../../../shared/vscode/status_bar";
 
 describe("formatSdkVersionStatusText", () => {
 
-	it("returns undefined when the version is unknown", () => {
+	it("returns undefined when the version is undefined or empty", () => {
 		assert.equal(formatSdkVersionStatusText("Dart", undefined), undefined);
 		assert.equal(formatSdkVersionStatusText("Flutter", undefined), undefined);
+		assert.equal(formatSdkVersionStatusText("Dart", ""), undefined);
+		assert.equal(formatSdkVersionStatusText("Flutter", ""), undefined);
 	});
 
 	it("prefixes regular versions with v", () => {

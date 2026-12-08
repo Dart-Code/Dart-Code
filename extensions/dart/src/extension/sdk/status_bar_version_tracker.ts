@@ -39,8 +39,6 @@ export class StatusBarVersionTracker implements IAmDisposable {
 	private addStatusBarItem(id: string, kind: string, text: string, command: string | undefined) {
 		const statusBarItem = getLanguageStatusItem(id, ANALYSIS_FILTERS);
 		statusBarItem.text = text;
-		// Clear any detail cached from a previous version of the extension.
-		statusBarItem.detail = undefined;
 		statusBarItem.name = `${kind} SDK`;
 		if (command) {
 			statusBarItem.command = {

@@ -13,7 +13,7 @@ export function getLanguageStatusItem(id: string, selector: vs.DocumentSelector)
  * `Dart: v3.15.0` or `Flutter: latest`.
  */
 export function formatSdkVersionStatusText(kind: string, version: string | undefined, { isFromFlutter = false }: { isFromFlutter?: boolean } = {}): string | undefined {
-	if (version === undefined)
+	if (!version)
 		return undefined;
 
 	let formattedVersion: string;
