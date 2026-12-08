@@ -465,11 +465,6 @@ describe(`flutter run debugger (launch on ${flutterTestDeviceId})`, () => {
 
 		await waitAllThrowIfTerminates(
 			dc,
-			dc.assertOutputContains("console", `Debugger failed to evaluate breakpoint condition "1 + '1'"`),
-			dc.assertStoppedLocation("breakpoint", {
-				line: breakpoint1Line,
-				path: fsPath(flutterHelloWorldMainFile),
-			}),
 			dc.setBreakpointsRequest({
 				breakpoints: [
 					{ condition: "1 == 0", line: breakpoint2Line }, // Miss
@@ -478,6 +473,11 @@ describe(`flutter run debugger (launch on ${flutterTestDeviceId})`, () => {
 				],
 				source: { path: fsPath(flutterHelloWorldMainFile) },
 			}).then(() => dc.startReload()),
+			dc.assertOutputContains("console", `Debugger failed to evaluate breakpoint condition "1 + '1'"`),
+			dc.assertStoppedLocation("breakpoint", {
+				line: breakpoint1Line,
+				path: fsPath(flutterHelloWorldMainFile),
+			}),
 		);
 	});
 
@@ -492,10 +492,6 @@ describe(`flutter run debugger (launch on ${flutterTestDeviceId})`, () => {
 			// https://github.com/dart-lang/webdev/issues/2340
 			await waitAllThrowIfTerminates(
 				dc,
-				dc.assertStoppedLocation("breakpoint", {
-					line: breakpoint2Line,
-					path: fsPath(flutterHelloWorldMainFile),
-				}),
 				dc.setBreakpointsRequest({
 					breakpoints: [
 						{ line: breakpoint2Line },
@@ -503,6 +499,10 @@ describe(`flutter run debugger (launch on ${flutterTestDeviceId})`, () => {
 					],
 					source: { path: fsPath(flutterHelloWorldMainFile) },
 				}).then(() => dc.startReload()),
+				dc.assertStoppedLocation("breakpoint", {
+					line: breakpoint2Line,
+					path: fsPath(flutterHelloWorldMainFile),
+				}),
 			);
 
 			const stack = await dc.getStack();

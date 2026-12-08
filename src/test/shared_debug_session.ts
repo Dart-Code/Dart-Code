@@ -4,25 +4,6 @@ import { DartDebugClient } from "./dart_debug_client";
 import { createDebugClient, startDebugger, terminateAndCleanupDebugClient, waitAllThrowIfTerminates } from "./debug_helpers";
 
 /**
- * Subset of outgoing DAP request fields inspected via `DebugAdapterTracker.onWillReceiveMessage`.
- * Intercepted because shared tests send `setBreakpoints` and `continue` directly on `dc` rather
- * than only through `SharedDebugSession` helpers.
- */
-interface DebugRequestMessage {
-	/** DAP request arguments for commands like `setBreakpoints`. */
-	arguments?: {
-		/** Breakpoint list being applied; empty/omitted clears breakpoints for the source file. */
-		breakpoints?: unknown[];
-		/** Target source descriptor containing the file path for breakpoint requests. */
-		source?: {
-			path?: string;
-		};
-	};
-	/** DAP request command name (such as `"setBreakpoints"` or `"continue"`). */
-	command?: string;
-}
-
-/**
  * Configuration options for {@link SharedDebugSession}.
  */
 export interface SharedDebugSessionOptions {
@@ -54,11 +35,12 @@ export interface SharedDebugSessionOptions {
  *
  * Before each shared test, `options.onClient` is called with a guarded `Proxy<DartDebugClient>`
  * (overwriting the suite's `dc` variable so the raw client is never in scope inside shared tests).
- * The proxy implements `dc.startReload()` and `dc.reloadToBreakpoint()`, awaits any settled or
- * unpaused in-flight hot reload before subsequent `setBreakpointsRequest()` or `hotReload()`
- * calls, tracks test-added event listeners so `afterEach` removes leftovers, and throws if a test
- * accidentally calls lifecycle methods like `start()`, `launch()`, `hitBreakpoint()`, or
- * `terminateRequest()`.
+ * The proxy implements `dc.startReload()` and `dc.reloadToBreakpoint()`, tracks touched breakpoint
+ * files (`setBreakpointsRequest`) and resume calls (`resume` / `continueRequest`), awaits any
+ * settled or unpaused in-flight hot reload before subsequent `setBreakpointsRequest()` or
+ * `hotReload()` calls, tracks test-added event listeners so `afterEach` removes leftovers, and
+ * throws if a test accidentally calls lifecycle methods like `start()`, `launch()`,
+ * `hitBreakpoint()`, or `terminateRequest()`.
  *
  * The session launches lazily on the first shared test, resets state between passing tests by
  * removing test-added listeners, clearing breakpoints, and resuming (plus awaiting any pending
@@ -66,7 +48,21 @@ export interface SharedDebugSessionOptions {
  * (`state === undefined`), or errors during cleanup.
  */
 export class SharedDebugSession {
-	/** Lifecycle/launch/teardown methods on `DartDebugClient` disallowed inside shared tests. */
+	/**
+	 * Lifecycle methods on `DartDebugClient` that must not be called inside shared tests:
+	 * - Launch/startup/configuration methods (`start`, `initializeRequest`, `launch`, `launchRequest`,
+	 *   `attachRequest`, `configurationSequence`, `configurationDoneRequest`,
+	 *   `setBreakpointWithoutHitting`): the shared session is already launched and configured once by
+	 *   `SharedDebugSession`, so calling these again would conflict with the live session, hang waiting
+	 *   for one-time startup events like `initialized`, or mask that a test requires its own launch
+	 *   configuration.
+	 * - Teardown methods (`terminateRequest`, `disconnectRequest`, `stop`, `stopAdapter`): stopping the
+	 *   adapter from inside a test would kill the shared session for subsequent tests (tests verifying
+	 *   shutdown or termination behavior should remain standalone `it(...)` tests).
+	 *
+	 * `hitBreakpoint` is guarded separately in {@link createClientProxy} with a tailored message
+	 * directing callers to `dc.reloadToBreakpoint()`.
+	 */
 	private static readonly disallowedClientMethods = new Set<PropertyKey>([
 		"attachRequest",
 		"configurationDoneRequest",
@@ -158,11 +154,18 @@ export class SharedDebugSession {
 					return () => this.startReload(target);
 				if (prop === "reloadToBreakpoint")
 					return (expectedLocation: { line: number; path: string }) => this.reloadToBreakpoint(target, expectedLocation);
-				if (prop === "setBreakpointsRequest") {
-					return async (args: Parameters<DartDebugClient["setBreakpointsRequest"]>[0]) => {
-						if (!this.isPaused && this.pendingReload)
-							await this.awaitPendingReload(target);
-						return target.setBreakpointsRequest(args);
+				if (prop === "setBreakpointsRequest")
+					return (args: Parameters<DartDebugClient["setBreakpointsRequest"]>[0]) => this.setBreakpoints(target, args);
+				if (prop === "resume") {
+					return () => {
+						this.isPaused = false;
+						return target.resume();
+					};
+				}
+				if (prop === "continueRequest") {
+					return (args: Parameters<DartDebugClient["continueRequest"]>[0]) => {
+						this.isPaused = false;
+						return target.continueRequest(args);
 					};
 				}
 				if (prop === "hotReload") {
@@ -235,6 +238,31 @@ export class SharedDebugSession {
 	}
 
 	/**
+	 * Awaits any unpaused in-flight reload, records whether `args.source.path` now has breakpoints
+	 * so `afterEach` can clear them, and forwards `setBreakpointsRequest` to `client`.
+	 *
+	 * @param client Underlying shared debug client.
+	 * @param args DAP `setBreakpoints` arguments.
+	 * @returns DAP `setBreakpoints` response promise.
+	 */
+	private async setBreakpoints(
+		client: DartDebugClient,
+		args: Parameters<DartDebugClient["setBreakpointsRequest"]>[0],
+	): ReturnType<DartDebugClient["setBreakpointsRequest"]> {
+		if (!this.isPaused && this.pendingReload)
+			await this.awaitPendingReload(client);
+
+		if (args.source.path) {
+			if (args.breakpoints?.length || args.lines?.length)
+				this.breakpointFiles.add(args.source.path);
+			else
+				this.breakpointFiles.delete(args.source.path);
+		}
+
+		return client.setBreakpointsRequest(args);
+	}
+
+	/**
 	 * Sets a single breakpoint, triggers a hot reload, and waits until that breakpoint is hit.
 	 *
 	 * @param client Underlying shared debug client backing the active proxy.
@@ -244,13 +272,10 @@ export class SharedDebugSession {
 		if (this.client !== client || client.hasTerminated)
 			throw new Error("Shared debug session is no longer active.");
 
-		if (!this.isPaused && this.pendingReload)
-			await this.awaitPendingReload(client);
-
 		await waitAllThrowIfTerminates(
 			client,
 			client.assertStoppedLocation("breakpoint", expectedLocation),
-			client.setBreakpointsRequest({
+			this.setBreakpoints(client, {
 				breakpoints: [{ line: expectedLocation.line }],
 				source: { path: expectedLocation.path },
 			}).then(() => this.startReload(client)),
@@ -304,7 +329,7 @@ export class SharedDebugSession {
 	}
 
 	/**
-	 * Subscribes to DAP events and outgoing client requests on `client` to track paused state and breakpoints.
+	 * Subscribes to DAP lifecycle events on `client` to track paused state and unexpected termination.
 	 *
 	 * @param client Newly created raw shared debug client.
 	 */
@@ -318,18 +343,6 @@ export class SharedDebugSession {
 		client.on("terminated", () => {
 			if (this.client === client)
 				this.resetState();
-		});
-		// Inspect outgoing requests so tests calling dc.setBreakpointsRequest/dc.resume directly stay tracked.
-		client.currentTrackers.push({
-			onWillReceiveMessage: (message: DebugRequestMessage) => {
-				if (message.command === "setBreakpoints" && message.arguments?.source?.path) {
-					if (message.arguments.breakpoints?.length)
-						this.breakpointFiles.add(message.arguments.source.path);
-					else
-						this.breakpointFiles.delete(message.arguments.source.path);
-				} else if (message.command === "continue")
-					this.isPaused = false;
-			},
 		});
 	}
 
