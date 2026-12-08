@@ -19,6 +19,7 @@ export class PubStatusManager implements IAmDisposable {
 	private readonly disposables: IAmDisposable[] = [];
 	private isDisposed = false;
 	private isFetchingPackages = false;
+	private fetchResetTimer: NodeJS.Timeout | undefined;
 	private runPubGetDelayTimer: NodeJS.Timeout | undefined;
 	private saveReasonResetTimer: NodeJS.Timeout | undefined;
 
@@ -158,7 +159,15 @@ export class PubStatusManager implements IAmDisposable {
 		this.isFetchingPackages = true;
 		// VS Code will hide any prompt after 10seconds, so if the user didn't respond within 10s we assume this prompt is not
 		// going to be responded to and should clear the flag to avoid run-pub-get-on-save not working.
-		setTimeout(() => this.isFetchingPackages = false, tenSecondsInMs).unref();
+		// Clear any pending reset from a previous fetch so it cannot clear the flag
+		// while this fetch is still running.
+		if (this.fetchResetTimer)
+			clearTimeout(this.fetchResetTimer);
+		this.fetchResetTimer = setTimeout(() => {
+			this.fetchResetTimer = undefined;
+			this.isFetchingPackages = false;
+		}, tenSecondsInMs);
+		this.fetchResetTimer.unref();
 
 		try {
 			const forcePrompt = options?.alwaysPrompt;
@@ -219,6 +228,8 @@ export class PubStatusManager implements IAmDisposable {
 
 	public dispose() {
 		this.isDisposed = true;
+		if (this.fetchResetTimer)
+			clearTimeout(this.fetchResetTimer);
 		if (this.runPubGetDelayTimer)
 			clearTimeout(this.runPubGetDelayTimer);
 		if (this.saveReasonResetTimer)

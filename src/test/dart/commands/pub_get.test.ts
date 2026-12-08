@@ -3,6 +3,7 @@ import * as path from "path";
 import * as sinon from "sinon";
 import * as vs from "vscode";
 import { fsPath } from "../../../shared/utils/fs";
+import { ChildProcessSpawnStub } from "../../mocks/child_process_spawn_stub";
 import { activate, defer, delay, helloWorldFolder, helloWorldPubspec, openFile, privateApi, sb, setConfigForTest, setTestContent, waitForResult } from "../../helpers";
 
 describe("pub get", () => {
@@ -130,13 +131,15 @@ describe("pub get", () => {
 	});
 
 	describe("pubspec create and delete", () => {
-		const pubspecContents = "name: temp_pubspec_project\nenvironment:\n  sdk: ^3.0.0\n";
+		function pubspecContents(name: string): string {
+			return `name: ${name}\nenvironment:\n  sdk: ^3.0.0\ndependencies:\n  meta: any\n`;
+		}
 
-		async function writePubspec(dir: string): Promise<vs.Uri> {
+		async function writePubspec(dir: string, name = "temp_pubspec_project"): Promise<vs.Uri> {
 			const folderUri = vs.Uri.file(dir);
 			await vs.workspace.fs.createDirectory(folderUri);
 			const pubspecUri = vs.Uri.file(path.join(dir, "pubspec.yaml"));
-			await vs.workspace.fs.writeFile(pubspecUri, Buffer.from(pubspecContents));
+			await vs.workspace.fs.writeFile(pubspecUri, Buffer.from(pubspecContents(name)));
 			return pubspecUri;
 		}
 
@@ -159,6 +162,46 @@ describe("pub get", () => {
 			// Give any (incorrectly) scheduled debounce time to fire.
 			await delay(1500);
 			assert.ok(fetchPackagesOrPrompt.notCalled);
+		});
+
+		it("invalidates the cached project list when a pubspec is created", async () => {
+			sb.stub(vs.window, "showInformationMessage").resolves(undefined);
+			ChildProcessSpawnStub.dartOrFlutterPub();
+			const infoLogs = sb.spy(privateApi.logger, "info");
+
+			// Populate the project folder cache before the new projects exist.
+			await privateApi.pubStatusManager.fetchPackagesOrPrompt(undefined, { alwaysPrompt: true });
+			infoLogs.resetHistory();
+
+			const dirA = path.join(fsPath(helloWorldFolder), "cache_invalidation_a");
+			const dirB = path.join(fsPath(helloWorldFolder), "cache_invalidation_b");
+			defer("Remove cache test projects", async () => {
+				await vs.workspace.fs.delete(vs.Uri.file(dirA), { recursive: true });
+				await vs.workspace.fs.delete(vs.Uri.file(dirB), { recursive: true });
+			});
+
+			await writePubspec(dirA, "cache_invalidation_a");
+			await writePubspec(dirB, "cache_invalidation_b");
+
+			// The watcher clears the cache and schedules a debounced fetch. The
+			// "Found pub status" log lists every project requiring pub, so it
+			// proves the fresh scan discovered the newly created projects.
+			await waitForResult(() => infoLogs.getCalls().some((call) => {
+				const message = String(call.args[0]);
+				return message.includes("Found pub status for") && message.includes("cache_invalidation_a") && message.includes("cache_invalidation_b");
+			}), "Project status log did not include the new projects", 15000);
+		});
+
+		it("coalesces rapid pubspec changes into a single debounced fetch", async () => {
+			const fetchPackagesOrPrompt = sb.stub(privateApi.pubStatusManager, "fetchPackagesOrPrompt").resolves();
+
+			privateApi.pubStatusManager.handlePubspecChange(helloWorldPubspec);
+			privateApi.pubStatusManager.handlePubspecChange(helloWorldPubspec);
+			privateApi.pubStatusManager.handlePubspecChange(helloWorldPubspec);
+
+			// The debounce is 1s for non-editor events; allow time for it to fire.
+			await delay(1600);
+			assert.ok(fetchPackagesOrPrompt.calledOnce);
 		});
 
 		describe("ignored folders", () => {
