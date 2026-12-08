@@ -396,13 +396,11 @@ describe("dart test debugger", () => {
 		const outline = await getExpectedOutline(doc);
 		visitor.visit(outline);
 
-		// Re-run each test.
-		for (const test of visitor.tests.filter((t) => !t.isGroup)) {
-			const execInfo = testUtils.getTestExecutionInfo(fsPath(helloWorldTestDupeNameFile), [testUtils.getTestSelectionForOutline(test)], true);
-			await runWithoutDebugging(execInfo.programUri, execInfo.args);
-		}
-		checkResults(`After running tests`);
-		// Re-run each group.
+		// Re-run each group. Group runs emit events for every descendant test,
+		// so they exercise the same same-name merge and node-update paths as
+		// running each test individually would, without a `dart test` launch
+		// per node. Per-test line selection remains covered by the CodeLens
+		// tests. See https://github.com/Dart-Code/Dart-Code/issues/6543.
 		for (const group of visitor.tests.filter((t) => t.isGroup)) {
 			const execInfo = testUtils.getTestExecutionInfo(fsPath(helloWorldTestDupeNameFile), [testUtils.getTestSelectionForOutline(group)], true);
 			await runWithoutDebugging(execInfo.programUri, execInfo.args);
