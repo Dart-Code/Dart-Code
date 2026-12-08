@@ -11,6 +11,7 @@ import { dartVMPath, ExtensionRestartReason, getServerStartReason } from "../../
 import { LogCategory } from "../../../../../src/shared/enums";
 import { DartSdks, Logger, SpawnedProcess } from "../../../../../src/shared/interfaces";
 import { CategoryLogger } from "../../../../../src/shared/logging";
+import { safeKill } from "../../../../../src/shared/processes";
 import { DartToolingDaemon } from "../../../../../src/shared/services/tooling_daemon";
 import { fsPath } from "../../../../../src/shared/utils/fs";
 import { AnalyzerUpdateDiagnosticInformationFeature } from "../../../../../src/shared/vscode/analyzer_update_diagnostic_information";
@@ -770,8 +771,8 @@ export class LspAnalyzer extends Analyzer {
 	 * 3s kill occurs. Shutdown should await this.
 	 */
 	public handleDisposeCleanup(process: SpawnedProcess): Promise<void> {
-		if (process.exitCode !== null || process.signalCode !== null) {
-			return Promise.resolve(); // Already exited, so exit won't fire.
+		if (process.exitCode !== null || process.signalCode !== null || !process.pid || process.pid <= 0) {
+			return Promise.resolve(); // Already exited or never spawned, so exit won't fire.
 		}
 
 		return new Promise((resolve) => {
@@ -783,7 +784,7 @@ export class LspAnalyzer extends Analyzer {
 
 			// 2. A 3s timer to kill the server if it did not shutdown in time.
 			const timer = setTimeout(() => {
-				process.kill();
+				safeKill(process);
 				resolve();
 			}, 3000);
 		});

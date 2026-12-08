@@ -4,6 +4,7 @@ import { LogCategory } from "../../../../../src/shared/enums";
 import { Logger } from "../../../../../src/shared/interfaces";
 import { logProcess } from "../../../../../src/shared/logging";
 import { BufferedLogger } from "../../../../../src/shared/utils";
+import { safeKill } from "../../../../../src/shared/processes";
 import { withProgressIfSlow } from "../../../../../src/shared/vscode/progress";
 import * as channels from "../commands/channels";
 import { ringLog } from "../extension";
@@ -50,7 +51,7 @@ function runFlutterHelp(logger: Logger, flutterScript: string, cancellationToken
 
 	cancellationToken.onCancellationRequested(() => {
 		logger.info(`User canceled!`);
-		proc.kill();
+		safeKill(proc);
 	});
 	// Log to a buffer so we can write it only if the process fails.
 	const outputLog = new BufferedLogger();

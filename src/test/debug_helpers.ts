@@ -9,6 +9,7 @@ import { DartVsCodeLaunchArgs } from "../shared/debugging/interfaces";
 import { DebuggerType, LogCategory, VmServiceExtension } from "../shared/enums";
 import { SpawnedProcess } from "../shared/interfaces";
 import { logProcess } from "../shared/logging";
+import { safeKill } from "../shared/processes";
 import { escapeRegExp, withTimeout } from "../shared/utils";
 import { fsPath } from "../shared/utils/fs";
 import { TestOutlineInfo, TestOutlineVisitor } from "../shared/utils/outline";
@@ -369,7 +370,7 @@ export function spawnDartProcessPaused(program: Uri, cwd: Uri, ...vmArgs: string
 	const dartProcess = new DartProcess(process);
 	defer("Kill spawned Dart process", () => {
 		if (!dartProcess.hasExited)
-			dartProcess.process.kill();
+			safeKill(dartProcess.process);
 	});
 	return dartProcess;
 }
@@ -393,7 +394,7 @@ export async function spawnFlutterProcess(script: string | Uri): Promise<DartPro
 		// TODO: This may not be terminating correctly, as it may terminate the
 		// shell process and not the child processes.
 		if (!flutterProcess.hasExited)
-			flutterProcess.process.kill();
+			safeKill(flutterProcess.process);
 	});
 	return flutterProcess;
 }

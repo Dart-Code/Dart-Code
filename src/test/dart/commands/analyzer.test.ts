@@ -895,6 +895,7 @@ describe("analyzer", () => {
 			let exitCb: (() => void) | undefined;
 			const exitingProc = {
 				exitCode: null,
+				pid: 1234,
 				signalCode: null,
 				once: (_event: string, cb: () => void) => { exitCb = cb; },
 				kill: sb.spy(),
@@ -911,6 +912,7 @@ describe("analyzer", () => {
 			try {
 				const hungProc = {
 					exitCode: null,
+					pid: 1234,
 					signalCode: null,
 					once: () => undefined,
 					kill: sb.spy(),
@@ -922,6 +924,20 @@ describe("analyzer", () => {
 			} finally {
 				clock.restore();
 			}
+		});
+
+		it("handleDisposeCleanup resolves immediately without killing when process has no PID", async () => {
+			const unspawnedProc = {
+				exitCode: null,
+				pid: undefined,
+				signalCode: null,
+				once: () => undefined,
+				kill: sb.spy(),
+			};
+
+			await privateApi.analyzer.handleDisposeCleanup(unspawnedProc as unknown as SpawnedProcess);
+
+			assert.ok(unspawnedProc.kill.notCalled);
 		});
 
 		it("restarting the analysis server while it is unresponsive to shutdown does not show 'Connection to server got closed' error toast", async () => {

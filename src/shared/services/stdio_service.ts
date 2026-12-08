@@ -1,6 +1,6 @@
 import * as fs from "fs";
 import { IAmDisposable, IAmDisposableAsync, Logger, SpawnedProcess } from "../interfaces";
-import { safeSpawn } from "../processes";
+import { safeKill, safeSpawn } from "../processes";
 import { Request, UnknownResponse } from "../services/interfaces";
 import { disposeAllAsync, PromiseCompleter, PromiseOr } from "../utils";
 
@@ -365,6 +365,8 @@ export abstract class StdIOService<T> implements IAmDisposable {
 
 		this.logTraffic(`Process ${this.description} is being disposed`);
 		for (const pid of this.additionalPidsToTerminate) {
+			if (!pid || pid <= 0)
+				continue;
 			try {
 				this.logTraffic(`Process ${this.description} is terminating process ${pid}`);
 				process.kill(pid);
@@ -375,14 +377,19 @@ export abstract class StdIOService<T> implements IAmDisposable {
 		}
 		this.additionalPidsToTerminate.length = 0;
 		try {
-			if (!this.processExited && this.process && !this.process.killed) {
+			// Guard on a valid PID before calling kill() via safeKill() to avoid a Node.js v22.x bug
+			// (present in Antigravity 1.23.2 / Node.js v22.21.1) where killing a failed spawn can
+			// invoke kill(0, SIGTERM) and terminate the whole process group (nodejs/node#65052).
+			if (!this.processExited && this.process?.pid && this.process.pid > 0 && !this.process.killed) {
 				this.logTraffic(`Process ${this.description} is terminating the main process`);
-				this.process.kill();
+				safeKill(this.process);
 			} else {
 				if (this.processExited) {
 					this.logTraffic(`Process ${this.description} skipped terminating because it had already exited`);
 				} else if (!this.process) {
 					this.logTraffic(`Process ${this.description} skipped terminating because there is no process`);
+				} else if (!this.process.pid || this.process.pid <= 0) {
+					this.logTraffic(`Process ${this.description} skipped terminating because it has no valid PID`);
 				} else if (this.process?.killed) {
 					this.logTraffic(`Process ${this.description} skipped terminating because it was already killed`);
 				} else {

@@ -5,10 +5,10 @@ import { SpawnedProcess } from "../../../shared/interfaces";
 import { sb } from "../../helpers";
 import { FakeProcessStdIOService } from "../../mocks/fake_stdio_service";
 
-function createFakeSpawnedProcess(): SpawnedProcess {
+function createFakeSpawnedProcess(options?: { pid?: number }): SpawnedProcess {
 	let killed = false;
 	return Object.assign(new EventEmitter(), {
-		pid: 9999,
+		pid: options ? options.pid : 9999,
 		exitCode: null,
 		signalCode: null,
 		get killed() { return killed; },
@@ -182,5 +182,27 @@ describe("stdio_service", () => {
 
 		service2.callSendMessage(`{"id":"2"}\r\n`);
 		assert.equal(writeSpy2.notCalled, true);
+	});
+
+	it("skips proc.kill() on dispose when process has no valid PID", async () => {
+		for (const pid of [undefined, 0, -1]) {
+			const proc = createFakeSpawnedProcess({ pid });
+			const killSpy = sb.spy(proc, "kill");
+			const invalidService = new FakeProcessStdIOService<unknown>(true);
+			invalidService.attachFakeProcess(proc);
+
+			await invalidService.dispose();
+
+			assert.equal(killSpy.called, false, `Expected kill() not to be called for pid ${pid}`);
+		}
+
+		const validProc = createFakeSpawnedProcess({ pid: 1234 });
+		const validKillSpy = sb.spy(validProc, "kill");
+		const validService = new FakeProcessStdIOService<unknown>(true);
+		validService.attachFakeProcess(validProc);
+
+		await validService.dispose();
+
+		assert.equal(validKillSpy.calledOnce, true);
 	});
 });
