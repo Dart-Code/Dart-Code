@@ -4,11 +4,12 @@ import * as fs from "fs";
 import * as path from "path";
 import { PassThrough } from "stream";
 import { isWin } from "../../../shared/constants";
-import { SpawnedProcess } from "../../../shared/interfaces";
+import { EventEmitter as SharedEventEmitter } from "../../../shared/events";
+import { CancellationToken, SpawnedProcess } from "../../../shared/interfaces";
 import { nullLogger } from "../../../shared/logging";
-import { runProcess, safeSpawn } from "../../../shared/processes";
+import { runProcess, safeKill, safeSpawn } from "../../../shared/processes";
 import { mkDirRecursive } from "../../../shared/utils/fs";
-import { customScriptExt, defer, getRandomTempFolder } from "../../helpers";
+import { customScriptExt, defer, getRandomTempFolder, sb } from "../../helpers";
 
 const tempFolder = getRandomTempFolder();
 
@@ -122,5 +123,63 @@ describe("runProcess", () => {
 		});
 
 		await assert.rejects(resultPromise, /ENOENT/);
+	});
+
+	it("does not call proc.kill on cancellation when process has no PID", async () => {
+		const killSpy = sb.spy(() => false);
+		const fakeProc = Object.assign(new EventEmitter(), {
+			kill: killSpy,
+			pid: undefined,
+			stderr: new PassThrough(),
+			stdin: new PassThrough(),
+			stdout: new PassThrough(),
+		}) as unknown as SpawnedProcess;
+
+		const cancelEmitter = new SharedEventEmitter<void>();
+		const cancellationToken: CancellationToken = {
+			isCancellationRequested: false,
+			onCancellationRequested: cancelEmitter.event,
+		};
+
+		const resultPromise = runProcess(
+			nullLogger,
+			"missing",
+			[],
+			undefined,
+			undefined,
+			() => fakeProc,
+			cancellationToken,
+		);
+
+		cancellationToken.isCancellationRequested = true;
+		cancelEmitter.fire();
+		assert.equal(killSpy.called, false);
+
+		fakeProc.emit("error", new Error("spawn missing ENOENT"));
+		await assert.rejects(resultPromise, /ENOENT/);
+	});
+});
+
+describe("safeKill", () => {
+	it("returns false and does not call kill when process or PID is missing or non-positive", () => {
+		assert.equal(safeKill(undefined), false);
+
+		for (const pid of [undefined, 0, -1]) {
+			const kill = sb.spy(() => true);
+			assert.equal(safeKill({ pid, kill }), false);
+			assert.equal(kill.called, false);
+		}
+	});
+
+	it("calls proc.kill() without arguments when signal is omitted and PID is positive", () => {
+		const kill = sb.spy(() => true);
+		assert.equal(safeKill({ pid: 1234, kill }), true);
+		assert.equal(kill.calledOnceWithExactly(), true);
+	});
+
+	it("forwards signal to proc.kill() when PID is positive", () => {
+		const kill = sb.spy((_signal?: NodeJS.Signals | number) => false);
+		assert.equal(safeKill({ pid: 1234, kill }, "SIGKILL"), false);
+		assert.equal(kill.calledOnceWithExactly("SIGKILL"), true);
 	});
 });

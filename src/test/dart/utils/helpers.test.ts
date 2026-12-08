@@ -418,6 +418,19 @@ describe("killProcessTree", () => {
 
 		assert.equal(fakeProc.kill.calledOnce, true);
 	});
+
+	it("returns without calling proc.kill when process has no PID", async () => {
+		const fakeProc = Object.assign(new EventEmitter(), {
+			exitCode: null as number | null,
+			kill: sb.spy(),
+			pid: undefined,
+			signalCode: null as NodeJS.Signals | null,
+		});
+
+		await killProcessTree(fakeProc as unknown as ChildProcess);
+
+		assert.equal(fakeProc.kill.called, false);
+	});
 });
 
 describe("shouldDeleteTestLog", () => {

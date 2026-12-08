@@ -19,6 +19,7 @@ import net = require('net');
 import { ProtocolClient } from '@vscode/debugadapter-testsupport/lib/protocolClient';
 import { DebugProtocol } from '@vscode/debugprotocol';
 import { URI } from 'vscode-uri';
+import { safeKill } from '../shared/processes';
 import { currentTestName, logger } from './helpers';
 
 export interface ILocation {
@@ -162,7 +163,7 @@ export class DebugClient extends ProtocolClient {
 		this._isStopping = true;
 		if (this._adapterProcess) {
 			if (this._adapterProcess.exitCode === null && this._adapterProcess.signalCode === null)
-				this._adapterProcess.kill();
+				safeKill(this._adapterProcess);
 			this._adapterProcess = undefined;
 		}
 		if (this._socket) {

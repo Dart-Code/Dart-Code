@@ -25,6 +25,32 @@ export function safeSpawn(workingDirectory: string | undefined, binPath: string,
 	return child_process.spawn(binPath, args, { cwd: workingDirectory, env: customEnv }) satisfies SpawnedProcess;
 }
 
+/**
+ * Safely sends a signal to a spawned child process, skipping the call if the
+ * process never started (has no valid PID).
+ *
+ * In Node.js v22.x (bundled in Antigravity 1.23.2 / VS Code 1.107.0 / Electron
+ * 39.2.3, which uses Node.js v22.21.1), calling `ChildProcess.kill()` after a
+ * synchronous spawn failure such as `ENOENT` (before the async `error` event
+ * closes the handle) passes an uninitialized `pid` to `uv_process_kill()` /
+ * `kill(2)`. When that uninitialized memory happens to be `0` (or `-1`), POSIX
+ * `kill()` signals the caller's entire process group (or all user processes),
+ * terminating the extension host and test runner.
+ *
+ * `proc.pid` is synchronously assigned a positive integer when `uv_spawn()`
+ * succeeds and left `undefined` on synchronous spawn failure.
+ *
+ * See https://github.com/nodejs/node/issues/65052 and
+ * https://github.com/nodejs/node/issues/67465 (fixed in Node.js v24.x via
+ * https://github.com/nodejs/node/pull/65054, not backported to v22.x).
+ */
+export function safeKill(proc: Pick<child_process.ChildProcess, "pid" | "kill"> | undefined, signal?: NodeJS.Signals | number): boolean {
+	if (!proc?.pid || proc.pid <= 0)
+		return false;
+
+	return signal === undefined ? proc.kill() : proc.kill(signal);
+}
+
 export function quoteAndEscapeArg(arg: string) {
 	// Spawning processes on Windows with funny symbols in the path requires quoting. However if you quote an
 	// executable with a space in its path and an argument also has a space, you have to then quote _all_ of the
@@ -48,7 +74,7 @@ export function runProcess(logger: Logger, binPath: string, args: string[], work
 	return new Promise<RunProcessResult>((resolve, reject) => {
 		logger.info(`Spawning ${binPath} with args ${JSON.stringify(args)} in ${workingDirectory} with env ${JSON.stringify(env)}`);
 		const proc = spawn(workingDirectory, binPath, args, env);
-		cancellationToken?.onCancellationRequested(() => proc.kill());
+		cancellationToken?.onCancellationRequested(() => safeKill(proc));
 		logProcess(logger, LogCategory.CommandProcesses, proc);
 
 		const out: string[] = [];

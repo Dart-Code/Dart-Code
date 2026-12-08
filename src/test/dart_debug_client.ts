@@ -6,6 +6,7 @@ import { DebugAdapterTracker, DebugAdapterTrackerFactory, DebugSession, DebugSes
 import { isWin } from "../shared/constants";
 import { DartVsCodeLaunchArgs } from "../shared/debugging/interfaces";
 import { DebuggerType } from "../shared/enums";
+import { safeKill } from "../shared/processes";
 import { TestSessionCoordinator } from "../shared/test/coordinator";
 import { Notification, Test, TestDoneNotification, TestStartNotification } from "../shared/test_protocol";
 import { withTimeout } from "../shared/utils";
@@ -66,10 +67,11 @@ export async function killProcessTree(proc: ChildProcess, options: KillProcessTr
 	if (hasProcessExited(proc) && !hasLiveProcessGroup)
 		return;
 
-	if (!pid) {
-		try {
-			proc.kill();
-		} catch { }
+	if (!pid || pid <= 0) {
+		// Do not call proc.kill() when there is no valid PID; on Node.js v22.x
+		// (e.g. Antigravity 1.23.2 / Node.js v22.21.1), killing a failed spawn can
+		// pass an uninitialized pid (such as 0) to kill(2) and signal the caller's
+		// own process group (https://github.com/nodejs/node/issues/65052).
 		return;
 	}
 
@@ -98,7 +100,7 @@ export async function killProcessTree(proc: ChildProcess, options: KillProcessTr
 		}
 		if (!hasProcessExited(proc)) {
 			try {
-				proc.kill();
+				safeKill(proc);
 			} catch { }
 		}
 		try {
@@ -116,7 +118,7 @@ export async function killProcessTree(proc: ChildProcess, options: KillProcessTr
 		} catch {
 			if (!hasProcessExited(proc)) {
 				try {
-					proc.kill(signal);
+					safeKill(proc, signal);
 				} catch { }
 			}
 		}
