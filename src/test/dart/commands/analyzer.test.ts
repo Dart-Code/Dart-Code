@@ -246,7 +246,8 @@ describe("analyzer", () => {
 		it("attaches triggerSuggest command to completion items that require re-triggering", async () => {
 			const middleware = getMiddleware();
 			const doc = await vs.workspace.openTextDocument(helloWorldMainFile);
-			const pos = new vs.Position(0, 0);
+			// Line 2 is blank so getWordRangeAtPosition returns undefined, covering the no-prefix path.
+			const pos = new vs.Position(2, 0);
 			const context: vs.CompletionContext = { triggerKind: vs.CompletionTriggerKind.Invoke, triggerCharacter: undefined };
 
 			const importItem = new vs.CompletionItem("import '';");

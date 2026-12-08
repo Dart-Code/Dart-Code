@@ -70,7 +70,7 @@ export const helloWorldCreateMethodClassBFile = vs.Uri.file(path.join(fsPath(hel
 export const emptyFile = vs.Uri.file(path.join(fsPath(helloWorldFolder), "lib/empty.dart"));
 export const missingFile = vs.Uri.file(path.join(fsPath(helloWorldFolder), "lib/missing.dart"));
 export const emptyFileInExcludedBySettingFolder = vs.Uri.file(path.join(fsPath(helloWorldFolder), "lib/excluded_by_setting/empty.dart"));
-export const helloWorldCompletionFile = vs.Uri.file(path.join(fsPath(helloWorldFolder), "lib/completion.dart"));
+
 export const helloWorldDeferredScriptFile = vs.Uri.file(path.join(fsPath(helloWorldFolder), "lib/deferred_script.dart"));
 export const helloWorldPartWrapperFile = vs.Uri.file(path.join(fsPath(helloWorldFolder), "lib/part_wrapper.dart"));
 export const helloWorldPartFile = vs.Uri.file(path.join(fsPath(helloWorldFolder), "lib/part.dart"));
@@ -1069,35 +1069,25 @@ export function checkCurrentEditorSelectionIsPosition(expectedUri: vs.Uri, expec
 		&& editor.selection.end.character === expectedPosition.character;
 }
 
-export function snippetValue(text: string | vs.SnippetString | undefined) {
-	return !text || typeof text === "string" ? text : text.value;
-}
-
 export async function getCompletionsAt(
 	searchText: string,
-	{ triggerCharacter, resolveCount = 1, requireComplete = false }: { triggerCharacter?: string, resolveCount?: number, requireComplete?: boolean } = {},
+	{ triggerCharacter, resolveCount = 1 }: { triggerCharacter?: string, resolveCount?: number } = {},
 ): Promise<vs.CompletionItem[]> {
 	const position = positionOf(searchText);
 	let results: vs.CompletionList | undefined;
-	// If we require complete, keep going until isIncomplete=false *and* there are some results (because VS code drops isIncomplete for empty results).
-	let remainingTries = 10;
-	while (!results || (requireComplete && (results.isIncomplete || results.items.length === 0))) {
-		if (results) {
-			// When we're calling a subsequent time, add a delay.
-			await delay(100);
-		}
+	// Retry a few times if the provider returns nothing while the analysis
+	// server is still starting up.
+	for (let remainingTries = 10; !results && remainingTries > 0; remainingTries--) {
 		results = await vs.commands.executeCommand<vs.CompletionList>("vscode.executeCompletionItemProvider", currentDoc().uri, position, triggerCharacter, resolveCount);
-		if (--remainingTries <= 0)
-			break;
 	}
-	return results.items;
+	return results!.items;
 }
 
 export async function getSnippetCompletionsAt(
 	searchText: string,
-	{ triggerCharacter, resolveCount = 1, requireComplete = false }: { triggerCharacter?: string, resolveCount?: number, requireComplete?: boolean } = {},
+	{ triggerCharacter, resolveCount = 1 }: { triggerCharacter?: string, resolveCount?: number } = {},
 ): Promise<vs.CompletionItem[]> {
-	const completions = await getCompletionsAt(searchText, { triggerCharacter, resolveCount, requireComplete });
+	const completions = await getCompletionsAt(searchText, { triggerCharacter, resolveCount });
 	return completions.filter((c) => c.kind === vs.CompletionItemKind.Snippet);
 }
 
@@ -1146,7 +1136,7 @@ export function ensureCompletion(items: vs.CompletionItem[], kind: vs.Completion
 	return completion;
 }
 
-export function completionLabel(completion: vs.CompletionItem): string {
+function completionLabel(completion: vs.CompletionItem): string {
 	const label = completion.label;
 	return typeof label === "string"
 		? label
@@ -1164,7 +1154,7 @@ export function ensureSnippet(items: vs.CompletionItem[], label: string, filterT
 	ensureCompletion(items, vs.CompletionItemKind.Snippet, label, filterText, documentation);
 }
 
-export function ensureNoCompletion(items: vs.CompletionItem[], kind: vs.CompletionItemKind | vs.CompletionItemKind[], label: string): void {
+function ensureNoCompletion(items: vs.CompletionItem[], kind: vs.CompletionItemKind | vs.CompletionItemKind[], label: string): void {
 	const kinds = Array.isArray(kind) ? kind : [kind];
 	const completion = items.find((item) =>
 		(item.label === label || item.filterText === label)

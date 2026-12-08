@@ -1,9 +1,9 @@
 import { strict as assert } from "assert";
 import * as vs from "vscode";
-import { acceptFirstSuggestion, activate, ensureCompletion, ensureInsertReplaceRanges as ensureRanges, ensureTestContent, ensureTestContentWithSelection, everythingFile, getCompletionsAt, helloWorldCompletionFile, helloWorldPartFile, helloWorldPartWrapperFile, openFile, privateApi, rangeOf, select, setTestContent } from "../../helpers";
+import { acceptFirstSuggestion, activate, ensureCompletion, ensureInsertReplaceRanges as ensureRanges, ensureTestContent, ensureTestContentWithSelection, everythingFile, getCompletionsAt, helloWorldPartFile, helloWorldPartWrapperFile, openFile, privateApi, rangeOf, select, setTestContent } from "../../helpers";
 
 describe("completion_item_provider", () => {
-	beforeEach("activate helloWorldCompletionFile", () => activate(helloWorldCompletionFile));
+	beforeEach("activate", () => activate());
 
 	// Completion item kinds, labels, snippets, filtering, ranking and
 	// auto-import details are all produced by the analysis server and are
@@ -26,8 +26,6 @@ describe("completion_item_provider", () => {
 		assert.notEqual(cl.preselect, true);
 		ensureRanges(cl.range, "|ret|urn str", "|return| str");
 	});
-
-	it.skip("sorts completions by relevance");
 
 	it("inserts full text for overrides", async function () {
 		if (privateApi.dartCapabilities.hasOverrideCompletionIssue)
