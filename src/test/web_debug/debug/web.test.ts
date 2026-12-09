@@ -188,7 +188,13 @@ describe("web debugger", () => {
 	});
 
 	describe("can evaluate at breakpoint", () => {
-		it("simple expressions", async () => {
+		// A single debug session evaluates several expressions: a literal, a
+		// complex expression, and one returning an object (to check
+		// variablesReference). Broader expression/scope/frame coverage lives
+		// upstream in dwds (dwds_test_common evaluate.dart) — each additional
+		// session here costs a full web debug launch. See
+		// https://github.com/Dart-Code/Dart-Code/issues/6544.
+		it("evaluates expressions", async () => {
 			await openFile(webHelloWorldMainFile);
 			const config = await startDebugger(dc, webHelloWorldIndexFile);
 			await waitAllThrowIfTerminates(dc,
@@ -198,68 +204,26 @@ describe("web debugger", () => {
 				}, {}),
 			);
 
-			const evaluateResult = await dc.evaluateForFrame(`"test"`);
-			assert.ok(evaluateResult);
-			assert.equal(evaluateResult.result, `"test"`);
-			assert.equal(evaluateResult.variablesReference, 0);
-		});
+			const literalResult = await dc.evaluateForFrame(`"test"`);
+			assert.ok(literalResult);
+			assert.equal(literalResult.result, `"test"`);
+			assert.equal(literalResult.variablesReference, 0);
 
-		it("complex expressions", async function () {
+			// DateTime evaluation requires the web module to be loaded, which
+			// some SDK versions cannot do (hasWebModuleNotLoadedIssue).
 			if (privateApi.dartCapabilities.hasWebModuleNotLoadedIssue)
-				this.skip();
+				return;
 
-			await openFile(webHelloWorldMainFile);
-			const config = await startDebugger(dc, webHelloWorldIndexFile);
-			await waitAllThrowIfTerminates(dc,
-				dc.hitBreakpoint(config, {
-					line: positionOf("^// BREAKPOINT1").line, // positionOf is 0-based, and seems to want 1-based, BUT comment is on next line!
-					path: fsPath(webHelloWorldMainFile),
-				}, {}),
-			);
+			const complexResult = await dc.evaluateForFrame(`(new DateTime.now()).year`);
+			assert.ok(complexResult);
+			assert.equal(complexResult.result, (new Date()).getFullYear().toString());
+			assert.equal(complexResult.variablesReference, 0);
 
-			const evaluateResult = await dc.evaluateForFrame(`(new DateTime.now()).year`);
-			assert.ok(evaluateResult);
-			assert.equal(evaluateResult.result, (new Date()).getFullYear().toString());
-			assert.equal(evaluateResult.variablesReference, 0);
-		});
-
-		it("an expression that returns a variable", async function () {
-			if (privateApi.dartCapabilities.hasWebModuleNotLoadedIssue)
-				this.skip();
-
-			await openFile(webHelloWorldMainFile);
-			const config = await startDebugger(dc, webHelloWorldIndexFile);
-			await waitAllThrowIfTerminates(dc,
-				dc.hitBreakpoint(config, {
-					line: positionOf("^// BREAKPOINT1").line, // positionOf is 0-based, and seems to want 1-based, BUT comment is on next line!
-					path: fsPath(webHelloWorldMainFile),
-				}, {}),
-			);
-
-			const evaluateResult = await dc.evaluateForFrame(`new DateTime.now()`);
+			const variableResult = await dc.evaluateForFrame(`new DateTime.now()`);
 			const thisYear = new Date().getFullYear().toString();
-			assert.ok(evaluateResult);
-			assert.ok(evaluateResult.result.startsWith("DateTime (" + thisYear), `Result '${evaluateResult.result}' did not start with ${thisYear}`);
-			assert.ok(evaluateResult.variablesReference);
-		});
-
-		it("complex expressions when in a top level function", async function () {
-			if (privateApi.dartCapabilities.hasWebModuleNotLoadedIssue)
-				this.skip();
-
-			await openFile(webHelloWorldMainFile);
-			const config = await startDebugger(dc, webHelloWorldIndexFile);
-			await waitAllThrowIfTerminates(dc,
-				dc.hitBreakpoint(config, {
-					line: positionOf("^// BREAKPOINT2").line,
-					path: fsPath(webHelloWorldMainFile),
-				}, {}),
-			);
-
-			const evaluateResult = await dc.evaluateForFrame(`(new DateTime.now()).year`);
-			assert.ok(evaluateResult);
-			assert.equal(evaluateResult.result, (new Date()).getFullYear().toString());
-			assert.equal(evaluateResult.variablesReference, 0);
+			assert.ok(variableResult);
+			assert.ok(variableResult.result.startsWith("DateTime (" + thisYear), `Result '${variableResult.result}' did not start with ${thisYear}`);
+			assert.ok(variableResult.variablesReference);
 		});
 	});
 
