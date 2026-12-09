@@ -6,6 +6,7 @@ import { fsPath } from "../../../shared/utils/fs";
 import { DartDebugClient } from "../../dart_debug_client";
 import { createDebugClient, ensureVariable, startDebugger, waitAllThrowIfTerminates } from "../../debug_helpers";
 import { activateWithoutAnalysis, closeAllOpenFiles, customScriptExt, defer, delay, ensureHasRunWithArgsStarting, getLaunchConfiguration, getPackages, logger, openFile, positionOf, prepareHasRunFile, privateApi, sb, setConfigForTest, waitForResult, watchPromise, webBrokenIndexFile, webBrokenMainFile, webHelloWorldExampleSubFolder, webHelloWorldExampleSubFolderIndexFile, webHelloWorldFolder, webHelloWorldIndexFile, webHelloWorldMainFile, webProjectContainerFolder } from "../../helpers";
+import { SharedDebugSession } from "../../shared_debug_session";
 
 describe("web debugger", () => {
 	before("get packages (0)", () => getPackages(webHelloWorldIndexFile));
@@ -14,7 +15,32 @@ describe("web debugger", () => {
 	beforeEach("activate webHelloWorldIndexFile", () => activateWithoutAnalysis(webHelloWorldIndexFile));
 
 	let dc: DartDebugClient;
-	beforeEach("create debug client", () => {
+	const shared = new SharedDebugSession({
+		debuggerType: DebuggerType.Web,
+		onClient: (client) => dc = client,
+		reload: async (client) => {
+			// If we restart too fast, things fail :-/
+			await delay(500);
+			await Promise.all([
+				client.assertOutputContains("stdout", "Restarted app"),
+				client.customRequest("hotRestart"),
+			]);
+		},
+		script: webHelloWorldIndexFile,
+		waitForReady: async (client) => {
+			await Promise.all([
+				client.flutterAppStarted(),
+				// Wait for initial main() (which has a 1s startup delay) to run past BREAKPOINT2/BREAKPOINT1
+				// before any shared test sets breakpoints or triggers a hot restart.
+				client.assertOutputContains(undefined, "TString: String"),
+			]);
+			await delay(500);
+		},
+	});
+
+	beforeEach("create debug client", function () {
+		if (shared.ownsTest(this.currentTest))
+			return;
 		dc = createDebugClient(DebuggerType.Web);
 	});
 
@@ -125,24 +151,15 @@ describe("web debugger", () => {
 		assert.equal(config!.program, fsPath(webHelloWorldMainFile));
 	});
 
-	it("hot restarts successfully", async () => {
-		const config = await startDebugger(dc, webHelloWorldIndexFile);
-		await waitAllThrowIfTerminates(dc,
-			dc.configurationSequence(),
-			dc.launch(config),
-		);
-
+	shared.it("hot restarts successfully", async () => {
 		// If we restart too fast, things fail :-/
 		await delay(500);
 
 		await waitAllThrowIfTerminates(dc,
 			dc.assertOutputContains("stdout", "Restarted app"),
+			// Wait for restarted main() to complete so it cannot hit breakpoints set by a subsequent shared test.
+			dc.assertOutputContains("stdout", "TString: String"),
 			dc.customRequest("hotRestart"),
-		);
-
-		await waitAllThrowIfTerminates(dc,
-			dc.waitForEvent("terminated"),
-			dc.terminateRequest(),
 		);
 	});
 
@@ -160,16 +177,10 @@ describe("web debugger", () => {
 		assert.equal(config!.cwd, fsPath(webHelloWorldExampleSubFolder));
 	});
 
-	it("can launch DevTools externally", async () => {
+	shared.it("can launch DevTools externally", async () => {
 		await setConfigForTest("dart", "devToolsLocation", "external");
 
 		const openBrowserCommand = sb.stub(privateApi.envUtils, "openInBrowser").resolves();
-
-		const config = await startDebugger(dc, webHelloWorldIndexFile);
-		await waitAllThrowIfTerminates(dc,
-			watchPromise("launchDevTools->start->configurationSequence", dc.configurationSequence()),
-			watchPromise("launchDevTools->start->launch", dc.launch(config)),
-		);
 
 		logger.info("Executing dart.openDevTools");
 		const devTools = await vs.commands.executeCommand<{ url: string, dispose: () => void }>("dart.openDevTools");
@@ -180,87 +191,68 @@ describe("web debugger", () => {
 
 		const serverResponse = await privateApi.webClient.fetch(devTools.url);
 		assert.notEqual(serverResponse.indexOf("flutter_bootstrap.js"), -1, `Expected response to contain "flutter_bootstrap.js" but was ${serverResponse}`);
-
-		await waitAllThrowIfTerminates(dc,
-			dc.waitForEvent("terminated"),
-			dc.terminateRequest(),
-		);
 	});
 
-	describe("can evaluate at breakpoint", () => {
-		it("simple expressions", async () => {
-			await openFile(webHelloWorldMainFile);
-			const config = await startDebugger(dc, webHelloWorldIndexFile);
-			await waitAllThrowIfTerminates(dc,
-				dc.hitBreakpoint(config, {
-					line: positionOf("^// BREAKPOINT1").line, // positionOf is 0-based, and seems to want 1-based, BUT comment is on next line!
-					path: fsPath(webHelloWorldMainFile),
-				}, {}),
-			);
+	shared.it("can evaluate at breakpoint: simple expressions", async () => {
+		await openFile(webHelloWorldMainFile);
+		await dc.reloadToBreakpoint({
+			line: positionOf("^// BREAKPOINT1").line, // positionOf is 0-based, and seems to want 1-based, BUT comment is on next line!
+			path: fsPath(webHelloWorldMainFile),
+		}, {});
 
-			const evaluateResult = await dc.evaluateForFrame(`"test"`);
-			assert.ok(evaluateResult);
-			assert.equal(evaluateResult.result, `"test"`);
-			assert.equal(evaluateResult.variablesReference, 0);
-		});
+		const evaluateResult = await dc.evaluateForFrame(`"test"`);
+		assert.ok(evaluateResult);
+		assert.equal(evaluateResult.result, `"test"`);
+		assert.equal(evaluateResult.variablesReference, 0);
+	});
 
-		it("complex expressions", async function () {
-			if (privateApi.dartCapabilities.hasWebModuleNotLoadedIssue)
-				this.skip();
+	shared.it("can evaluate at breakpoint: complex expressions", async function () {
+		if (privateApi.dartCapabilities.hasWebModuleNotLoadedIssue)
+			this.skip();
 
-			await openFile(webHelloWorldMainFile);
-			const config = await startDebugger(dc, webHelloWorldIndexFile);
-			await waitAllThrowIfTerminates(dc,
-				dc.hitBreakpoint(config, {
-					line: positionOf("^// BREAKPOINT1").line, // positionOf is 0-based, and seems to want 1-based, BUT comment is on next line!
-					path: fsPath(webHelloWorldMainFile),
-				}, {}),
-			);
+		await openFile(webHelloWorldMainFile);
+		await dc.reloadToBreakpoint({
+			line: positionOf("^// BREAKPOINT1").line, // positionOf is 0-based, and seems to want 1-based, BUT comment is on next line!
+			path: fsPath(webHelloWorldMainFile),
+		}, {});
 
-			const evaluateResult = await dc.evaluateForFrame(`(new DateTime.now()).year`);
-			assert.ok(evaluateResult);
-			assert.equal(evaluateResult.result, (new Date()).getFullYear().toString());
-			assert.equal(evaluateResult.variablesReference, 0);
-		});
+		const evaluateResult = await dc.evaluateForFrame(`(new DateTime.now()).year`);
+		assert.ok(evaluateResult);
+		assert.equal(evaluateResult.result, (new Date()).getFullYear().toString());
+		assert.equal(evaluateResult.variablesReference, 0);
+	});
 
-		it("an expression that returns a variable", async function () {
-			if (privateApi.dartCapabilities.hasWebModuleNotLoadedIssue)
-				this.skip();
+	shared.it("can evaluate at breakpoint: an expression that returns a variable", async function () {
+		if (privateApi.dartCapabilities.hasWebModuleNotLoadedIssue)
+			this.skip();
 
-			await openFile(webHelloWorldMainFile);
-			const config = await startDebugger(dc, webHelloWorldIndexFile);
-			await waitAllThrowIfTerminates(dc,
-				dc.hitBreakpoint(config, {
-					line: positionOf("^// BREAKPOINT1").line, // positionOf is 0-based, and seems to want 1-based, BUT comment is on next line!
-					path: fsPath(webHelloWorldMainFile),
-				}, {}),
-			);
+		await openFile(webHelloWorldMainFile);
+		await dc.reloadToBreakpoint({
+			line: positionOf("^// BREAKPOINT1").line, // positionOf is 0-based, and seems to want 1-based, BUT comment is on next line!
+			path: fsPath(webHelloWorldMainFile),
+		}, {});
 
-			const evaluateResult = await dc.evaluateForFrame(`new DateTime.now()`);
-			const thisYear = new Date().getFullYear().toString();
-			assert.ok(evaluateResult);
-			assert.ok(evaluateResult.result.startsWith("DateTime (" + thisYear), `Result '${evaluateResult.result}' did not start with ${thisYear}`);
-			assert.ok(evaluateResult.variablesReference);
-		});
+		const evaluateResult = await dc.evaluateForFrame(`new DateTime.now()`);
+		const thisYear = new Date().getFullYear().toString();
+		assert.ok(evaluateResult);
+		assert.ok(evaluateResult.result.startsWith("DateTime (" + thisYear), `Result '${evaluateResult.result}' did not start with ${thisYear}`);
+		assert.ok(evaluateResult.variablesReference);
+	});
 
-		it("complex expressions when in a top level function", async function () {
-			if (privateApi.dartCapabilities.hasWebModuleNotLoadedIssue)
-				this.skip();
+	shared.it("can evaluate at breakpoint: complex expressions when in a top level function", async function () {
+		if (privateApi.dartCapabilities.hasWebModuleNotLoadedIssue)
+			this.skip();
 
-			await openFile(webHelloWorldMainFile);
-			const config = await startDebugger(dc, webHelloWorldIndexFile);
-			await waitAllThrowIfTerminates(dc,
-				dc.hitBreakpoint(config, {
-					line: positionOf("^// BREAKPOINT2").line,
-					path: fsPath(webHelloWorldMainFile),
-				}, {}),
-			);
+		await openFile(webHelloWorldMainFile);
+		await dc.reloadToBreakpoint({
+			line: positionOf("^// BREAKPOINT2").line,
+			path: fsPath(webHelloWorldMainFile),
+		}, {});
 
-			const evaluateResult = await dc.evaluateForFrame(`(new DateTime.now()).year`);
-			assert.ok(evaluateResult);
-			assert.equal(evaluateResult.result, (new Date()).getFullYear().toString());
-			assert.equal(evaluateResult.variablesReference, 0);
-		});
+		const evaluateResult = await dc.evaluateForFrame(`(new DateTime.now()).year`);
+		assert.ok(evaluateResult);
+		assert.equal(evaluateResult.result, (new Date()).getFullYear().toString());
+		assert.equal(evaluateResult.variablesReference, 0);
 	});
 
 	// Skipped because of:
@@ -298,25 +290,22 @@ describe("web debugger", () => {
 		ensureVariable(variables, "$_threadException.message", "message", `"(TODO WHEN UNSKIPPING)"`);
 	});
 
-	it("logs expected text (and does not stop) at a logpoint", async function () {
+	shared.it("logs expected text (and does not stop) at a logpoint", async function () {
 		if (privateApi.dartCapabilities.hasWebModuleNotLoadedIssue)
 			this.skip();
 
 		await openFile(webHelloWorldMainFile);
-		const config = await watchPromise("logs_expected_text->startDebugger", startDebugger(dc, webHelloWorldIndexFile));
 		await waitAllThrowIfTerminates(dc,
-			watchPromise("logs_expected_text->waitForEvent:initialized", dc.waitForEvent("initialized"))
-				.then(() => watchPromise("logs_expected_text->setBreakpointsRequest", dc.setBreakpointsRequest({
-					breakpoints: [{
-						line: positionOf("^// BREAKPOINT1").line,
-						// VS Code says to use {} for expressions, but we want to support Dart's native too, so
-						// we have examples of both (as well as "escaped" brackets).
-						logMessage: "The \\{year} is {(new DateTime.now()).year}",
-					}],
-					source: { path: fsPath(webHelloWorldMainFile) },
-				}))).then(() => watchPromise("logs_expected_text->configurationDoneRequest", dc.configurationDoneRequest())),
+			watchPromise("logs_expected_text->setBreakpointsRequest", dc.setBreakpointsRequest({
+				breakpoints: [{
+					line: positionOf("^// BREAKPOINT1").line,
+					// VS Code says to use {} for expressions, but we want to support Dart's native too, so
+					// we have examples of both (as well as "escaped" brackets).
+					logMessage: "The \\{year} is {(new DateTime.now()).year}",
+				}],
+				source: { path: fsPath(webHelloWorldMainFile) },
+			})).then(() => watchPromise("logs_expected_text->startReload", dc.startReload())),
 			watchPromise("logs_expected_text->assertOutputContainsYear", dc.assertOutputContains("stdout", `The {year} is ${(new Date()).getFullYear()}\n`)),
-			watchPromise("logs_expected_text->launch", dc.launch(config)),
 		);
 	});
 
