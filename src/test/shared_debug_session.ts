@@ -354,7 +354,7 @@ export class SharedDebugSession {
 			this.setBreakpoints(client, {
 				breakpoints: [{ line: location.line }],
 				source: { path: location.path },
-			}).then(() => this.prepareReload(client)),
+			}).then(() => this.prepareReload(client, "reload to breakpoint")),
 		);
 
 		const stopped = client.assertStoppedLocation("breakpoint", expectedStopLocation ?? location);
