@@ -601,12 +601,12 @@ export class DartDebugClient extends DebugClient {
 	 * Instead of launching, this updates breakpoints on the live session, kicks off a tracked reload
 	 * without blocking on `build()`, and awaits `assertStoppedLocation("breakpoint", expectedStopLocation ?? location)`.
 	 *
+	 * Rejects when called on a standalone (non-shared) client because there is no `SharedDebugSession`
+	 * to track and await the pending reload; use {@link hitBreakpoint} in standalone tests.
+	 *
 	 * @param _location Breakpoint file path and 1-based line to set.
 	 * @param _expectedStopLocation Optional stop assertions passed to `assertStoppedLocation("breakpoint", ...)`
 	 * (defaults to `location`; pass `{}` on web to avoid source-map path/line mismatches).
-	 *
-	 * Rejects when called on a standalone (non-shared) client because there is no `SharedDebugSession`
-	 * to track and await the pending reload; use {@link hitBreakpoint} in standalone tests.
 	 */
 	public reloadToBreakpoint(
 		_location: { line: number; path: string },
