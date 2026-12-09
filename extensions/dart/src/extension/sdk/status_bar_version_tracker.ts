@@ -1,8 +1,7 @@
-import { MAX_VERSION, MISSING_VERSION_FILE_VERSION } from "../../../../../src/shared/constants";
 import { IAmDisposable } from "../../../../../src/shared/interfaces";
 import { disposeAll } from "../../../../../src/shared/utils";
 import { ANALYSIS_FILTERS } from "../../../../../src/shared/vscode/constants";
-import { getLanguageStatusItem } from "../../../../../src/shared/vscode/status_bar";
+import { formatSdkVersionStatusText, getLanguageStatusItem } from "../../../../../src/shared/vscode/status_bar";
 import { WorkspaceContext } from "../../../../../src/shared/workspace";
 import { config } from "../config";
 
@@ -16,42 +15,30 @@ export class StatusBarVersionTracker implements IAmDisposable {
 		const canChangeFlutterSdk = config.flutterSdkPaths && config.flutterSdkPaths.length > 0;
 		const canChangeDartSdk = !isFlutter && config.sdkPaths && config.sdkPaths.length > 0;
 
-		const flutterVersion = this.versionOrLatest(workspaceContext.sdks.flutterVersion);
-		let dartVersion = this.versionOrLatest(workspaceContext.sdks.dartVersion);
+		const dartText = formatSdkVersionStatusText("Dart", workspaceContext.sdks.dartVersion, { isFromFlutter: dartIsFromFlutter });
+		const flutterText = isFlutter ? formatSdkVersionStatusText("Flutter", workspaceContext.sdks.flutterVersion) : undefined;
 
-		if (dartIsFromFlutter)
-			dartVersion = `${dartVersion} (Flutter)`;
-
-		if (dartVersion) {
+		if (dartText) {
 			this.addStatusBarItem(
 				"dart.sdkVersion",
 				"Dart",
-				dartVersion,
+				dartText,
 				canChangeDartSdk ? "dart.changeSdk" : undefined,
 			);
 		}
-		if (isFlutter && flutterVersion) {
+		if (flutterText) {
 			this.addStatusBarItem(
 				"dart.flutterSdkVersion",
 				"Flutter",
-				flutterVersion,
+				flutterText,
 				canChangeFlutterSdk ? "dart.changeFlutterSdk" : undefined,
 			);
 		}
 	}
 
-	private versionOrLatest(version: string | undefined): string | undefined {
-		return version === MAX_VERSION
-			? "latest"
-			: version === MISSING_VERSION_FILE_VERSION
-				? "unknown"
-				: version;
-	}
-
-	private addStatusBarItem(id: string, kind: string, versionNumber: string, command: string | undefined) {
+	private addStatusBarItem(id: string, kind: string, text: string, command: string | undefined) {
 		const statusBarItem = getLanguageStatusItem(id, ANALYSIS_FILTERS);
-		statusBarItem.text = versionNumber;
-		statusBarItem.detail = `${kind} SDK`;
+		statusBarItem.text = text;
 		statusBarItem.name = `${kind} SDK`;
 		if (command) {
 			statusBarItem.command = {
