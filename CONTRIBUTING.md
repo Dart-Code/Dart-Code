@@ -39,7 +39,7 @@ The **Extensions** configuration compiles and launches both the Dart (`extension
 
 ## Automated Tests
 
-Automated tests live in the `src/test` folder and each sub-folder has a launch configuration you can select from the Debug side bar to run them (for example the `test/dart` folder can be run with the **Dart Tests** debug configuration). You can also use `npm test` to run the whole suite in one go (or set the `BOT` environment variable, such as `BOT=dart`, to run a single bot's tests). Running the test suite may spawn Code windows multiple times during execution as multiple workspaces are tested.
+Automated tests live in the `src/test` folder and each sub-folder has a launch configuration you can select from the Debug side bar to run them (for example the `src/test/dart` folder can be run with the **Dart Tests** debug configuration). You can also use `npm test` to run the whole suite in one go (or set the `BOT` environment variable, such as `BOT=dart`, to run a single bot's tests). Running the test suite may spawn Code windows multiple times during execution as multiple workspaces are tested.
 
 To run an individual test file from the command line, pass a file path or glob to `npm run test <...test-file-globs>`. When launching tests from the VS Code Debug side bar, you can also add `.only()` to `describe()` or `it()` calls (such as `describe.only()` or `it.only()`), though `.only()` is forbidden when running via `npm test`.
 
