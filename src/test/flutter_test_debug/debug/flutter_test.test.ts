@@ -43,8 +43,7 @@ describe("flutter test debugger", () => {
 	});
 
 	it("runs the open script if no file is provided", async () => {
-		// This only verifies the program the extension resolves (without running
-		// the tests, which is slow). Running the resolved script is covered above.
+		// Only verify the resolved launch config; test execution is covered by other tests.
 		await openFile(flutterTestOtherFile);
 		const config = await getLaunchConfiguration(undefined);
 		assert.equal(config!.program, fsPath(flutterTestOtherFile));
@@ -126,9 +125,7 @@ describe("flutter test debugger", () => {
 	});
 
 	it("passes custom tool through to the launch config", async () => {
-		// This only verifies the config the extension produces (without running the
-		// tests, which is slow). The debug adapter invoking the custom tool is covered
-		// by the adapter's own tests.
+		// Only verify the launch config; invoking the custom tool is tested in the debug adapter.
 		const root = fsPath(flutterHelloWorldFolder);
 		const customTool = path.join(root, `scripts/custom_flutter_test.${customScriptExt}`);
 		const config = await getLaunchConfiguration(flutterTestMainFile, {
@@ -144,9 +141,7 @@ describe("flutter test debugger", () => {
 	});
 
 	it("passes custom tool args through to the launch config", async () => {
-		// This only verifies the config the extension produces (without running the
-		// tests, which is slow). The debug adapter replacing its args with these is
-		// covered by the adapter's own tests.
+		// Only verify the launch config; replacing tool args is tested in the debug adapter.
 		const root = fsPath(flutterHelloWorldFolder);
 		const customTool = path.join(root, `scripts/custom_flutter_test.${customScriptExt}`);
 		// These differ to the usual ones so we can detect they replaced them.

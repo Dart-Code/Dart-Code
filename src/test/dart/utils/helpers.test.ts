@@ -20,8 +20,7 @@ describe("helpers", () => {
 	beforeEach("activate emptyFile", () => activate());
 
 	it("closeFile forces VS Code to run onDidCloseTextDocument", async () => {
-		// Use a fresh temp file that cannot already be open from an earlier
-		// test, avoiding the cost of flushing all ~65 open dummy files.
+		// Use a fresh temp file so it cannot already be open from an earlier test.
 		const tempFolder = getRandomTempFolder();
 		fs.mkdirSync(tempFolder, { recursive: true });
 		defer("cleanup temp folder", () => tryDelete(tempFolder));
@@ -44,9 +43,6 @@ describe("helpers", () => {
 				closeEvents++;
 		}));
 
-		// A single open/close cycle is enough to prove closeFile triggers
-		// onDidCloseTextDocument; each additional cycle costs a full document
-		// buffer flush. See https://github.com/Dart-Code/Dart-Code/issues/6543.
 		await openFile(tempFile);
 		await closeFile(tempFile);
 		await delay(100);

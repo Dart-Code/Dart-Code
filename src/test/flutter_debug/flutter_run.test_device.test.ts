@@ -254,8 +254,7 @@ describe(`flutter run debugger (only test device)`, () => {
 	});
 
 	it("passes custom tool in the launch config", async () => {
-		// This only verifies the launch config (without spawning the app, which is slow).
-		// The debug adapter tests cover testing that the custom tool is invoked.
+		// Only verify the launch config; invoking the custom tool is tested in the debug adapter.
 		const root = fsPath(flutterHelloWorldFolder);
 		const customTool = path.join(root, `scripts/custom_flutter.${customScriptExt}`);
 		const config = await getLaunchConfiguration(flutterHelloWorldMainFile, {
@@ -271,9 +270,7 @@ describe(`flutter run debugger (only test device)`, () => {
 	});
 
 	it("passes custom tool args in the launch config", async () => {
-		// This only verifies the config the extension produces (without spawning the
-		// app, which is slow). The debug adapter replacing its args with these is
-		// covered by the adapter's own tests.
+		// Only verify the launch config; replacing tool args is tested in the debug adapter.
 		const root = fsPath(flutterHelloWorldFolder);
 		const customTool = path.join(root, `scripts/custom_flutter.${customScriptExt}`);
 		// These differ to the usual ones so we can detect they replaced them.

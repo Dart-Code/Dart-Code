@@ -558,7 +558,7 @@ describe("isFlutterRepo", () => {
 		fs.writeFileSync(path.join(validRepo, "bin", "flutter"), "");
 		assert.equal(isFlutterRepo(validRepo), true);
 
-		// Verify the previously inverted layout (bin/flutter dir + bin/cache/dart-sdk file) returns false.
+		// Verify an inverted layout (bin/flutter dir + bin/cache/dart-sdk file) returns false.
 		const invertedRepo = path.join(tempFolder, "inverted_flutter");
 		fs.mkdirSync(path.join(invertedRepo, "bin", "flutter"), { recursive: true });
 		fs.mkdirSync(path.join(invertedRepo, "bin", "cache"), { recursive: true });

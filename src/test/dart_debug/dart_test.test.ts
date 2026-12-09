@@ -334,12 +334,8 @@ describe("dart test debugger", () => {
 		const visitor = new TestOutlineVisitor(logger, fsPath(helloWorldTestTreeFile));
 		const outline = await getExpectedOutline();
 		visitor.visit(outline);
-		// Run a representative subset of tests individually rather than every
-		// test node: non-first tests (so their IDs collide with earlier nodes),
-		// a dynamic `$` name, a nested group (colliding parentID), and a skipped
-		// test. Every run still checks the whole tree, without spawning a
-		// `dart test` process per test node.
-		// See https://github.com/Dart-Code/Dart-Code/issues/6543.
+		// Run a representative subset of tests individually (covering ID collisions,
+		// a dynamic `$` name, a nested group, and a skipped test).
 		const allTests = visitor.tests.filter((t) => !t.isGroup);
 		const testNamesToRun = [
 			"failing group 1 failing test 1 $foo",

@@ -42,6 +42,7 @@ See [`docs/repository-layout.md`](docs/repository-layout.md) for the canonical d
 - Use double quotes for strings.
 - No trailing spaces.
 - Include full stops on comment sentences.
+- Keep comments focused on the current code: avoid describing what used to be there (such as removed tests or cases) or documenting implementation details and internal file paths of external repositories (such as Dart SDK or Flutter test files). In minimal test suites whose broader coverage lives upstream, a brief note such as `// Most functionality is tested in the server; we just test the basics here.` is enough.
 - Use JSDoc (`/** ... */`) for documentation comments rather than Dart-style `///` comments. Only convert existing `///` comments when adding or modifying them.
 - Add JSDoc comments to all non-trivial functions and methods (even if not exported), and add inline comments explaining complex statements, regexes, or non-obvious logic.
 - Avoid braces for simple one-line if/else blocks.
