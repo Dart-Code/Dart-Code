@@ -204,7 +204,11 @@ describe("web debugger", () => {
 				}, {}),
 			);
 
-			const literalResult = await dc.evaluateForFrame(`"test"`);
+			// getTopFrameId may only be called once per test, so fetch the
+			// frame once and reuse it for all evaluations.
+			const frameId = await dc.getTopFrameId();
+
+			const literalResult = await dc.evaluateForFrame(`"test"`, { frameId });
 			assert.ok(literalResult);
 			assert.equal(literalResult.result, `"test"`);
 			assert.equal(literalResult.variablesReference, 0);
@@ -214,12 +218,12 @@ describe("web debugger", () => {
 			if (privateApi.dartCapabilities.hasWebModuleNotLoadedIssue)
 				return;
 
-			const complexResult = await dc.evaluateForFrame(`(new DateTime.now()).year`);
+			const complexResult = await dc.evaluateForFrame(`(new DateTime.now()).year`, { frameId });
 			assert.ok(complexResult);
 			assert.equal(complexResult.result, (new Date()).getFullYear().toString());
 			assert.equal(complexResult.variablesReference, 0);
 
-			const variableResult = await dc.evaluateForFrame(`new DateTime.now()`);
+			const variableResult = await dc.evaluateForFrame(`new DateTime.now()`, { frameId });
 			const thisYear = new Date().getFullYear().toString();
 			assert.ok(variableResult);
 			assert.ok(variableResult.result.startsWith("DateTime (" + thisYear), `Result '${variableResult.result}' did not start with ${thisYear}`);
