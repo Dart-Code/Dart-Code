@@ -800,6 +800,29 @@ describe("dart.testFileMappings", () => {
 		await vs.commands.executeCommand("dart.goToTestOrImplementationFile");
 		assert.equal(currentDoc().uri.toString(), implFile.toString());
 	});
+
+	it("evaluates filename-only rules ahead of catch-all rules for loose Dart files", async () => {
+		await setConfigForTest("dart", "testFileMappings", {
+			"${name}.dart": ["${name}_spec.dart"],
+			"**/${name}.dart": ["**/${name}_test.dart"],
+		});
+
+		const looseDir = fs.mkdtempSync(path.join(os.tmpdir(), "dart-code-loose-"));
+		const implFile = vs.Uri.file(path.join(looseDir, "button.dart"));
+		const specFile = vs.Uri.file(path.join(looseDir, "button_spec.dart"));
+		defer("Delete loose temp folder", () => tryDelete(looseDir));
+		createTempTestFile(fsPath(implFile));
+		createTempTestFile(fsPath(specFile));
+
+		await openFile(implFile);
+		await waitForResult(() => privateApi.isInTestFileThatHasImplementation === false && privateApi.isInImplementationFileThatCanHaveTest === true);
+		await vs.commands.executeCommand("dart.goToTestOrImplementationFile");
+		assert.equal(currentDoc().uri.toString(), specFile.toString());
+
+		await waitForResult(() => privateApi.isInTestFileThatHasImplementation === true && privateApi.isInImplementationFileThatCanHaveTest === false);
+		await vs.commands.executeCommand("dart.goToTestOrImplementationFile");
+		assert.equal(currentDoc().uri.toString(), implFile.toString());
+	});
 });
 
 

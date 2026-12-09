@@ -475,21 +475,20 @@ export class TestCommands implements IAmDisposable {
 		const workspaceFolder = vs.workspace.getWorkspaceFolder(uri);
 		const projectRoot = locateBestProjectRoot(filePath, true)
 			?? (workspaceFolder ? fsPath(workspaceFolder.uri) : undefined);
-		const mappings = config.for(uri).testFileMappings;
-		const isRecognizedTest = isTestFile(filePath);
 
-		if (projectRoot)
-			return resolveTestOrImplementationFiles(filePath, projectRoot, mappings, isRecognizedTest);
+		// For loose files outside any project or workspace, evaluate both the file's containing directory (so
+		// filename-only rules like `${name}.dart` match) and the filesystem root (so leading-globstar sibling
+		// rules like `**/lib/...` still match) per rule in configured mapping order.
+		const candidateRoots = projectRoot ?? [path.dirname(filePath), path.parse(filePath).root];
 
-		// For loose files outside any project or workspace, try the filesystem root first so leading-globstar rules
-		// (such as sibling `lib/` and `test/` folders) still work, then fall back to the file's directory so
-		// filename-only rules (such as `${name}.dart`) also match.
-		const rootResult = resolveTestOrImplementationFiles(filePath, path.parse(filePath).root, mappings, isRecognizedTest);
-		if (rootResult.candidateFiles.length > 0 || rootResult.searchFileName)
-			return rootResult;
-
-		const dirResult = resolveTestOrImplementationFiles(filePath, path.dirname(filePath), mappings, isRecognizedTest);
-		return dirResult.candidateFiles.length > 0 || dirResult.searchFileName ? dirResult : rootResult;
+		// `isTestFile` reflects Dart-Code's built-in `_test.dart` / `dart.allowTestsOutsideTestFolder` heuristic,
+		// which `resolveTestOrImplementationFiles` uses as a fallback when no mapping matches or when ambiguous rules tie.
+		return resolveTestOrImplementationFiles(
+			filePath,
+			candidateRoots,
+			config.for(uri).testFileMappings,
+			isTestFile(filePath),
+		);
 	}
 
 	public dispose(): void {

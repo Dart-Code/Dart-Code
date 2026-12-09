@@ -405,18 +405,30 @@ function resolveDirection(
 }
 
 /**
- * Resolves candidate test or implementation files for `filePath` under `projectRoot` using `mappings`,
+ * Resolves candidate test or implementation files for `filePath` using `mappings` evaluated relative to
+ * `projectRoot` (or an ordered list of candidate roots, evaluated per rule for loose files outside a project),
  * and determines whether `filePath` should be classified as a test file (`isTest`).
+ *
+ * `isFileRecognizedAsTest` (supplied by `isTestFile` in the extension) acts as the fallback when no rule
+ * matches and breaks ties when built-in default `lib/` rules overlap `${dir}/${name}_test.dart`, while
+ * explicit or more specific configured rules take precedence.
  */
 export function resolveTestOrImplementationFiles(
 	filePath: string,
-	projectRoot: string,
+	projectRoot: string | readonly string[],
 	mappings: TestFileMappings,
 	isFileRecognizedAsTest: boolean,
 	pathModule: path.PlatformPath = path,
 ): TestOrImplementationResolution {
-	const relativePosixPath = getRelativePosixPath(filePath, projectRoot, pathModule);
-	if (!relativePosixPath) {
+	// Copy `projectRoot` when passed a readonly array because `uniq` requires a mutable array.
+	const candidateRoots = typeof projectRoot === "string" ? [projectRoot] : uniq([...projectRoot]);
+	const rootEntries = candidateRoots
+		.map((root) => {
+			const relativePosixPath = getRelativePosixPath(filePath, root, pathModule);
+			return relativePosixPath ? { relativePosixPath, root } : undefined;
+		})
+		.filter((entry): entry is { relativePosixPath: string; root: string } => entry !== undefined);
+	if (rootEntries.length === 0) {
 		return {
 			candidateFiles: [],
 			isTest: isFileRecognizedAsTest,
@@ -431,8 +443,8 @@ export function resolveTestOrImplementationFiles(
 	let bestImplMatch: RuleMatch | undefined;
 	let bestTestMatch: RuleMatch | undefined;
 
-	const toAbsolutePath = (targetRelativePosixPath: string) =>
-		pathModule.join(projectRoot, ...targetRelativePosixPath.split("/"));
+	const toAbsolutePath = (root: string, targetRelativePosixPath: string) =>
+		pathModule.join(root, ...targetRelativePosixPath.split("/"));
 
 	const entries = Object.entries(mappings);
 	for (let ruleIndex = 0; ruleIndex < entries.length; ruleIndex++) {
@@ -442,34 +454,39 @@ export function resolveTestOrImplementationFiles(
 		if (!implPattern.body || testPatterns.length === 0)
 			continue;
 
-		// Forward match: `filePath` matches this rule's implementation pattern -> collect candidate test files.
-		const implMatches = matchPattern(relativePosixPath, implPattern, caseInsensitive);
-		if (implMatches.length > 0) {
+		// Forward match: evaluate each candidate root against this rule's implementation pattern in order.
+		for (const { root, relativePosixPath } of rootEntries) {
+			const implMatches = matchPattern(relativePosixPath, implPattern, caseInsensitive);
+			if (implMatches.length === 0)
+				continue;
+
 			bestImplMatch = pickMoreSpecificMatch(bestImplMatch, ruleIndex, getPatternSpecificity(implPattern));
 			for (const implCaptures of implMatches) {
 				for (const testPattern of testPatterns) {
 					const targetRelative = substitutePattern(testPattern, implCaptures);
 					if (targetRelative)
-						testCandidates.push(toAbsolutePath(targetRelative));
+						testCandidates.push(toAbsolutePath(root, targetRelative));
 					else
 						forwardSearchFileName ??= resolveSearchFileName(testPattern, implCaptures);
 				}
 			}
 		}
 
-		// Reverse match: `filePath` matches any of this rule's test patterns -> collect candidate implementation files.
+		// Reverse match: evaluate each candidate root against each of this rule's test patterns in order.
 		for (const testPattern of testPatterns) {
-			const testMatches = matchPattern(relativePosixPath, testPattern, caseInsensitive);
-			if (testMatches.length === 0)
-				continue;
+			for (const { root, relativePosixPath } of rootEntries) {
+				const testMatches = matchPattern(relativePosixPath, testPattern, caseInsensitive);
+				if (testMatches.length === 0)
+					continue;
 
-			bestTestMatch = pickMoreSpecificMatch(bestTestMatch, ruleIndex, getPatternSpecificity(testPattern));
-			for (const testCaptures of testMatches) {
-				const targetRelative = substitutePattern(implPattern, testCaptures);
-				if (targetRelative)
-					implementationCandidates.push(toAbsolutePath(targetRelative));
-				else
-					reverseSearchFileName ??= resolveSearchFileName(implPattern, testCaptures);
+				bestTestMatch = pickMoreSpecificMatch(bestTestMatch, ruleIndex, getPatternSpecificity(testPattern));
+				for (const testCaptures of testMatches) {
+					const targetRelative = substitutePattern(implPattern, testCaptures);
+					if (targetRelative)
+						implementationCandidates.push(toAbsolutePath(root, targetRelative));
+					else
+						reverseSearchFileName ??= resolveSearchFileName(implPattern, testCaptures);
+				}
 			}
 		}
 	}

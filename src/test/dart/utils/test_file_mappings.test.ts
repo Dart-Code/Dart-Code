@@ -691,5 +691,63 @@ describe("test_file_mappings", () => {
 				},
 			);
 		});
+
+		it("evaluates multiple loose-file roots per rule in configured mapping order", () => {
+			const mixedMappings: TestFileMappings = {
+				"${name}.dart": ["${name}_spec.dart"],
+				"**/${name}.dart": ["**/${name}_test.dart"],
+			};
+
+			assert.deepStrictEqual(
+				resolveTestOrImplementationFiles("/tmp/loose/button.dart", ["/tmp/loose", "/"], mixedMappings, false, path.posix),
+				{
+					candidateFiles: [
+						"/tmp/loose/button_spec.dart",
+						"/tmp/loose/button_test.dart",
+					],
+					isTest: false,
+					searchFileName: undefined,
+				},
+			);
+
+			assert.deepStrictEqual(
+				resolveTestOrImplementationFiles("/tmp/loose/button_spec.dart", ["/tmp/loose", "/"], mixedMappings, false, path.posix),
+				{
+					candidateFiles: [
+						"/tmp/loose/button.dart",
+					],
+					isTest: true,
+					searchFileName: undefined,
+				},
+			);
+
+			const lossyAndConcreteMappings: TestFileMappings = {
+				"**/lib/${dir}/ui_${name}.dart": ["**/${name}_test.dart"],
+				"${name}.dart": ["${name}_test.dart"],
+			};
+
+			assert.deepStrictEqual(
+				resolveTestOrImplementationFiles("/tmp/loose/button_test.dart", ["/tmp/loose", "/"], lossyAndConcreteMappings, true, path.posix),
+				{
+					candidateFiles: [
+						"/tmp/loose/button.dart",
+					],
+					isTest: true,
+					searchFileName: undefined,
+				},
+			);
+
+			assert.deepStrictEqual(
+				resolveTestOrImplementationFiles("/tmp/lib/button.dart", ["/tmp/lib", "/"], defaultMappings, false, path.posix),
+				{
+					candidateFiles: [
+						"/tmp/test/button_test.dart",
+						"/tmp/lib/button_test.dart",
+					],
+					isTest: false,
+					searchFileName: undefined,
+				},
+			);
+		});
 	});
 });
