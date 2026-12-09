@@ -2,6 +2,7 @@ import { DebugProtocol } from "@vscode/debugprotocol";
 import { Test } from "mocha";
 import { DebuggerType } from "../shared/enums";
 import { DartDebugClient } from "./dart_debug_client";
+import { IPartialLocation } from "./debug_client_ms";
 import { createDebugClient, startDebugger, terminateAndCleanupDebugClient, waitAllThrowIfTerminates } from "./debug_helpers";
 
 /**
@@ -16,6 +17,14 @@ export interface SharedDebugSessionOptions {
 	extraConfiguration?: Parameters<typeof startDebugger>[2];
 	/** Callback invoked whenever a shared client proxy is bound so the test suite's `dc` reference points to the guarded proxy. */
 	onClient: (client: DartDebugClient) => void;
+	/**
+	 * Optional callback invoked by `dc.startReload()` (and `dc.reloadToBreakpoint()`) to re-execute
+	 * the app so breakpoints/logpoints are hit again. Defaults to `client.hotReload()`.
+	 *
+	 * Useful for debug adapters such as `webdev` that do not support hot reload and must trigger a
+	 * `hotRestart` instead.
+	 */
+	reload?: (client: DartDebugClient) => Promise<unknown>;
 	/** Entry-point script or launch target passed to {@link startDebugger}. */
 	script: Parameters<typeof startDebugger>[1];
 	/** Promise factory resolving once the launched debug session is ready for tests (e.g., `client.flutterAppStarted()`). */
@@ -99,7 +108,7 @@ export class SharedDebugSession {
 	private startPromise: Promise<DartDebugClient> | undefined;
 	/** Whether the isolate is currently stopped at a breakpoint/pause event. */
 	private isPaused = false;
-	/** In-flight `hotReload()` promise started by {@link startReload}, awaited before later reloads or in `afterEach`. */
+	/** In-flight reload promise started by {@link startReload} (defaults to `client.hotReload()`), awaited before later reloads or in `afterEach`. */
 	private pendingReload: Promise<unknown> | undefined;
 	/** Source file paths that currently have breakpoints set during this session, cleared in `afterEach`. */
 	private readonly breakpointFiles = new Set<string>();
@@ -171,7 +180,7 @@ export class SharedDebugSession {
 				if (prop === "startReload")
 					return () => this.startReload(target);
 				if (prop === "reloadToBreakpoint")
-					return (expectedLocation: { line: number; path: string }) => this.reloadToBreakpoint(target, expectedLocation);
+					return (location: { line: number; path: string }, expectedStopLocation?: IPartialLocation) => this.reloadToBreakpoint(target, location, expectedStopLocation);
 				if (prop === "setBreakpointsRequest")
 					return (args: Parameters<DartDebugClient["setBreakpointsRequest"]>[0]) => this.setBreakpoints(target, args);
 				if (prop === "resume") {
@@ -227,8 +236,8 @@ export class SharedDebugSession {
 	}
 
 	/**
-	 * Starts a hot reload without awaiting completion, tracking it until the next unpaused action
-	 * or `afterEach` cleanup.
+	 * Starts the configured reload action (hot reload by default) without awaiting completion, tracking
+	 * it until the next unpaused action or `afterEach` cleanup.
 	 *
 	 * Needed because `hotReload()` does not resolve until the frame finishes building, which blocks
 	 * whenever a test intentionally stops at a breakpoint inside `build()`.
@@ -239,7 +248,7 @@ export class SharedDebugSession {
 		if (this.client !== client || client.hasTerminated)
 			throw new Error("Shared debug session is no longer active.");
 		if (this.isPaused)
-			throw new Error("Cannot hot reload while the shared debug session is paused; call dc.resume() first.");
+			throw new Error("Cannot reload while the shared debug session is paused; call dc.resume() first.");
 
 		if (this.pendingReload)
 			await this.awaitPendingReload(client);
@@ -247,9 +256,9 @@ export class SharedDebugSession {
 		if (this.client !== client || client.hasTerminated)
 			throw new Error("Shared debug session is no longer active.");
 		if (this.isPaused)
-			throw new Error("Cannot hot reload while the shared debug session is paused; call dc.resume() first.");
+			throw new Error("Cannot reload while the shared debug session is paused; call dc.resume() first.");
 
-		const reload = client.hotReload();
+		const reload = this.options.reload ? this.options.reload(client) : client.hotReload();
 		// Clear once settled normally; keep rejections unhandled-safe until awaited in cleanup/later calls.
 		void reload.then(
 			() => {
@@ -287,24 +296,29 @@ export class SharedDebugSession {
 	}
 
 	/**
-	 * Sets a single breakpoint, triggers a hot reload, and waits until that breakpoint is hit.
+	 * Sets a single breakpoint, triggers the configured reload, and waits until execution stops.
 	 *
 	 * @param client Underlying shared debug client backing the active proxy.
-	 * @param expectedLocation Breakpoint file path and 1-based line expected to stop.
+	 * @param location Breakpoint file path and 1-based line to set.
+	 * @param expectedStopLocation Optional stop assertions passed to `assertStoppedLocation("breakpoint", ...)` (defaults to `location`).
 	 */
-	private async reloadToBreakpoint(client: DartDebugClient, expectedLocation: { line: number; path: string }): Promise<void> {
+	private async reloadToBreakpoint(
+		client: DartDebugClient,
+		location: { line: number; path: string },
+		expectedStopLocation?: IPartialLocation,
+	): Promise<void> {
 		if (this.client !== client || client.hasTerminated)
 			throw new Error("Shared debug session is no longer active.");
 		if (this.isPaused)
 			throw new Error("Cannot reload to breakpoint while the shared debug session is paused; call dc.resume() first.");
 
-		const stopped = client.assertStoppedLocation("breakpoint", expectedLocation);
+		const stopped = client.assertStoppedLocation("breakpoint", expectedStopLocation ?? location);
 		// Suppress unhandled rejection if setBreakpoints/startReload fails before stopped settles.
 		void stopped.catch(() => undefined);
 
 		const startAndWatchReloadFailure = this.setBreakpoints(client, {
-			breakpoints: [{ line: expectedLocation.line }],
-			source: { path: expectedLocation.path },
+			breakpoints: [{ line: location.line }],
+			source: { path: location.path },
 		})
 			.then(() => this.startReload(client))
 			.then(() => {
@@ -324,7 +338,7 @@ export class SharedDebugSession {
 	}
 
 	/**
-	 * Awaits and clears any tracked in-flight hot reload promise, failing fast if `client` terminates.
+	 * Awaits and clears any tracked in-flight reload promise, failing fast if `client` terminates.
 	 *
 	 * @param client Raw shared debug client to watch for termination.
 	 */

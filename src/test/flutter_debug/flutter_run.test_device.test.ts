@@ -8,6 +8,7 @@ import { fsPath } from "../../shared/utils/fs";
 import { DartDebugClient } from "../dart_debug_client";
 import { createDebugClient, ensureServiceExtensionValue, flutterTestDeviceId, flutterTestDeviceIsWeb, killFlutterTester, startDebugger, waitAllThrowIfTerminates } from "../debug_helpers";
 import { activateWithoutAnalysis, closeAllOpenFiles, customScriptExt, defer, deferUntilLast, delay, flutterHelloWorldFolder, flutterHelloWorldMainFile, flutterHelloWorldNavigateFromFile, flutterHelloWorldNavigateToFile, flutterHelloWorldOverflowFile, flutterHelloWorldReadmeFile, flutterHelloWorldStack60File, getLaunchConfiguration, getPackages, makeTrivialChangeToFileDirectly, openFile, positionOf, privateApi, saveTrivialChangeToFile, sb, setConfigForTest, waitForResult, watchPromise } from "../helpers";
+import { SharedDebugSession } from "../shared_debug_session";
 
 describe(`flutter run debugger (only test device)`, () => {
 	beforeEach("Skip test-device tests on web", function () {
@@ -19,7 +20,17 @@ describe(`flutter run debugger (only test device)`, () => {
 	beforeEach("activate flutterHelloWorldMainFile", () => activateWithoutAnalysis(flutterHelloWorldMainFile));
 
 	let dc: DartDebugClient;
-	beforeEach("create debug client", () => {
+	const shared = new SharedDebugSession({
+		afterTerminate: () => watchPromise("Killing flutter_tester processes", killFlutterTester()),
+		debuggerType: DebuggerType.Flutter,
+		onClient: (client) => dc = client,
+		script: flutterHelloWorldMainFile,
+		waitForReady: (client) => client.flutterAppStarted(),
+	});
+
+	beforeEach("create debug client", function () {
+		if (shared.ownsTest(this.currentTest))
+			return;
 		if (privateApi.debugSessions.length > 0) {
 			privateApi.logger.warn(`Some debug sessions are already running before test started:`);
 			for (const debugSession of privateApi.debugSessions) {
@@ -32,7 +43,9 @@ describe(`flutter run debugger (only test device)`, () => {
 		dc = createDebugClient(DebuggerType.Flutter);
 	});
 
-	beforeEach(() => {
+	beforeEach(function () {
+		if (shared.ownsTest(this.currentTest))
+			return;
 		deferUntilLast("Kill flutter_tester", () => watchPromise("Killing flutter_tester processes", killFlutterTester()));
 	});
 
@@ -82,16 +95,7 @@ describe(`flutter run debugger (only test device)`, () => {
 		});
 	});
 
-	it("can override platform/brightness, re-sends theme on hot restart only if set by us, and can launch DevTools externally", async () => {
-		const config = await startDebugger(dc, flutterHelloWorldMainFile);
-		await waitAllThrowIfTerminates(dc,
-			dc.flutterAppStarted(),
-			watchPromise("assertOutputContains", dc.assertOutputContains("console", `Launching lib${path.sep}main.dart on Flutter test device in debug mode...\n`)),
-			watchPromise("configurationSequence", dc.configurationSequence()),
-			watchPromise("launch", dc.launch(config)),
-		);
-
-		// Can override platform
+	shared.it("can override platform", async () => {
 		// Wait for Platform extension before trying to call it.
 		await waitForResult(() => privateApi.debugCommands.vmServices.serviceExtensionIsLoaded(VmServiceExtension.PlatformOverride), "Platform override loaded");
 
@@ -101,8 +105,9 @@ describe(`flutter run debugger (only test device)`, () => {
 			await vs.commands.executeCommand("flutter.overridePlatform");
 			await ensureServiceExtensionValue(VmServiceExtension.PlatformOverride, platform, dc);
 		}
+	});
 
-		// Can toggle brightness/theme
+	shared.it("can toggle brightness/theme and re-send on hot restart only if set by us", async () => {
 		// Wait for Brightness extension before trying to call it.
 		await waitForResult(() => privateApi.debugCommands.vmServices.serviceExtensionIsLoaded(VmServiceExtension.BrightnessOverride), "Brightness override loaded");
 
@@ -142,28 +147,22 @@ describe(`flutter run debugger (only test device)`, () => {
 			// this case that other tool is fake and did not).
 			await ensureServiceExtensionValue(VmServiceExtension.BrightnessOverride, "Brightness.light", dc);
 		}
+	});
 
-		// Can launch DevTools externally.
-		{
-			await setConfigForTest("dart", "devToolsLocation", "external");
-			const openBrowserCommand = sb.stub(privateApi.envUtils, "openInBrowser").resolves();
+	shared.it("can launch DevTools externally", async () => {
+		await setConfigForTest("dart", "devToolsLocation", "external");
+		const openBrowserCommand = sb.stub(privateApi.envUtils, "openInBrowser").resolves();
 
-			const devTools: { url: string, dispose: () => void } = await watchPromise("executeCommand", await vs.commands.executeCommand("dart.openDevTools"));
-			assert.ok(openBrowserCommand.calledOnce);
-			assert.ok(devTools);
-			// Clean up DevTools if it wasn't being eagerly spawned.
-			if (!privateApi.workspaceContext.config.startDevToolsServerEagerly)
-				defer("Dispose DevTools", devTools.dispose);
-			assert.ok(devTools.url);
+		const devTools: { url: string, dispose: () => void } = await watchPromise("executeCommand", await vs.commands.executeCommand("dart.openDevTools"));
+		assert.ok(openBrowserCommand.calledOnce);
+		assert.ok(devTools);
+		// Clean up DevTools if it wasn't being eagerly spawned.
+		if (!privateApi.workspaceContext.config.startDevToolsServerEagerly)
+			defer("Dispose DevTools", devTools.dispose);
+		assert.ok(devTools.url);
 
-			const serverResponse = await watchPromise("fetch", privateApi.webClient.fetch(devTools.url));
-			assert.notEqual(serverResponse.indexOf("flutter_bootstrap.js"), -1, `Expected response to contain "flutter_bootstrap.js" but was ${serverResponse}`);
-		}
-
-		await waitAllThrowIfTerminates(dc,
-			dc.waitForEvent("terminated"),
-			dc.terminateRequest(),
-		);
+		const serverResponse = await watchPromise("fetch", privateApi.webClient.fetch(devTools.url));
+		assert.notEqual(serverResponse.indexOf("flutter_bootstrap.js"), -1, `Expected response to contain "flutter_bootstrap.js" but was ${serverResponse}`);
 	});
 
 	it("resolves relative paths", async () => {
@@ -353,112 +352,80 @@ describe(`flutter run debugger (only test device)`, () => {
 		}
 	});
 
-	it("logs expected text (and does not stop) at a logpoint", async () => {
+	shared.it("logs expected text (and does not stop) at a logpoint", async () => {
 		await openFile(flutterHelloWorldMainFile);
-		const config = await startDebugger(dc, flutterHelloWorldMainFile);
 
 		let didStop = false;
 		dc.on("stopped", (e: DebugProtocol.StoppedEvent) => { if (e.body?.reason !== "entry") didStop = true; });
 
 		await waitAllThrowIfTerminates(dc,
-			dc.waitForEvent("initialized")
-				.then(() => dc.setBreakpointsRequest({
-					breakpoints: [{
-						line: positionOf("^// BREAKPOINT1").line,
-						// VS Code says to use {} for expressions, but we want to support Dart's native too, so
-						// we have examples of both (as well as "escaped" brackets).
-						logMessage: '${s} The \\{year} is """{(new DateTime.now()).year}"""',
-					}],
-					source: { path: fsPath(flutterHelloWorldMainFile) },
-				}))
-				.then(() => dc.configurationDoneRequest()),
+			dc.setBreakpointsRequest({
+				breakpoints: [{
+					line: positionOf("^// BREAKPOINT1").line,
+					// VS Code says to use {} for expressions, but we want to support Dart's native too, so
+					// we have examples of both (as well as "escaped" brackets).
+					logMessage: '${s} The \\{year} is """{(new DateTime.now()).year}"""',
+				}],
+				source: { path: fsPath(flutterHelloWorldMainFile) },
+			}).then(() => dc.startReload()),
 			dc.assertOutputContains("console", `Hello! The {year} is """${(new Date()).getFullYear()}"""\n`)
-				.then(() => delay(500))
-				.then(() => dc.terminateRequest()),
-			dc.waitForEvent("terminated"),
-			dc.launch(config),
+				.then(() => delay(500)),
 		);
 
 		assert.equal(didStop, false);
 	});
 
-	describe("can evaluate at breakpoint", () => {
-		it("simple expressions, complex expressions, and expressions that return variables", async () => {
-			await openFile(flutterHelloWorldMainFile);
-			const config = await startDebugger(dc, flutterHelloWorldMainFile);
-
-			const breakpoint1Line = positionOf("^// BREAKPOINT1").line;
-			const breakpoint2Line = positionOf("^// BREAKPOINT2").line;
-
-			// BREAKPOINT2 is in a top-level function called before BREAKPOINT1.
-			await waitAllThrowIfTerminates(
-				dc,
-				dc.waitForEvent("initialized")
-					.then(() => dc.setBreakpointsRequest({
-						breakpoints: [
-							{ line: breakpoint2Line },
-							{ line: breakpoint1Line },
-						],
-						source: { path: fsPath(flutterHelloWorldMainFile) },
-					}))
-					.then(() => dc.configurationDoneRequest()),
-				dc.assertStoppedLocation("breakpoint", {
-					line: breakpoint2Line,
-					path: fsPath(flutterHelloWorldMainFile),
-				}),
-				dc.launch(config),
-			);
-
-			// Complex expressions when in a top-level function.
-			{
-				const evaluateResult = await dc.evaluateForFrame(`(new DateTime.now()).year`);
-				assert.ok(evaluateResult);
-				assert.equal(evaluateResult.result, (new Date()).getFullYear().toString());
-				assert.equal(evaluateResult.variablesReference, 0);
-			}
-
-			// Resume to BREAKPOINT1.
-			await waitAllThrowIfTerminates(
-				dc,
-				dc.assertStoppedLocation("breakpoint", {
-					line: breakpoint1Line,
-					path: fsPath(flutterHelloWorldMainFile),
-				}),
-				dc.resume(),
-			);
-
-			const stack = await dc.getStack();
-			const frameId = stack.body.stackFrames[0].id;
-			// Simple expressions.
-			{
-				const evaluateResult = await dc.evaluateForFrame(`"test"`, { frameId });
-				assert.ok(evaluateResult);
-				assert.equal(evaluateResult.result, `"test"`);
-				assert.equal(evaluateResult.variablesReference, 0);
-			}
-
-			// Complex expressions.
-			{
-				const evaluateResult = await dc.evaluateForFrame(`(new DateTime.now()).year`, { frameId });
-				assert.ok(evaluateResult);
-				assert.equal(evaluateResult.result, (new Date()).getFullYear().toString());
-				assert.equal(evaluateResult.variablesReference, 0);
-			}
-
-			// An expression that returns a variable.
-			{
-				const evaluateResult = await dc.evaluateForFrame(`new DateTime.now()`, { frameId });
-				const thisYear = new Date().getFullYear().toString();
-				assert.ok(evaluateResult);
-				assert.ok(evaluateResult.result.startsWith("DateTime (" + thisYear), `Result '${evaluateResult.result}' did not start with ${thisYear}`);
-				assert.ok(evaluateResult.variablesReference);
-			}
-
-			await waitAllThrowIfTerminates(dc,
-				dc.waitForEvent("terminated"),
-				dc.terminateRequest(),
-			);
+	shared.it("can evaluate at breakpoint: simple expressions", async () => {
+		await openFile(flutterHelloWorldMainFile);
+		await dc.reloadToBreakpoint({
+			line: positionOf("^// BREAKPOINT1").line,
+			path: fsPath(flutterHelloWorldMainFile),
 		});
+
+		const evaluateResult = await dc.evaluateForFrame(`"test"`);
+		assert.ok(evaluateResult);
+		assert.equal(evaluateResult.result, `"test"`);
+		assert.equal(evaluateResult.variablesReference, 0);
+	});
+
+	shared.it("can evaluate at breakpoint: complex expressions", async () => {
+		await openFile(flutterHelloWorldMainFile);
+		await dc.reloadToBreakpoint({
+			line: positionOf("^// BREAKPOINT1").line,
+			path: fsPath(flutterHelloWorldMainFile),
+		});
+
+		const evaluateResult = await dc.evaluateForFrame(`(new DateTime.now()).year`);
+		assert.ok(evaluateResult);
+		assert.equal(evaluateResult.result, (new Date()).getFullYear().toString());
+		assert.equal(evaluateResult.variablesReference, 0);
+	});
+
+	shared.it("can evaluate at breakpoint: an expression that returns a variable", async () => {
+		await openFile(flutterHelloWorldMainFile);
+		await dc.reloadToBreakpoint({
+			line: positionOf("^// BREAKPOINT1").line,
+			path: fsPath(flutterHelloWorldMainFile),
+		});
+
+		const evaluateResult = await dc.evaluateForFrame(`new DateTime.now()`);
+		const thisYear = new Date().getFullYear().toString();
+		assert.ok(evaluateResult);
+		assert.ok(evaluateResult.result.startsWith("DateTime (" + thisYear), `Result '${evaluateResult.result}' did not start with ${thisYear}`);
+		assert.ok(evaluateResult.variablesReference);
+	});
+
+	shared.it("can evaluate at breakpoint: complex expressions when in a top level function", async () => {
+		await openFile(flutterHelloWorldMainFile);
+		await dc.reloadToBreakpoint({
+			line: positionOf("^// BREAKPOINT2").line,
+			path: fsPath(flutterHelloWorldMainFile),
+		});
+
+		const evaluateResult = await dc.evaluateForFrame(`(new DateTime.now()).year`);
+		assert.ok(evaluateResult);
+		assert.equal(evaluateResult.result, (new Date()).getFullYear().toString());
+		assert.equal(evaluateResult.variablesReference, 0);
 	});
 
 	describe("can evaluate when not at a breakpoint (global expression evaluation)", function () {

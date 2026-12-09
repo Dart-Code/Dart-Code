@@ -573,7 +573,8 @@ export class DartDebugClient extends DebugClient {
 	}
 
 	/**
-	 * Triggers a hot reload on an already-running shared debug session without awaiting completion.
+	 * Triggers the session's configured reload action (hot reload by default, or e.g. `hotRestart`
+	 * for `webdev`) on an already-running shared debug session without awaiting completion.
 	 *
 	 * Replaces the cold-start `waitForEvent("initialized")` -> `setBreakpointsRequest` ->
 	 * `configurationDoneRequest` + `launch` sequence (so callers set breakpoints via
@@ -593,17 +594,24 @@ export class DartDebugClient extends DebugClient {
 	}
 
 	/**
-	 * Sets a breakpoint on an already-running shared debug session, triggers a hot reload via
-	 * {@link startReload}, and waits until execution stops at `expectedLocation`.
+	 * Sets a breakpoint on an already-running shared debug session, triggers the session's configured
+	 * reload via {@link startReload}, and waits until execution stops.
 	 *
 	 * Replaces {@link hitBreakpoint}, which sets a breakpoint as part of launching a new debug session.
-	 * Instead of launching, this updates breakpoints on the live session, kicks off a tracked hot reload
-	 * without blocking on `build()`, and awaits `assertStoppedLocation("breakpoint", expectedLocation)`.
+	 * Instead of launching, this updates breakpoints on the live session, kicks off a tracked reload
+	 * without blocking on `build()`, and awaits `assertStoppedLocation("breakpoint", expectedStopLocation ?? location)`.
 	 *
 	 * Rejects when called on a standalone (non-shared) client because there is no `SharedDebugSession`
 	 * to track and await the pending reload; use {@link hitBreakpoint} in standalone tests.
+	 *
+	 * @param _location Breakpoint file path and 1-based line to set.
+	 * @param _expectedStopLocation Optional stop assertions passed to `assertStoppedLocation("breakpoint", ...)`
+	 * (defaults to `location`; pass `{}` on web to avoid source-map path/line mismatches).
 	 */
-	public reloadToBreakpoint(_expectedLocation: { line: number; path: string }): Promise<void> {
+	public reloadToBreakpoint(
+		_location: { line: number; path: string },
+		_expectedStopLocation?: IPartialLocation,
+	): Promise<void> {
 		return Promise.reject(new Error("dc.reloadToBreakpoint() is only supported in a shared debug session; use dc.hitBreakpoint() in standalone tests."));
 	}
 }
