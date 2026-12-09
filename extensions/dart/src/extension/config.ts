@@ -2,6 +2,7 @@ import { ConfigurationTarget, Uri, workspace, WorkspaceConfiguration } from "vsc
 import { CustomDevToolsConfig, GetSDKCommandConfig } from "../../../../src/shared/interfaces";
 import { NullAsUndefined, nullToUndefined } from "../../../../src/shared/utils";
 import { prepareLogFilePath } from "../../../../src/shared/utils/fs";
+import { TestFileMappings } from "../../../../src/shared/utils/test_file_mappings";
 import { resolvePaths } from "../../../../src/shared/vscode/utils";
 import { DevToolsLocations, DevToolsLocationsWithDefault } from "./sdk/dev_tools/manager";
 import { insertWorkspaceName } from "./utils";
@@ -277,6 +278,24 @@ export class ResourceConfig {
 		return prepareLogFilePath(insertWorkspaceName(resolvePaths(this.getConfig<null | string>(key, null))));
 	}
 
+	/**
+	 * Reads an object-valued setting from the most specific configured scope without shallow-merging
+	 * keys with VS Code's manifest `default` or lower-precedence scopes, falling back to `package.json`'s
+	 * `defaultValue` when unset.
+	 *
+	 * VS Code's `.get()` merges `"type": "object"` settings with `"default"`, which would keep built-in
+	 * default keys ahead of custom entries and prevent users from overriding or clearing mappings.
+	 */
+	private getUnmergedObjectConfig<T extends object>(key: string): T | undefined {
+		const inspected = this.config.inspect<T>(key);
+		for (const candidate of [inspected?.workspaceFolderValue, inspected?.workspaceValue, inspected?.globalValue, inspected?.defaultValue]) {
+			// Guard against malformed non-object entries (such as `null` or arrays) in user JSON settings.
+			if (candidate && typeof candidate === "object" && !Array.isArray(candidate))
+				return candidate;
+		}
+		return undefined;
+	}
+
 	get analysisExcludedFolders(): string[] { return this.getConfig<string[]>("analysisExcludedFolders", []); }
 	get cliAdditionalArgs(): string[] { return this.getConfig<string[]>("cliAdditionalArgs", []); }
 	get daemonPort(): undefined | number { return this.getConfig<null | number>("daemonPort", null); }
@@ -300,6 +319,7 @@ export class ResourceConfig {
 	get showGettersInDebugViews(): boolean { return this.getConfig<boolean>("showGettersInDebugViews", true); }
 	get suppressTestTimeouts(): "never" | "debug" | "always" { return this.getConfig<"never" | "debug" | "always">("suppressTestTimeouts", "debug"); }
 	get testAdditionalArgs(): string[] { return this.getConfig<string[]>("testAdditionalArgs", []); }
+	get testFileMappings(): TestFileMappings { return this.getUnmergedObjectConfig<TestFileMappings>("testFileMappings") ?? {}; }
 	get vmAdditionalArgs(): string[] { return this.getConfig<string[]>("vmAdditionalArgs", []); }
 	get webDaemonLogFile(): undefined | string { return this.getLogFileConfig("webDaemonLogFile"); }
 }

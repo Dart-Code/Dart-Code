@@ -12,6 +12,7 @@ import { sortBy } from "../../../../../src/shared/utils/array";
 import { fsPath, getPackageName, isWithinPath, mkDirRecursive, uriComparisonString } from "../../../../../src/shared/utils/fs";
 import { TestOutlineInfo } from "../../../../../src/shared/utils/outline";
 import { TestSelection, createTestFileAction, defaultTestFileContents, getLaunchConfig, getTestSelectionForNodes, getTestSelectionForOutline } from "../../../../../src/shared/utils/test";
+import { resolveTestOrImplementationFiles } from "../../../../../src/shared/utils/test_file_mappings";
 import { getLaunchConfigDefaultTemplate } from "../../../../../src/shared/vscode/debugger";
 import { getActiveRealFileEditor, isDartDocument } from "../../../../../src/shared/vscode/editors";
 import { locateBestProjectRoot } from "../../../../../src/shared/vscode/project";
@@ -41,6 +42,11 @@ export class TestCommands implements IAmDisposable {
 			vs.commands.registerCommand("dart.goToTestOrImplementationFile", () => this.goToTestOrImplementationFile(), this),
 			vs.commands.registerCommand("dart.findTestOrImplementationFile", () => this.findTestOrImplementationFile(), this),
 			vs.window.onDidChangeActiveTextEditor((e) => this.updateEditorContexts(e)),
+			// Refresh navigation context keys immediately when test file mapping settings are edited.
+			vs.workspace.onDidChangeConfiguration((e) => {
+				if (e.affectsConfiguration("dart.testFileMappings"))
+					this.updateEditorContexts(vs.window.activeTextEditor);
+			}),
 		);
 
 		// Run for current open editor.
@@ -364,6 +370,10 @@ export class TestCommands implements IAmDisposable {
 		return this.locateTestOrImplementationFile(undefined, { showFindDialogIfNoMatches: true });
 	}
 
+	/**
+	 * Navigates between a Dart implementation file and its corresponding test file, prompting to create
+	 * a test file or opening Quick Open search when no existing match is found.
+	 */
 	private async locateTestOrImplementationFile(resource?: vs.Uri, { showFindDialogIfNoMatches }: { showFindDialogIfNoMatches?: boolean } = {}): Promise<void> {
 		const doc = resource
 			? await vs.workspace.openTextDocument(resource)
@@ -372,17 +382,14 @@ export class TestCommands implements IAmDisposable {
 			return;
 
 		const filePath = fsPath(doc.uri);
-		const isTest = isTestFile(filePath);
-		const candidateFiles = isTest
-			? this.getCandidateImplementationFiles(filePath)
-			: this.getCandidateTestFiles(filePath);
+		const { isTest, candidateFiles, searchFileName } = this.resolveTestOrImplementationCandidates(doc.uri, filePath);
 
 		let otherExistingFile = candidateFiles.find(fs.existsSync);
 		const otherFile = otherExistingFile ?? (candidateFiles.length ? candidateFiles[0] : undefined);
 
 		// If no match and we want to search, search...
 		if (!otherExistingFile && showFindDialogIfNoMatches)
-			return this.showSearchResults(filePath, isTest);
+			return this.showSearchResults(filePath, isTest, otherFile ? path.basename(otherFile) : searchFileName);
 
 		let selectionOffset: number | undefined;
 		let selectionLength: number | undefined;
@@ -413,92 +420,75 @@ export class TestCommands implements IAmDisposable {
 			selectionLength = testFileInfo.selectionLength;
 		}
 
-		const document = await vs.workspace.openTextDocument(otherExistingFile!);
+		if (!otherExistingFile)
+			return;
+
+		const document = await vs.workspace.openTextDocument(otherExistingFile);
 		const editor = await vs.window.showTextDocument(document);
 
 		if (selectionOffset && selectionLength)
 			editor.selection = new vs.Selection(document.positionAt(selectionOffset), document.positionAt(selectionOffset + selectionLength));
 	}
 
-	private showSearchResults(filePath: string, isTest: boolean) {
-		const sourceFileBaseName = path.parse(filePath).name;
-		const targetFileBaseName = isTest
-			? (sourceFileBaseName.endsWith("_test") ? sourceFileBaseName.substring(0, sourceFileBaseName.length - "_test".length) : sourceFileBaseName)
-			: `${sourceFileBaseName}_test`;
-		void vs.commands.executeCommand("workbench.action.quickOpen", `${targetFileBaseName}.dart`);
+	/**
+	 * Opens Quick Open seeded with `targetFileName` when available, or falls back to adding/stripping `_test.dart`.
+	 */
+	private showSearchResults(filePath: string, isTest: boolean, targetFileName?: string) {
+		if (!targetFileName) {
+			// Fall back to the standard Dart `_test.dart` suffix convention when no configured rule supplied a filename.
+			const sourceFileBaseName = path.parse(filePath).name;
+			const targetFileBaseName = isTest
+				? (sourceFileBaseName.endsWith("_test") ? sourceFileBaseName.substring(0, sourceFileBaseName.length - "_test".length) : sourceFileBaseName)
+				: `${sourceFileBaseName}_test`;
+			targetFileName = `${targetFileBaseName}.dart`;
+		}
+		void vs.commands.executeCommand("workbench.action.quickOpen", targetFileName);
 	}
 
+	/**
+	 * Updates context keys controlling whether Test/Implementation navigation commands are enabled for `e`.
+	 */
 	private updateEditorContexts(e: vs.TextEditor | undefined): void {
 		isInTestFileThatHasImplementation = false;
 		isInImplementationFileThatCanHaveTest = false;
 
 		if (e?.document && isDartDocument(e.document)) {
 			const filePath = fsPath(e.document.uri);
-			if (isTestFile(filePath)) {
+			const { isTest, candidateFiles } = this.resolveTestOrImplementationCandidates(e.document.uri, filePath);
+			if (isTest) {
 				// Implementation files must exist.
-				const implementationFilePath = this.getCandidateImplementationFiles(filePath).find(fs.existsSync);
-				isInTestFileThatHasImplementation = !!implementationFilePath && fs.existsSync(implementationFilePath);
+				isInTestFileThatHasImplementation = !!candidateFiles.find(fs.existsSync);
 			} else {
-				isInImplementationFileThatCanHaveTest = this.getCandidateTestFiles(filePath).length > 0;
+				isInImplementationFileThatCanHaveTest = candidateFiles.length > 0;
 			}
 		}
 
 		void vs.commands.executeCommand("setContext", CAN_JUMP_BETWEEN_TEST_IMPLEMENTATION, isInTestFileThatHasImplementation || isInImplementationFileThatCanHaveTest);
 	}
 
-	private getCandidateImplementationFiles(filePath: string): string[] {
-		const candidates: string[] = [];
+	/**
+	 * Resolves candidate test or implementation files for `filePath` and determines which direction to navigate.
+	 */
+	private resolveTestOrImplementationCandidates(uri: vs.Uri, filePath: string): { isTest: boolean; candidateFiles: string[]; searchFileName?: string } {
+		// Pass allowOutsideWorkspace = true so files opened from path dependencies or external folders still map against their own pub root,
+		// falling back to the enclosing VS Code workspace folder (e.g. Bazel).
+		const workspaceFolder = vs.workspace.getWorkspaceFolder(uri);
+		const projectRoot = locateBestProjectRoot(filePath, true)
+			?? (workspaceFolder ? fsPath(workspaceFolder.uri) : undefined);
 
-		const pathSegments = filePath.split(path.sep);
-		const testFolderIndex = pathSegments.lastIndexOf("test");
+		// For loose files outside any project or workspace, evaluate both the file's containing directory (so
+		// filename-only rules like `${name}.dart` match) and the filesystem root (so leading-globstar sibling
+		// rules like `**/lib/...` still match) per rule in configured mapping order.
+		const candidateRoots = projectRoot ?? [path.dirname(filePath), path.parse(filePath).root];
 
-		// Remove _test from the filename.
-		pathSegments[pathSegments.length - 1] = pathSegments[pathSegments.length - 1].replace(/_test\.dart/, ".dart");
-
-		// Add a copy with test -> lib
-		if (testFolderIndex !== -1) {
-			const temp = [...pathSegments];
-			temp[testFolderIndex] = "lib";
-			candidates.push(temp.join(path.sep));
-
-			// Also add a copy with test -> lib/src to match what we do the other way
-			temp.splice(testFolderIndex + 1, 0, "src");
-			candidates.push(temp.join(path.sep));
-		}
-
-		// Add the original path to support files alongside.
-		candidates.push(pathSegments.join(path.sep));
-
-		return candidates;
-	}
-
-	private getCandidateTestFiles(filePath: string): string[] {
-		const candidates: string[] = [];
-
-		const pathSegments = filePath.split(path.sep);
-		const libFolderIndex = pathSegments.lastIndexOf("lib");
-
-		// Add _test to the filename.
-		pathSegments[pathSegments.length - 1] = pathSegments[pathSegments.length - 1].replace(/\.dart/, "_test.dart");
-
-		// Add a copy with lib -> test
-		if (libFolderIndex !== -1) {
-			const temp = [...pathSegments];
-			temp[libFolderIndex] = "test";
-			candidates.push(temp.join(path.sep));
-
-			// If we're in lib/src, also add a copy in the corresponding test folder without
-			// the src/ since sometimes src/ is omitted in the test paths.
-			if (temp[libFolderIndex + 1] === "src") {
-				temp.splice(libFolderIndex + 1, 1);
-				candidates.push(temp.join(path.sep));
-			}
-		}
-
-		// Add the original path to support files alongside.
-		candidates.push(pathSegments.join(path.sep));
-
-		return candidates;
+		// `isTestFile` reflects Dart-Code's built-in `_test.dart` / `dart.allowTestsOutsideTestFolder` heuristic,
+		// which `resolveTestOrImplementationFiles` uses as a fallback when no mapping matches or when ambiguous rules tie.
+		return resolveTestOrImplementationFiles(
+			filePath,
+			candidateRoots,
+			config.for(uri).testFileMappings,
+			isTestFile(filePath),
+		);
 	}
 
 	public dispose(): void {

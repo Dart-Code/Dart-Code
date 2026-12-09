@@ -43,6 +43,7 @@ See [`docs/repository-layout.md`](docs/repository-layout.md) for the canonical d
 - No trailing spaces.
 - Include full stops on comment sentences.
 - Use JSDoc (`/** ... */`) for documentation comments rather than Dart-style `///` comments. Only convert existing `///` comments when adding or modifying them.
+- Add JSDoc comments to all non-trivial functions and methods (even if not exported), and add inline comments explaining complex statements, regexes, or non-obvious logic.
 - Avoid braces for simple one-line if/else blocks.
 
 

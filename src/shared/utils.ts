@@ -205,8 +205,12 @@ export function notNullOrUndefined<T>(x: T | null | undefined): x is T {
 	return notUndefined(x) && notNull(x);
 }
 
+/**
+ * Derives a human-readable test group name from a Dart filename by stripping a trailing `_test.dart`
+ * or `.dart` suffix and replacing underscores with spaces.
+ */
 export function generateTestNameFromFileName(input: string) {
-	return path.basename(input).replace("_test.dart", "").replace(/_/g, " ");
+	return path.basename(input).replace(/(_test)?\.dart$/, "").replace(/_/g, " ");
 }
 
 export function escapeDartString(input: string) {
