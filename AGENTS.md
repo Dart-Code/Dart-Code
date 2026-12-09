@@ -26,7 +26,7 @@ See [`docs/repository-layout.md`](docs/repository-layout.md) for the canonical d
 
 ### General Project Rules
 
-- All code and tests must be cross-platform across Windows, macOS, and Linux (using `path.join()`, `path.delimiter`, and `tryDelete()` for Windows file locks).
+- All code and tests must be cross-platform across Windows, macOS, and Linux (for example, using `path.join()`, `path.delimiter`, `tryDelete()` for Windows file locks, and taking care when spawning processes).
 - Never access `.fsPath` (on `Uri`) or `.fileName` (on `TextDocument`) directly (enforced by lints). Always use the `fsPath()` helper in `src/shared/utils/fs.ts` (for example `fsPath(uri)` or `fsPath(doc.uri)`), which normalizes Windows drive letters and path casing.
 - Never access `globalState`, `workspaceState`, `globalStorageUri`, or `storageUri` directly on VS Code's `ExtensionContext` (enforced by lints). Always use the `Context` wrapper in `src/shared/vscode/workspace.ts` (`globalState` across all profiles, `profileState` per VS Code profile, `workspaceState` per workspace, and `extensionStorageUri`).
 - Never import `extensions/dart/src/extension/` or `extensions/flutter/src/` outside its own extension folder, and do not add new imports of `extensions/dart/src/debug/` (enforced by ESLint). In tests, access live extension internals via `privateApi` (`InternalExtensionApi` in `src/shared/vscode/interfaces.ts` and `extensions/dart/src/extension/extension.ts`) or stateless `src/shared/` helpers. See [`docs/repository-layout.md`](docs/repository-layout.md) for full bundle and import boundary rules.
