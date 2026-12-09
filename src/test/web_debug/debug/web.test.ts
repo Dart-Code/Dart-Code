@@ -19,8 +19,6 @@ describe("web debugger", () => {
 		debuggerType: DebuggerType.Web,
 		onClient: (client) => dc = client,
 		reload: async (client) => {
-			// If we restart too fast, things fail :-/
-			await delay(500);
 			await Promise.all([
 				client.assertOutputContains("stdout", "Restarted app"),
 				client.customRequest("hotRestart"),

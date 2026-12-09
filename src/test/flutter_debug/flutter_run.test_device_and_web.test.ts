@@ -31,7 +31,13 @@ describe(`flutter run debugger (launch on ${flutterTestDeviceId})`, () => {
 		debuggerType: DebuggerType.Flutter,
 		onClient: (client) => dc = client,
 		script: flutterHelloWorldMainFile,
-		waitForReady: (client) => client.flutterAppStarted(),
+		waitForReady: async (client) => {
+			await Promise.all([
+				client.flutterAppStarted(),
+				// Wait for initial build() to complete before setting breakpoints.
+				client.assertOutputContains("stdout", "TString: String"),
+			]);
+		},
 	});
 
 	beforeEach("create debug client", function () {

@@ -562,9 +562,10 @@ export class DartDebugClient extends DebugClient {
 		]);
 	}
 
-	public async hotReload(): Promise<void> {
+	public async hotReload(options?: { skipDelay?: boolean }): Promise<void> {
 		// If we reload too fast, things fail :-/
-		await delay(500);
+		if (!options?.skipDelay)
+			await delay(500);
 
 		await Promise.all([
 			this.waitForHotReload(),
