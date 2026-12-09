@@ -37,9 +37,6 @@ describe("flutter test debugger", () => {
 	});
 
 	it("runs the provided script regardless of what's open", async () => {
-		// Only the program-resolution precedence is extension-owned coverage
-		// here; running the script to completion is covered by the folder and
-		// run-all tests above, so avoid another `flutter test` launch.
 		await openFile(flutterTestMainFile);
 		const config = await getLaunchConfiguration(flutterTestOtherFile);
 		assert.equal(config!.program, fsPath(flutterTestOtherFile));
