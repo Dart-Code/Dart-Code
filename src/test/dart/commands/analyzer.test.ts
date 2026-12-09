@@ -378,6 +378,147 @@ describe("analyzer", () => {
 
 			assert.deepEqual(results[2], { formatOnSave: true });
 		});
+
+		it("rewrites single snippet text edits in provideCodeActions to apply commands", async () => {
+			const middleware = getMiddleware();
+			const doc = await vs.workspace.openTextDocument(helloWorldMainFile);
+			const textEdit = new vs.TextEdit(new vs.Range(0, 0, 0, 5), "snippet($1)");
+			(textEdit as vs.TextEdit & { isCustomSnippet?: boolean }).isCustomSnippet = true;
+			const workspaceEdit = new vs.WorkspaceEdit();
+			workspaceEdit.set(helloWorldMainFile, [textEdit]);
+			const action = new vs.CodeAction("Extract", vs.CodeActionKind.Refactor);
+			action.edit = workspaceEdit;
+
+			const result = await middleware.provideCodeActions!(
+				doc,
+				new vs.Range(0, 0, 0, 1),
+				{ diagnostics: [], triggerKind: vs.CodeActionTriggerKind.Invoke, only: undefined },
+				fakeCancellationToken,
+				() => [action],
+			);
+
+			assert.deepEqual(result, [action]);
+			assert.equal(action.edit, undefined);
+			assert.equal(action.command?.command, "_dart.applySnippetTextEdit");
+			assert.equal(action.command?.title, "Apply edit");
+			const args = action.command?.arguments as [number, vs.Uri, vs.TextEdit];
+			assert.equal(args[0], doc.version);
+			assert.equal(args[1], helloWorldMainFile);
+			assert.equal(args[2].newText, "snippet($1)");
+		});
+
+		it("upgrades ${0|choice|} tabstops to ${1|choice|} when rewriting snippet edits", async () => {
+			const middleware = getMiddleware();
+			const doc = await vs.workspace.openTextDocument(helloWorldMainFile);
+			const makeAction = (newText: string) => {
+				const textEdit = new vs.TextEdit(new vs.Range(0, 0, 0, 5), newText);
+				(textEdit as vs.TextEdit & { isCustomSnippet?: boolean }).isCustomSnippet = true;
+				const workspaceEdit = new vs.WorkspaceEdit();
+				workspaceEdit.set(helloWorldMainFile, [textEdit]);
+				const action = new vs.CodeAction("Extract", vs.CodeActionKind.Refactor);
+				action.edit = workspaceEdit;
+				return action;
+			};
+			const singleChoice = makeAction("a ${0|x|} b");
+			const doubleChoice = makeAction("a ${0|x|} b ${0|y|}");
+
+			await middleware.provideCodeActions!(
+				doc,
+				new vs.Range(0, 0, 0, 1),
+				{ diagnostics: [], triggerKind: vs.CodeActionTriggerKind.Invoke, only: undefined },
+				fakeCancellationToken,
+				() => [singleChoice, doubleChoice],
+			);
+
+			const singleArgs = singleChoice.command?.arguments as [number, vs.Uri, vs.TextEdit];
+			assert.equal(singleArgs[2].newText, "a ${1|x|} b");
+			// String.replace only upgrades the first ${0| occurrence (the
+			// workaround targets the single-tabstop case from #3996).
+			const doubleArgs = doubleChoice.command?.arguments as [number, vs.Uri, vs.TextEdit];
+			assert.equal(doubleArgs[2].newText, "a ${1|x|} b ${0|y|}");
+		});
+
+		it("leaves non-snippet, multi-edit, and multi-file actions unchanged in provideCodeActions", async () => {
+			const middleware = getMiddleware();
+			const doc = await vs.workspace.openTextDocument(helloWorldMainFile);
+
+			const plainEdit = new vs.TextEdit(new vs.Range(0, 0, 0, 5), "plain");
+			const plainWorkspaceEdit = new vs.WorkspaceEdit();
+			plainWorkspaceEdit.set(helloWorldMainFile, [plainEdit]);
+			const plainAction = new vs.CodeAction("Plain", vs.CodeActionKind.Refactor);
+			plainAction.edit = plainWorkspaceEdit;
+
+			const snippetEdit = new vs.TextEdit(new vs.Range(0, 0, 0, 5), "snippet($0)");
+			(snippetEdit as vs.TextEdit & { isCustomSnippet?: boolean }).isCustomSnippet = true;
+			const multiEditWorkspaceEdit = new vs.WorkspaceEdit();
+			multiEditWorkspaceEdit.set(helloWorldMainFile, [snippetEdit, plainEdit]);
+			const multiEditAction = new vs.CodeAction("Multi", vs.CodeActionKind.Refactor);
+			multiEditAction.edit = multiEditWorkspaceEdit;
+
+			const multiFileWorkspaceEdit = new vs.WorkspaceEdit();
+			multiFileWorkspaceEdit.set(helloWorldMainFile, [snippetEdit]);
+			multiFileWorkspaceEdit.set(helloWorldFolder, [snippetEdit]);
+			const multiFileAction = new vs.CodeAction("MultiFile", vs.CodeActionKind.Refactor);
+			multiFileAction.edit = multiFileWorkspaceEdit;
+
+			const commandOnlyAction = new vs.CodeAction("CommandOnly", vs.CodeActionKind.Refactor);
+			commandOnlyAction.command = { command: "existing.command", title: "Existing", arguments: [] };
+
+			const actions = [plainAction, multiEditAction, multiFileAction, commandOnlyAction];
+			const result = await middleware.provideCodeActions!(
+				doc,
+				new vs.Range(0, 0, 0, 1),
+				{ diagnostics: [], triggerKind: vs.CodeActionTriggerKind.Invoke, only: undefined },
+				fakeCancellationToken,
+				() => actions,
+			);
+
+			assert.deepEqual(result, actions);
+			assert.ok(plainAction.edit);
+			assert.equal(plainAction.command, undefined);
+			assert.ok(multiEditAction.edit);
+			assert.equal(multiEditAction.command, undefined);
+			assert.ok(multiFileAction.edit);
+			assert.equal(multiFileAction.command, undefined);
+			assert.equal(commandOnlyAction.command?.command, "existing.command");
+		});
+
+		it("returns an empty array from provideCodeActions when there are no actions", async () => {
+			const middleware = getMiddleware();
+			const doc = await vs.workspace.openTextDocument(helloWorldMainFile);
+
+			const result = await middleware.provideCodeActions!(
+				doc,
+				new vs.Range(0, 0, 0, 1),
+				{ diagnostics: [], triggerKind: vs.CodeActionTriggerKind.Invoke, only: undefined },
+				fakeCancellationToken,
+				() => null,
+			);
+
+			assert.deepEqual(result, []);
+		});
+	});
+
+	describe("applySnippetTextEdit command", () => {
+		it("inserts the snippet when the document version matches", async () => {
+			const doc = await vs.workspace.openTextDocument({ content: "line1\nline2", language: "dart" });
+			await vs.window.showTextDocument(doc);
+			const edit = new vs.TextEdit(new vs.Range(0, 0, 0, 0), "inserted snippet text");
+
+			await vs.commands.executeCommand("_dart.applySnippetTextEdit", doc.version, doc.uri, edit);
+
+			await waitForResult(() => doc.getText().includes("inserted snippet text"));
+		});
+
+		it("shows an error message when the document version does not match", async () => {
+			const showErrorMessage = sb.stub(vs.window, "showErrorMessage").resolves(undefined);
+			const doc = await vs.workspace.openTextDocument({ content: "line1\nline2", language: "dart" });
+			const edit = new vs.TextEdit(new vs.Range(0, 0, 0, 0), "mismatch snippet text");
+
+			await vs.commands.executeCommand("_dart.applySnippetTextEdit", doc.version + 100, doc.uri, edit);
+
+			assert.ok(showErrorMessage.calledOnceWith("Unable to apply snippet, document was modified"));
+		});
 	});
 
 	describe("custom LSP requests", () => {
