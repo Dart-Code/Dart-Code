@@ -571,4 +571,39 @@ export class DartDebugClient extends DebugClient {
 			this.customRequest("hotReload"),
 		]);
 	}
+
+	/**
+	 * Triggers a hot reload on an already-running shared debug session without awaiting completion.
+	 *
+	 * Replaces the cold-start `waitForEvent("initialized")` -> `setBreakpointsRequest` ->
+	 * `configurationDoneRequest` + `launch` sequence (so callers set breakpoints via
+	 * `dc.setBreakpointsRequest(...).then(() => dc.startReload())`) and differs from {@link hotReload},
+	 * which awaits completion of the reload.
+	 *
+	 * Needed because Flutter's `hotReload` request blocks until `build()` finishes, which cannot happen
+	 * while a test stops at a breakpoint inside `build()`. `SharedDebugSession` tracks the in-flight
+	 * reload promise and awaits it once execution resumes (before later reloads/breakpoint changes or
+	 * during `afterEach` cleanup).
+	 *
+	 * Rejects when called on a standalone (non-shared) client because no `SharedDebugSession` is
+	 * managing the background reload promise; use {@link hotReload} or `launch` in standalone tests.
+	 */
+	public startReload(): Promise<void> {
+		return Promise.reject(new Error("dc.startReload() is only supported in a shared debug session; use dc.hotReload() in standalone tests."));
+	}
+
+	/**
+	 * Sets a breakpoint on an already-running shared debug session, triggers a hot reload via
+	 * {@link startReload}, and waits until execution stops at `expectedLocation`.
+	 *
+	 * Replaces {@link hitBreakpoint}, which sets a breakpoint as part of launching a new debug session.
+	 * Instead of launching, this updates breakpoints on the live session, kicks off a tracked hot reload
+	 * without blocking on `build()`, and awaits `assertStoppedLocation("breakpoint", expectedLocation)`.
+	 *
+	 * Rejects when called on a standalone (non-shared) client because there is no `SharedDebugSession`
+	 * to track and await the pending reload; use {@link hitBreakpoint} in standalone tests.
+	 */
+	public reloadToBreakpoint(_expectedLocation: { line: number; path: string }): Promise<void> {
+		return Promise.reject(new Error("dc.reloadToBreakpoint() is only supported in a shared debug session; use dc.hitBreakpoint() in standalone tests."));
+	}
 }
