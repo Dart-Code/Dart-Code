@@ -11,20 +11,16 @@ describe("dart_hover_provider", () => {
 		const position = positionOf(searchText);
 		const hoverResult = await vs.commands.executeCommand<vs.Hover[]>("vscode.executeHoverProvider", currentDoc().uri, position);
 
-		// Our hovers are aways in the form:
-		// [{ language: "dart", value: data.displayString }, data.documentation || undefined],
 		if (!hoverResult || hoverResult.length === 0)
 			return [];
 
 		return hoverResult.map((h) => {
 
-			// TODO: Once VS Code updates (and we require that version), we may be able to simplify this.
-			// For the existing VS Code impl we get an array here, but for LSP we return '---' as a separator since
-			// we only get a single item. To treat them the same, join with `---` then split on `---`.
+			// Split the hover markdown into signature and documentation sections.
 			const sections = h.contents.map((c) => (typeof c === "string" ? c : c.value).trim())
 				.join("\n---\n")
 				.replace("\n```\n", "\n```\n---\n")
-				.replace("\n---\n---\n", "\n---\n") // Hacks just to make both LSP and non-LSP end up formatted the same.
+				.replace("\n---\n---\n", "\n---\n")
 				.split("\n---\n");
 			const displayText = sections[0];
 			const docs = sections.slice(1).join("\n");
@@ -45,11 +41,7 @@ describe("dart_hover_provider", () => {
 		return hovers[0];
 	}
 
-	// The full matrix of SDK hover formatting cases is covered by the Dart
-	// SDK's `pkg/analysis_server/test/lsp/hover_test.dart`, so only a single
-	// end-to-end smoke test remains here to verify the client wiring, plus a
-	// test for the `cleanDocString` middleware that post-processes hover
-	// documentation (https://github.com/Dart-Code/Dart-Code/issues/6544).
+	// Most functionality is tested in the server; we just test the basics and doc-cleaning middleware here.
 	it("returns expected information for a class", async () => {
 		const hover = await getHoverAt("class My^TestClass");
 		assert.equal(hover.displayText, "class MyTestClass");

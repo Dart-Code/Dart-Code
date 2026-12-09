@@ -10,10 +10,7 @@ describe("dart_signature_provider", () => {
 		return vs.commands.executeCommand<vs.SignatureHelp>("vscode.executeSignatureHelpProvider", currentDoc().uri, position);
 	}
 
-	// The full matrix of `textDocument/signatureHelp` cases is covered by the
-	// Dart SDK's `pkg/analysis_server/test/lsp/signature_help_test.dart`, so
-	// only a single end-to-end smoke test remains here to verify the client
-	// wiring (https://github.com/Dart-Code/Dart-Code/issues/6544).
+	// Most functionality is tested in the server; we just test the basics here.
 	it("displays a simple sig", async () => {
 		await setTestContent(`
 main() {
@@ -22,7 +19,6 @@ main() {
 		`);
 		const sigs = await getSignatureAt("here^");
 		assert.ok(sigs);
-		// assert.equal(sig.activeParameter, 0);
 		assert.equal(sigs.activeSignature, 0);
 		assert.equal(sigs.signatures.length, 1);
 		const sig = sigs.signatures[0];

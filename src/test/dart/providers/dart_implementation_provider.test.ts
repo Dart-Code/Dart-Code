@@ -4,10 +4,7 @@ import { activate, currentDoc, ensureLocation, positionOf, rangeOf, setTestConte
 describe("dart_implementation_provider", () => {
 	beforeEach("activate everythingFile", () => activate());
 
-	// The full matrix of `textDocument/implementation` cases is covered by the
-	// Dart SDK's `pkg/analysis_server/test/lsp/implementation_test.dart`, so
-	// only a single end-to-end smoke test remains here to verify the client
-	// wiring (https://github.com/Dart-Code/Dart-Code/issues/6544).
+	// Most functionality is tested in the server; we just test the basics here.
 	it("returns direct class implementations", async () => {
 		await setTestContent(`
 			abstract class A {

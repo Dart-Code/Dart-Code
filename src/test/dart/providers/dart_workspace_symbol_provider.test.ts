@@ -5,12 +5,7 @@ describe("workspace_symbol_provider", () => {
 
 	beforeEach("activate", () => activate());
 
-	// Workspace symbols are a pure LSP passthrough: names, kinds, containers,
-	// locations and package-dependency resolution are all produced by the
-	// analysis server and covered upstream in
-	// pkg/analysis_server/test/lsp/workspace_symbols_test.dart. A single
-	// smoke test verifies the end-to-end wiring
-	// (https://github.com/Dart-Code/Dart-Code/issues/6544).
+	// Most functionality is tested in the server; we just test the basics here.
 	it("returns symbols from the workspace", async () => {
 		const symbols = await getWorkspaceSymbols("mytest");
 

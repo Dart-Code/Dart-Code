@@ -4,7 +4,7 @@ import { activate, currentDoc, ensureLocation, everythingFile, getDefinition, ge
 
 describe("dart_reference_provider", () => {
 
-	// We have tests that read tooltips from external packages so we need to ensure packages have been fetched.
+	// Ensure packages have been fetched for everything.dart.
 	before("get packages", () => getPackages());
 	beforeEach("activate everythingFile", () => activate(everythingFile));
 
@@ -17,9 +17,6 @@ describe("dart_reference_provider", () => {
 		const definition = await getDefinition(positionOf("a.myTestNum^Field"));
 		assert.deepStrictEqual(uriFor(definition).toString(), currentDoc().uri.toString());
 		assert.deepStrictEqual(rangeFor(definition), rangeOf("|num? myTestNumField|;"));
-		// assert.deepStrictEqual(definition.targetUri.toString(), currentDoc().uri.toString());
-		// assert.deepStrictEqual(definition.targetRange, rangeOf("num |myNumField|;"));
-		// assert.deepStrictEqual(definition.originSelectionRange, rangeOf("a.|myNumField|"));
 	});
 
 	it("returns expected location for references of field reference", async () => {
@@ -29,7 +26,7 @@ describe("dart_reference_provider", () => {
 		const expectedUri = currentDoc().uri;
 		ensureLocation(references, expectedUri, rangeOf(`b.|methodTakingString|("Hello")`));
 		ensureLocation(references, expectedUri, rangeOf(`b.|methodTakingString|("World!")`));
-		// Expect the decleratoin itself, since VS includes them by default.
+		// Expect the declaration itself, since VS includes them by default.
 		ensureLocation(references, expectedUri, rangeOf("void |methodTakingString|(String a)"));
 	});
 });

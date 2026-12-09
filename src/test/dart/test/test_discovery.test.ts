@@ -420,8 +420,7 @@ import "package:test/test.dart";
 void main() => test("test 2", () {});
 		`);
 
-		// Wait for the debounced outline update to discover the new name
-		// end-to-end (this is the only remaining live-edit debounce coverage).
+		// Wait for the debounced outline update to discover the new name end-to-end.
 		await waitFor(() => makeTestTextTree({ uriFilter: helloWorldRenameTestFile }).join("\n").includes("test 2"));
 
 		actualResults = makeTestTextTree({ uriFilter: helloWorldRenameTestFile }).join("\n");

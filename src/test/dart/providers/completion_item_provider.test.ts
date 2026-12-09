@@ -5,14 +5,7 @@ import { acceptFirstSuggestion, activate, ensureCompletion, ensureInsertReplaceR
 describe("completion_item_provider", () => {
 	beforeEach("activate", () => activate());
 
-	// Completion item kinds, labels, snippets, filtering, ranking and
-	// auto-import details are all produced by the analysis server and are
-	// covered upstream in pkg/analysis_server/test/lsp/completion_dart_test.dart
-	// (225 tests). The triggerSuggest/triggerParameterHints command middleware
-	// is covered directly in analyzer.test.ts. What remains here is the
-	// extension-owned surface: resolved-item wiring through the real provider
-	// path and VS Code acceptance behaviour including import insertion
-	// (https://github.com/Dart-Code/Dart-Code/issues/6544).
+	// Most functionality is tested in the server; we just test the basics and VS Code acceptance here.
 	it("fully populates a completion", async () => {
 		await openFile(everythingFile);
 		const completions = await getCompletionsAt(`ret^urn str`);
