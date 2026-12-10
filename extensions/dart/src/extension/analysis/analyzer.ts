@@ -375,13 +375,13 @@ export class LspAnalyzer extends Analyzer {
 								// Replace any instance of enableSnippets with the value of enableServerSnippets.
 								result.enableSnippets = config.enableServerSnippets;
 
-								// Set default documentation and maxCompletionItems based on whether we're running locally or not.
-								// When running locally, payload size is less of an issue so we include full docs and a large list.
+								// We currently set an explicit default here so we can more quickly change if we see regressions from
+								// isIncomplete=true (see https://github.com/Dart-Code/Dart-Code/issues/3894).
+								result.maxCompletionItems = result.maxCompletionItems ?? 1000;
+								// We also default to no docs in remote sessions because they can be huge and slow across remote connections.
 								if (isRunningLocally) {
-									result.maxCompletionItems = result.maxCompletionItems ?? 100000;
 									result.documentation = result.documentation ?? "full";
 								} else {
-									result.maxCompletionItems = result.maxCompletionItems ?? 1000;
 									result.documentation = result.documentation ?? "none";
 								}
 							}
