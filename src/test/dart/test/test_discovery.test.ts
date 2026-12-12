@@ -113,6 +113,49 @@ describe("dart tests", () => {
 		assert.equal(nestedSetUpAllNode.parent === nestedParent, true, "synthetic group (setUpAll) node must not be captured by dynamic test pattern");
 	});
 
+	it("merges same-name groups and tests across outline rediscovery and runtime results", () => {
+		const model = privateApi.testModel;
+		const suitePath = path.join(path.dirname(fsPath(helloWorldTestDiscoveryFile)), "dupe_merge_model_test.dart");
+		const session = "dupe_merge_model";
+		const suite = model.suiteDiscovered(session, suitePath);
+		const range = (line: number) => ({ start: { line, character: 0 }, end: { line: line + 3, character: 0 } });
+
+		const firstGroup = model.groupDiscovered(session, suitePath, TestSource.Outline, 1, "group", undefined, suitePath, range(10));
+		const secondGroup = model.groupDiscovered(session, suitePath, TestSource.Outline, 2, "group", undefined, suitePath, range(20));
+		assert.equal(secondGroup, firstGroup, "same-name groups should merge");
+
+		const firstTest = model.testDiscovered(session, suitePath, TestSource.Outline, 1, "group test", 1, suitePath, range(11), undefined);
+		const secondTest = model.testDiscovered(session, suitePath, TestSource.Outline, 2, "group test", 2, suitePath, range(21), undefined);
+		assert.equal(secondTest, firstTest, "same-name tests should merge");
+		assert.equal(firstTest.label, "test", "the group prefix should not appear in test labels");
+		assert.equal(firstTest.parent, firstGroup);
+		assert.equal(suite.node.children.filter((c) => c.name === "group").length, 1);
+		assert.equal(firstGroup.children.filter((c) => c.name === "group test").length, 1);
+
+		// Outline updates use a new discovery session and prune only nodes not re-discovered.
+		const outlineSession = "dupe_merge_model_rediscovered";
+		model.markAllAsPotentiallyDeleted(suite, TestSource.Outline);
+		const shiftedGroup = model.groupDiscovered(outlineSession, suitePath, TestSource.Outline, 21, "group", undefined, suitePath, range(29));
+		const shiftedTest = model.testDiscovered(outlineSession, suitePath, TestSource.Outline, 22, "group test", 21, suitePath, range(30), undefined);
+		model.removeAllPotentiallyDeletedNodes(suite, TestSource.Outline);
+		assert.equal(shiftedGroup, firstGroup);
+		assert.equal(shiftedTest, firstTest);
+		assert.deepEqual(firstGroup.range, range(29));
+		assert.deepEqual(firstTest.range, range(30));
+		assert.equal(firstTest.parent, firstGroup);
+		assert.equal(suite.node.children.filter((c) => c.name === "group").length, 1);
+
+		// Runtime results use another session and must reuse the existing shifted nodes.
+		const resultSession = "dupe_merge_model_result";
+		const resultGroup = model.groupDiscovered(resultSession, suitePath, TestSource.Result, 101, "group", undefined, suitePath, range(29));
+		const resultTest = model.testDiscovered(resultSession, suitePath, TestSource.Result, 102, "group test", 101, suitePath, range(30), undefined);
+		assert.equal(resultGroup, firstGroup);
+		assert.equal(resultTest, firstTest);
+		assert.equal(firstGroup.children.filter((c) => c.name === "group test").length, 1);
+		assert.equal(suite.node.children.filter((c) => c.name === "group").length, 1);
+	});
+
+
 	it("does not statically discover children of dynamic groups while preserving CodeLenses", async () => {
 		// https://github.com/Dart-Code/Dart-Code/issues/3910
 		const editor = await openFile(helloWorldRenameTestFile);
