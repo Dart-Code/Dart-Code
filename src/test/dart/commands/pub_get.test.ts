@@ -4,7 +4,7 @@ import * as sinon from "sinon";
 import * as vs from "vscode";
 import { fsPath } from "../../../shared/utils/fs";
 import { ChildProcessSpawnStub } from "../../mocks/child_process_spawn_stub";
-import { activate, defer, delay, helloWorldFolder, helloWorldPubspec, openFile, privateApi, sb, setConfigForTest, setTestContent, waitForResult } from "../../helpers";
+import { activate, defer, delay, helloWorldFolder, helloWorldPubspec, openFile, privateApi, sb, setConfigForTest, setTestContent, tryDelete, waitForResult } from "../../helpers";
 
 describe("pub get", () => {
 	before("activate", () => activate());
@@ -13,13 +13,13 @@ describe("pub get", () => {
 			this.skip();
 	});
 
+	function pubspecIn(relativeDir: string): vs.Uri {
+		return vs.Uri.file(path.join(fsPath(helloWorldFolder), relativeDir, "pubspec.yaml"));
+	}
+
 	describe("handlePubspecChange", () => {
 		// These tests run before any test that saves a pubspec in the editor below, so
 		// no prior manual save reason can cause the build-folder check to be skipped.
-
-		function pubspecIn(relativeDir: string): vs.Uri {
-			return vs.Uri.file(path.join(fsPath(helloWorldFolder), relativeDir, "pubspec.yaml"));
-		}
 
 		it("ignores pubspecs in hidden folders", () => {
 			const fetchPackagesOrPrompt = sb.stub(privateApi.pubStatusManager, "fetchPackagesOrPrompt").resolves();
@@ -145,7 +145,7 @@ describe("pub get", () => {
 
 		it("schedules a pub check when a pubspec is created, but not when it is deleted", async () => {
 			const dir = path.join(fsPath(helloWorldFolder), "temp_pubspec_project");
-			defer("Remove created project", () => vs.workspace.fs.delete(vs.Uri.file(dir), { recursive: true }));
+			defer("Remove created project", () => tryDelete(dir));
 
 			const fetchPackagesOrPrompt = sb.stub(privateApi.pubStatusManager, "fetchPackagesOrPrompt").resolves();
 			const infoLogs = sb.spy(privateApi.logger, "info");
@@ -169,15 +169,19 @@ describe("pub get", () => {
 			ChildProcessSpawnStub.dartOrFlutterPub();
 			const infoLogs = sb.spy(privateApi.logger, "info");
 
-			// Populate the project folder cache before the new projects exist.
-			await privateApi.pubStatusManager.fetchPackagesOrPrompt(undefined, { alwaysPrompt: true });
+			// Wait for startup package checking to finish before populating the cache.
+			await waitForResult(async () => {
+				await privateApi.pubStatusManager.fetchPackagesOrPrompt(undefined, { alwaysPrompt: true });
+				return infoLogs.getCalls().some((call) => String(call.args[0]).includes("Found pub status for"));
+			}, "Initial project cache was not populated", 15000);
 			infoLogs.resetHistory();
 
 			const dirA = path.join(fsPath(helloWorldFolder), "cache_invalidation_a");
 			const dirB = path.join(fsPath(helloWorldFolder), "cache_invalidation_b");
-			defer("Remove cache test projects", async () => {
-				await vs.workspace.fs.delete(vs.Uri.file(dirA), { recursive: true });
-				await vs.workspace.fs.delete(vs.Uri.file(dirB), { recursive: true });
+			defer("Clear project folder cache", () => privateApi.clearCaches());
+			defer("Remove cache test projects", () => {
+				tryDelete(dirA);
+				tryDelete(dirB);
 			});
 
 			await writePubspec(dirA, "cache_invalidation_a");
@@ -190,25 +194,34 @@ describe("pub get", () => {
 				const message = String(call.args[0]);
 				return message.includes("Found pub status for") && message.includes("cache_invalidation_a") && message.includes("cache_invalidation_b");
 			}), "Project status log did not include the new projects", 15000);
+
+			const deletedPubspec = pubspecIn("cache_invalidation_a");
+			await vs.workspace.fs.delete(deletedPubspec);
+			await waitForResult(() => infoLogs.getCalls().some((call) => String(call.args[0]).includes("was deleted") && String(call.args[0]).includes("cache_invalidation_a")), "Expected pubspec deletion event", 15000);
+			await waitForResult(async () => {
+				infoLogs.resetHistory();
+				await privateApi.pubStatusManager.fetchPackagesOrPrompt(undefined, { alwaysPrompt: true });
+				return infoLogs.getCalls().some((call) => {
+					const message = String(call.args[0]);
+					return message.includes("Found pub status for") && !message.includes("cache_invalidation_a") && message.includes("cache_invalidation_b");
+				});
+			}, "Deleted pubspec remained in project cache", 15000);
 		});
 
 		it("coalesces rapid pubspec changes into a single debounced fetch", async () => {
+			const clock = sb.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 			const fetchPackagesOrPrompt = sb.stub(privateApi.pubStatusManager, "fetchPackagesOrPrompt").resolves();
 
 			privateApi.pubStatusManager.handlePubspecChange(helloWorldPubspec);
 			privateApi.pubStatusManager.handlePubspecChange(helloWorldPubspec);
 			privateApi.pubStatusManager.handlePubspecChange(helloWorldPubspec);
 
-			// The debounce is 1s for non-editor events; allow time for it to fire.
-			await delay(1600);
+			// Direct calls are synchronous; advance the one-second debounce deterministically.
+			await clock.tickAsync(1001);
 			assert.ok(fetchPackagesOrPrompt.calledOnce);
 		});
 
 		describe("ignored folders", () => {
-			function pubspecIn(relativeDir: string): vs.Uri {
-				return vs.Uri.file(path.join(fsPath(helloWorldFolder), relativeDir, "pubspec.yaml"));
-			}
-
 			for (const folder of [".hidden", "build"]) {
 				it(`ignores created and deleted pubspecs in ${folder} folders`, () => {
 					const fetchPackagesOrPrompt = sb.stub(privateApi.pubStatusManager, "fetchPackagesOrPrompt").resolves();
