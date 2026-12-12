@@ -431,13 +431,15 @@ describe("analyzer", () => {
 				() => [singleChoice, numberedPlaceholder, namedPlaceholder, malformedChoice],
 			);
 
-			for (const action of [singleChoice, numberedPlaceholder, namedPlaceholder, malformedChoice]) {
-					assert.ok(action.command?.arguments);
-			}
-			assert.equal((singleChoice.command!.arguments![2] as vs.TextEdit).newText, "a ${1|x|} b");
-			assert.equal((numberedPlaceholder.command!.arguments![2] as vs.TextEdit).newText, "a $1 b ${0|x|}");
-			assert.equal((namedPlaceholder.command!.arguments![2] as vs.TextEdit).newText, "a ${1:foo} b ${0|x|}");
-			assert.equal((malformedChoice.command!.arguments![2] as vs.TextEdit).newText, "a ${0|x");
+			const rewrittenText = (action: vs.CodeAction) => {
+				const args = action.command?.arguments;
+				assert.ok(args);
+				return (args[2] as vs.TextEdit).newText;
+			};
+			assert.equal(rewrittenText(singleChoice), "a ${1|x|} b");
+			assert.equal(rewrittenText(numberedPlaceholder), "a $1 b ${0|x|}");
+			assert.equal(rewrittenText(namedPlaceholder), "a ${1:foo} b ${0|x|}");
+			assert.equal(rewrittenText(malformedChoice), "a ${0|x");
 		});
 
 		it("leaves normal edits, multi-edit, multi-file, and plain commands unchanged", async () => {
@@ -482,7 +484,6 @@ describe("analyzer", () => {
 			assert.equal(commandOnlyAction.command?.command, "existing.command");
 			assert.equal(plainCommand.command, "existing.plain.command");
 		});
-
 	});
 
 	describe("applySnippetTextEdit command", () => {
@@ -514,7 +515,6 @@ describe("analyzer", () => {
 			assert.ok(showErrorMessage.calledOnceWithExactly("Unable to apply snippet, document was modified"));
 			assert.equal(doc.getText(), before);
 		});
-
 	});
 
 	describe("custom LSP requests", () => {
