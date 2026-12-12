@@ -512,7 +512,7 @@ export class FlutterCommands extends BaseSdkCommands {
 	private async persistFlutterCreateSettingsDraft(draft: FlutterCreateSettingsDraft): Promise<void> {
 		const initial = draft.initialValues;
 		if (!initial || draft.organization !== initial.organization)
-			await config.setFlutterCreateOrganization(draft.organization || undefined);
+			await config.setFlutterCreateOrganization(draft.organization === "" ? undefined : draft.organization);
 		if (!initial || draft.androidLanguage !== initial.androidLanguage)
 			await config.setFlutterCreateAndroidLanguage(draft.androidLanguage);
 		if (!initial || draft.iosLanguage !== initial.iosLanguage)
