@@ -5,7 +5,7 @@ import { SinonStub } from "sinon";
 import * as vs from "vscode";
 import { DebuggerType } from "../../shared/enums";
 import { getPackageTestCapabilitiesForDartProject } from "../../shared/test/version";
-import { SuiteNotification } from "../../shared/test_protocol";
+import { PrintNotification, SuiteNotification } from "../../shared/test_protocol";
 import { fsPath } from "../../shared/utils/fs";
 import { TestOutlineInfo, TestOutlineVisitor } from "../../shared/utils/outline";
 import { waitFor } from "../../shared/utils/promises";
@@ -411,7 +411,7 @@ describe("dart test debugger", () => {
 		for (const [index, group] of groups.entries()) {
 			const execInfo = testUtils.getTestExecutionInfo(fsPath(helloWorldTestDupeNameFile), [testUtils.getTestSelectionForOutline(group)], true);
 			const expectedMarker = index === 0 ? "DART_CODE_DUPE_GROUP_A" : "DART_CODE_DUPE_GROUP_B";
-			await runWithoutDebugging(execInfo.programUri, execInfo.args, dc.assertOutputContains(undefined, expectedMarker));
+			await runWithoutDebugging(execInfo.programUri, execInfo.args, dc.waitForTestNotification<PrintNotification>("print", (e) => e.message.includes(expectedMarker)));
 		}
 		checkResults(`After running groups`);
 	});
