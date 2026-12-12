@@ -73,7 +73,7 @@ describe("command", () => {
 		assert.equal(vs.workspace.getConfiguration("dart").inspect("flutterCreatePlatforms")?.globalValue, undefined);
 	});
 
-	it("Flutter: Create New Project doesn't ask for platforms next time by default", async () => {
+	it("Flutter: Create New Project keeps asking for platforms next time by default", async () => {
 		const selectedPlatforms = ["android", "web"];
 		await setConfigForTest("dart", "flutterCreatePlatforms", undefined);
 		await setConfigForTest("dart", "flutterCreatePromptForPlatforms", true);
@@ -239,13 +239,15 @@ describe("command", () => {
 
 	it("Flutter: Create New Project persists settings-cog edits when 'all future projects' is selected", async () => {
 		await setConfigForTest("dart", "flutterCreateOrganization", undefined);
+		await setConfigForTest("dart", "flutterCreateAndroidLanguage", undefined);
+		await setConfigForTest("dart", "flutterCreateIOSLanguage", undefined);
+		await setConfigForTest("dart", "offline", undefined);
 
 		const showQuickPick = sb.stub(vs.window, "showQuickPick");
 		showQuickPick.resolves({ template: { id: "app" } });
 		stubCreateQuickPickActions([
 			{ kind: "top-level-setting", label: "Organization" },
 			{ kind: "top-level-setting", label: "Apply changes to" },
-			{ kind: "enum", label: "all future projects" },
 			{ kind: "cancel" },
 		]);
 		sb.stub(vs.window, "showInputBox").resolves("com.project.default");
@@ -271,6 +273,51 @@ describe("command", () => {
 		assert.equal(triggerData.organization, "com.project.default");
 		// The toggle persisted the draft edits as defaults for future projects.
 		assert.equal(vs.workspace.getConfiguration("dart").get("flutterCreateOrganization"), "com.project.default");
+		// Untouched defaults must not be written into global settings.
+		assert.equal(vs.workspace.getConfiguration("dart").inspect("flutterCreateAndroidLanguage")?.globalValue, undefined);
+		assert.equal(vs.workspace.getConfiguration("dart").inspect("flutterCreateIOSLanguage")?.globalValue, undefined);
+		assert.equal(vs.workspace.getConfiguration("dart").inspect("offline")?.globalValue, undefined);
+	});
+
+
+	it("Flutter: Create New Project defers settings persistence if the name prompt is cancelled", async () => {
+		await setConfigForTest("dart", "flutterCreateOrganization", undefined);
+		const showQuickPick = sb.stub(vs.window, "showQuickPick");
+		showQuickPick.resolves({ template: { id: "app" } });
+		stubCreateQuickPickActions([
+			{ kind: "top-level-setting", label: "Apply changes to" },
+			{ kind: "top-level-setting", label: "Organization" },
+			{ kind: "cancel" },
+		]);
+		sb.stub(vs.window, "showInputBox").resolves("com.cancelled");
+
+		const showOpenDialog = sb.stub(vs.window, "showOpenDialog");
+		const folder = getRandomTempFolder();
+		showOpenDialog.resolves([vs.Uri.file(folder)]);
+		stubCreateInputBoxActions([{ kind: "settings" }, { kind: "cancel" }]);
+
+		const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
+		const openFolder = executeCommand.withArgs("vscode.openFolder", sinon.match.any).resolves();
+		const result: string | undefined = await vs.commands.executeCommand("flutter.createProject");
+
+		assert.equal(result, undefined);
+		assert.ok(!openFolder.called);
+		assert.equal(vs.workspace.getConfiguration("dart").inspect("flutterCreateOrganization")?.globalValue, undefined);
+	});
+
+	it("Flutter: Create New Project normalizes all-platform opt-out from a stored subset", async () => {
+		await setConfigForTest("dart", "flutterCreatePlatforms", ["ios"]);
+		await setConfigForTest("dart", "flutterCreatePromptForPlatforms", true);
+
+		const trigger = await projectContainsTriggerFileForExpectedTemplate(
+			"flutter.createProject", "app", "application", undefined,
+			[...flutterCreateAvailablePlatforms],
+			true,
+		);
+
+		assert.deepEqual(trigger?.platforms, flutterCreateAvailablePlatforms);
+		assert.equal(vs.workspace.getConfiguration("dart").inspect("flutterCreatePlatforms")?.globalValue, undefined);
+		assert.equal(vs.workspace.getConfiguration("dart").get("flutterCreatePromptForPlatforms"), false);
 	});
 
 	it("Flutter: Create New Project aborts when the name prompt is cancelled", async () => {
