@@ -28,6 +28,33 @@ describe("dart cli debugger", () => {
 			assert.notEqual(resolvedConfig1.dartCodeDebugSessionID, resolvedConfig2.dartCodeDebugSessionID);
 		});
 
+
+		it("resolves debug library flags with defaults, settings fallback and explicit overrides", async () => {
+			await setConfigForTest("dart", "debugSdkLibraries", undefined);
+			await setConfigForTest("dart", "debugExternalPackageLibraries", undefined);
+
+			const defaults = await getResolvedDebugConfiguration({ program: fsPath(helloWorldMainFile) });
+			assert.ok(defaults);
+			assert.equal(defaults.debugSdkLibraries, false);
+			assert.equal(defaults.debugExternalPackageLibraries, false);
+
+			await setConfigForTest("dart", "debugSdkLibraries", true);
+			await setConfigForTest("dart", "debugExternalPackageLibraries", true);
+			const configured = await getResolvedDebugConfiguration({ program: fsPath(helloWorldMainFile) });
+			assert.ok(configured);
+			assert.equal(configured.debugSdkLibraries, true);
+			assert.equal(configured.debugExternalPackageLibraries, true);
+
+			const launchOverride = await getResolvedDebugConfiguration({
+				program: fsPath(helloWorldMainFile),
+				debugSdkLibraries: false,
+				debugExternalPackageLibraries: false,
+			});
+			assert.ok(launchOverride);
+			assert.equal(launchOverride.debugSdkLibraries, false);
+			assert.equal(launchOverride.debugExternalPackageLibraries, false);
+		});
+
 		it("using users explicit cwd with an explicit program", async () => {
 			const resolvedConfig = await getResolvedDebugConfiguration({
 				cwd: "/foo",
