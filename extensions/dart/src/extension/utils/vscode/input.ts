@@ -62,11 +62,13 @@ export async function showInputBoxWithSettings(
 
 
 export async function showSimpleSettingsEditor(title: string, placeholder: string, getItems: () => SettingsEditorItem[]): Promise<void> {
+	let selectedLabel: string | undefined;
 	while (true) {
 		const quickPick = vs.window.createQuickPick<SettingsEditorItem>();
 		quickPick.title = title;
 		quickPick.placeholder = placeholder;
 		quickPick.items = getItems();
+		quickPick.activeItems = quickPick.items.filter((item) => item.label === selectedLabel);
 
 		const selectedSetting = await new Promise<SettingsEditorItem | undefined>((resolve) => {
 			quickPick.onDidAccept(() => resolve(quickPick.selectedItems?.[0]));
@@ -78,6 +80,7 @@ export async function showSimpleSettingsEditor(title: string, placeholder: strin
 
 		// Separators cannot be selected, but narrow the type for editSetting.
 		if (selectedSetting && "settingKind" in selectedSetting) {
+			selectedLabel = selectedSetting.label;
 			await editSetting(selectedSetting);
 		} else {
 			return;
@@ -117,6 +120,10 @@ export async function editSetting(setting: PickableSetting, showDoNotAskNextTime
 			quickPick.dispose();
 			return accepted;
 		}
+		case "TOGGLE": {
+			await setting.setValue();
+			return true;
+		}
 		case "MULTI_ENUM": {
 			placeholder = `Select ${setting.label} (or 'Escape' to cancel)`;
 			const quickPick = vs.window.createQuickPick<vs.QuickPickItem & { isDoNotAskNextTime?: boolean }>();
@@ -149,13 +156,13 @@ export async function editSetting(setting: PickableSetting, showDoNotAskNextTime
 				quickPick.show();
 			});
 			const selectedValues = quickPick.selectedItems.filter((item) => !item.isDoNotAskNextTime).map((item) => item.label);
+			const doNotAskOptionSelected = quickPick.selectedItems.some((item) => item.isDoNotAskNextTime);
 
 			if (accepted) {
 				// Apply the new value before the do-not-ask option so its callback
 				// can observe the updated value (for example to persist it as a default).
 				await setting.setValue(selectedValues);
 				if (doNotAskOption) {
-					const doNotAskOptionSelected = quickPick.selectedItems.some((item) => item.isDoNotAskNextTime);
 					const doNotAskConfigValue = doNotAskOption.inverted ? !doNotAskOptionSelected : doNotAskOptionSelected;
 					await doNotAskOption.setValue(doNotAskConfigValue);
 				}
