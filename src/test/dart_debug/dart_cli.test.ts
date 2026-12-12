@@ -391,13 +391,7 @@ void printSomething() {
 		await dc.terminateRequest();
 	});
 
-
-	// The debugSdkLibraries/debugExternalPackageLibraries stepping and SDK
-	// frame-marking matrices, conditional-breakpoint, and logpoint cases are
-	// covered upstream in dart-lang/sdk's pkg/dap_adapters
-	// (debug_{breakpoints,stack}_test.dart), so only the extension-owned
-	// updateDebugOptions path remains here. See
-	// https://github.com/Dart-Code/Dart-Code/issues/6544.
+	// Most stepping and breakpoint options are tested in the debug adapter; we just test the basics here.
 	it("steps into the SDK if debugSdkLibraries is enabled during the run", async () => {
 		await openFile(helloWorldMainFile);
 		// Get location for `print`
@@ -423,7 +417,6 @@ void printSomething() {
 
 		await dc.terminateRequest();
 	});
-
 
 	it("steps into a local library even if debugExternalPackageLibraries is false", async () => {
 		await openFile(helloWorldLocalPackageFile);
@@ -460,7 +453,6 @@ void printSomething() {
 
 		await dc.terminateRequest();
 	});
-
 
 	it("correctly marks non-debuggable external library frames when debugExternalPackageLibraries is false", async () => {
 		await openFile(helloWorldThrowInExternalPackageFile);
@@ -579,7 +571,6 @@ void printSomething() {
 
 		await dc.terminateRequest();
 	});
-
 
 	it("provides local variables when stopped at a breakpoint", async () => {
 		await openFile(helloWorldMainFile);
