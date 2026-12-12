@@ -293,7 +293,7 @@ describe("flutter commands", () => {
 		const settings = privateApi.flutterCommands.getFlutterCreateSettingsEditMetadata(draft);
 		const organizationSetting = settings[0] as Extract<PickableSetting, { settingKind: "STRING" | "ENUM" }>;
 		const platformsSetting = settings[4] as Extract<PickableSetting, { settingKind: "MULTI_ENUM" }>;
-		const applyToSetting = settings[6] as Extract<PickableSetting, { settingKind: "STRING" | "ENUM" }>;
+		const applyToSetting = settings[6] as Extract<PickableSetting, { settingKind: "TOGGLE" }>;
 
 		assert.equal(settings.length, 7);
 		assert.deepEqual(settings.map((setting) => setting.label), [
@@ -317,11 +317,13 @@ describe("flutter commands", () => {
 		// Edits update the in-memory draft only; VS Code settings are untouched.
 		await organizationSetting.setValue("com.example.changed");
 		await platformsSetting.setValue([...flutterCreateAvailablePlatforms]);
-		await applyToSetting.setValue("all future projects");
+		await applyToSetting.setValue();
 
 		assert.equal(draft.organization, "com.example.changed");
 		assert.deepEqual(draft.platforms, flutterCreateAvailablePlatforms);
 		assert.equal(draft.saveChangesAsDefaults, true);
+		await applyToSetting.setValue();
+		assert.equal(draft.saveChangesAsDefaults, false);
 		assert.equal(vs.workspace.getConfiguration("dart").get("flutterCreateOrganization"), null);
 		assert.equal(vs.workspace.getConfiguration("dart").inspect("flutterCreatePlatforms")?.globalValue, undefined);
 	});
@@ -435,7 +437,6 @@ describe("flutter commands", () => {
 			]);
 			stubCreateQuickPickActions([
 				{ kind: "top-level-setting", label: "Apply changes to" },
-				{ kind: "enum", label: "all future projects" },
 				{ kind: "cancel" },
 			]);
 
