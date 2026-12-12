@@ -382,17 +382,21 @@ export class FlutterCommands extends BaseSdkCommands {
 		// Create the empty folder so we can open it.
 		fs.mkdirSync(projectFolderPath);
 
-		// Creation is proceeding, so honor the "save as defaults" toggle now.
+		// Persist preferences only after the project folder was successfully created.
 		if (draft.saveChangesAsDefaults)
 			await this.persistFlutterCreateSettingsDraft(draft);
+		if (draft.persistPlatformPromptChoice) {
+			await config.setFlutterCreatePromptForPlatforms(false);
+			await config.setFlutterCreatePlatforms(this.flutterCreatePlatformsConfigValue(draft.platforms));
+		}
 
 		const triggerData: FlutterCreateTriggerData = {
 			template: template.id,
 			empty: template.empty,
 			...(draft.organization !== undefined ? { organization: draft.organization } : {}),
-			...(draft.androidLanguage !== undefined ? { androidLanguage: draft.androidLanguage } : {}),
-			...(draft.iosLanguage !== undefined ? { iosLanguage: draft.iosLanguage } : {}),
-			...(draft.offline !== undefined ? { offline: draft.offline } : {}),
+			androidLanguage: draft.androidLanguage,
+			iosLanguage: draft.iosLanguage,
+			offline: draft.offline,
 			...(templateAllowsPlatform && draft.platforms !== undefined ? { platforms: draft.platforms } : {}),
 		};
 		writeFlutterTriggerFile(projectFolderPath, triggerData);
@@ -488,51 +492,60 @@ export class FlutterCommands extends BaseSdkCommands {
 		return "application";
 	}
 
+	/** Creates an isolated settings draft with the original persisted defaults. */
 	private createFlutterCreateSettingsDraft(): FlutterCreateSettingsDraft {
-		return {
+		const values = {
 			androidLanguage: config.flutterCreateAndroidLanguage,
 			iosLanguage: config.flutterCreateIOSLanguage,
 			offline: config.flutterCreateOffline || config.offline,
 			organization: config.flutterCreateOrganization ?? undefined,
 			platforms: config.flutterCreatePlatforms,
+		};
+		return {
+			...values,
+			initialValues: { ...values, platforms: values.platforms?.slice() },
 			saveChangesAsDefaults: false,
 		};
 	}
 
+	/** Persists only settings that changed from the beginning of the flow. */
 	private async persistFlutterCreateSettingsDraft(draft: FlutterCreateSettingsDraft): Promise<void> {
-		// Persist every setting in the draft; storing "all platforms" as
-		// `undefined` matches the convention used by the platforms setting.
-		await config.setFlutterCreateOrganization(draft.organization);
-		await config.setFlutterCreateAndroidLanguage(draft.androidLanguage);
-		await config.setFlutterCreateIOSLanguage(draft.iosLanguage);
-		await config.setOffline(draft.offline);
-		await config.setFlutterCreatePlatforms(this.flutterCreatePlatformsConfigValue(draft.platforms));
+		const initial = draft.initialValues;
+		if (!initial || draft.organization !== initial.organization)
+			await config.setFlutterCreateOrganization(draft.organization || undefined);
+		if (!initial || draft.androidLanguage !== initial.androidLanguage)
+			await config.setFlutterCreateAndroidLanguage(draft.androidLanguage);
+		if (!initial || draft.iosLanguage !== initial.iosLanguage)
+			await config.setFlutterCreateIOSLanguage(draft.iosLanguage);
+		if (!initial || draft.offline !== initial.offline)
+			await config.setOffline(draft.offline);
+		const chosenPlatforms = this.flutterCreatePlatformsConfigValue(draft.platforms);
+		const initialPlatforms = this.flutterCreatePlatformsConfigValue(initial?.platforms);
+		if (!initial || JSON.stringify(chosenPlatforms) !== JSON.stringify(initialPlatforms))
+			await config.setFlutterCreatePlatforms(chosenPlatforms);
 	}
 
-	/// Converts a platform selection to the value stored in the
-	/// `flutterCreatePlatforms` setting; storing "all platforms" as `undefined`
-	/// matches the convention used by that setting.
+	/**
+	 * Normalizes an all-platform selection to the configured default value.
+	 * Storing all platforms as `undefined` follows the settings convention.
+	 */
 	private flutterCreatePlatformsConfigValue(platforms: string[] | undefined): string[] | undefined {
 		return platforms?.length === flutterCreateAvailablePlatforms.length ? undefined : platforms;
 	}
 
-	/// The inline platform selector shown after naming the project when the
-	/// settings cog was not used. Unlike the cog version it offers "Don't ask
-	/// next time", which persists both the prompt preference and the selected
-	/// platforms as defaults.
+	/**
+	 * Inline platform selector used when the settings cog was not opened.
+	 * Defers the "Don't ask next time" preference until project creation commits.
+	 */
 	private getFlutterCreatePlatformPromptSetting(draft: FlutterCreateSettingsDraft): Extract<SettingsEditorItem, { settingKind: "MULTI_ENUM" }> {
 		return {
 			currentValue: draft.platforms ?? flutterCreateAvailablePlatforms,
 			doNotAskNextTimeOption: {
 				currentValue: config.flutterCreatePromptForPlatforms,
 				inverted: true,
-				setValue: async (newValue: boolean | undefined) => {
-					// `newValue` is the value for flutterCreatePromptForPlatforms;
-					// only persist when the user opted out of future prompts.
-					if (newValue)
-						return;
-					await config.setFlutterCreatePromptForPlatforms(false);
-					await config.setFlutterCreatePlatforms(this.flutterCreatePlatformsConfigValue(draft.platforms));
+				setValue: (newValue: boolean | undefined) => {
+					if (newValue === false)
+						draft.persistPlatformPromptChoice = true;
 				},
 			},
 			description: draft.platforms ? draft.platforms.join(", ") : "all",
@@ -548,10 +561,10 @@ export class FlutterCommands extends BaseSdkCommands {
 		};
 	}
 
-	/// The settings cog menu for `flutter create`. All items edit the in-memory
-	/// [draft] for the current project only; nothing is written to VS Code
-	/// settings unless the user enables "Apply changes to: all future projects"
-	/// and the creation actually proceeds.
+	/**
+	 * Returns in-memory settings for the Flutter project creation editor.
+	 * Changes are only persisted when the user chooses future-project defaults.
+	 */
 	public getFlutterCreateSettingsEditMetadata(draft: FlutterCreateSettingsDraft): SettingsEditorItem[] {
 		return [
 			{
@@ -562,7 +575,6 @@ export class FlutterCommands extends BaseSdkCommands {
 				label: "Organization",
 				setValue: (newValue: string | undefined) => {
 					draft.organization = newValue;
-					return Promise.resolve();
 				},
 				settingKind: "STRING",
 			},
@@ -575,7 +587,6 @@ export class FlutterCommands extends BaseSdkCommands {
 				setValue: (newValue: string | undefined) => {
 					if (newValue === "kotlin" || newValue === "java")
 						draft.androidLanguage = newValue;
-					return Promise.resolve();
 				},
 				settingKind: "ENUM",
 			},
@@ -588,7 +599,6 @@ export class FlutterCommands extends BaseSdkCommands {
 				setValue: (newValue: string | undefined) => {
 					if (newValue === "swift" || newValue === "objc")
 						draft.iosLanguage = newValue;
-					return Promise.resolve();
 				},
 				settingKind: "ENUM",
 			},
@@ -599,35 +609,23 @@ export class FlutterCommands extends BaseSdkCommands {
 				label: "Offline Mode",
 				setValue: (newValue: boolean | undefined) => {
 					draft.offline = newValue === true;
-					return Promise.resolve();
 				},
 				settingKind: "BOOL",
 			},
 			{
-				currentValue: draft.platforms ?? flutterCreateAvailablePlatforms,
-				description: draft.platforms ? draft.platforms.join(", ") : "all",
+				...this.getFlutterCreatePlatformPromptSetting(draft),
 				detail: "The platforms that should be enabled for this project.",
-				enumValues: flutterCreateAvailablePlatforms,
-				label: "Platforms",
-				requireSelection: true,
-				setValue: (newValues: string[]) => {
-					draft.platforms = [...newValues];
-					return Promise.resolve();
-				},
-				settingKind: "MULTI_ENUM",
 			},
 			{ kind: vs.QuickPickItemKind.Separator, label: "" },
 			{
 				currentValue: draft.saveChangesAsDefaults ? "all future projects" : "this project only",
 				description: draft.saveChangesAsDefaults ? "all future projects" : "this project only",
-				detail: "Whether the changes made here apply only to this project, or are also saved as the defaults for future projects.",
-				enumValues: ["this project only", "all future projects"],
+				detail: "Click to toggle between this project only and saving changes as defaults for all future projects.",
 				label: "Apply changes to",
-				setValue: (newValue: string | undefined) => {
-					draft.saveChangesAsDefaults = newValue === "all future projects";
-					return Promise.resolve();
+				setValue: () => {
+					draft.saveChangesAsDefaults = !draft.saveChangesAsDefaults;
 				},
-				settingKind: "ENUM",
+				settingKind: "TOGGLE",
 			},
 		];
 	}
