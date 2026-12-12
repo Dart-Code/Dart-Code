@@ -411,7 +411,7 @@ describe("dart test debugger", () => {
 		for (const [index, group] of groups.entries()) {
 			const execInfo = testUtils.getTestExecutionInfo(fsPath(helloWorldTestDupeNameFile), [testUtils.getTestSelectionForOutline(group)], true);
 			const expectedMarker = index === 0 ? "DART_CODE_DUPE_GROUP_A" : "DART_CODE_DUPE_GROUP_B";
-			await runWithoutDebugging(execInfo.programUri, execInfo.args, dc.assertOutputContains("console", expectedMarker));
+			await runWithoutDebugging(execInfo.programUri, execInfo.args, dc.assertOutputContains(undefined, expectedMarker));
 		}
 		checkResults(`After running groups`);
 	});
