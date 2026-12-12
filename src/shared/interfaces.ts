@@ -140,6 +140,16 @@ export interface FlutterCreateSettingsDraft {
 	offline?: boolean;
 	/** Explicit platform selection for this project; `undefined` inherits the stored default. */
 	platforms?: string[];
+	/** The stored defaults at the start of the project-creation flow. */
+	initialValues?: {
+		organization?: string;
+		androidLanguage?: "java" | "kotlin";
+		iosLanguage?: "objc" | "swift";
+		offline?: boolean;
+		platforms?: string[];
+	};
+	/** Persist the inline platform picker choice only after project creation commits. */
+	persistPlatformPromptChoice?: boolean;
 	/** Whether edits should also be persisted as defaults for future projects. */
 	saveChangesAsDefaults: boolean;
 }
