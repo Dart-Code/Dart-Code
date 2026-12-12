@@ -6,7 +6,7 @@ import { DartCapabilities } from "../../../../../src/shared/capabilities/dart";
 import { FlutterCapabilities } from "../../../../../src/shared/capabilities/flutter";
 import { vsCodeVersion } from "../../../../../src/shared/capabilities/vscode";
 import { CommandSource, defaultLaunchJson, ExtensionRestartReason, flutterCreateAvailablePlatforms, flutterCreateTemplatesSupportingPlatforms } from "../../../../../src/shared/constants";
-import { DartWorkspaceContext, FlutterCreateCommandArgs, FlutterCreateTriggerData, FlutterProjectTemplate, Logger } from "../../../../../src/shared/interfaces";
+import { DartWorkspaceContext, FlutterCreateCommandArgs, FlutterCreateSettingsDraft, FlutterCreateTriggerData, FlutterProjectNamePromptResult, FlutterProjectTemplate, Logger } from "../../../../../src/shared/interfaces";
 import { RunProcessResult } from "../../../../../src/shared/processes";
 import { sortBy } from "../../../../../src/shared/utils/array";
 import { stripMarkdown } from "../../../../../src/shared/utils/dartdocs";
@@ -15,7 +15,7 @@ import { writeFlutterSdkSettingIntoProject, writeFlutterTriggerFile } from "../.
 import { FlutterDeviceManager } from "../../../../../src/shared/vscode/device_manager";
 import { getPackageOrFolderDisplayName } from "../../../../../src/shared/vscode/display_names";
 import { createFlutterSampleInTempFolder } from "../../../../../src/shared/vscode/flutter_samples";
-import { PickableSetting } from "../../../../../src/shared/vscode/input";
+import { SettingsEditorItem } from "../../../../../src/shared/vscode/input";
 import { FlutterSampleSnippet, OperationProgress } from "../../../../../src/shared/vscode/interfaces";
 import { getAllProjectFolders } from "../../../../../src/shared/vscode/utils";
 import { Context } from "../../../../../src/shared/vscode/workspace";
@@ -182,22 +182,30 @@ export class FlutterCommands extends BaseSdkCommands {
 
 		const template = triggerData?.template;
 		const templateAllowsPlatform = template === undefined || flutterCreateTemplatesSupportingPlatforms.includes(template);
-		const defaultPlatforms = config.flutterCreatePlatforms;
+		// Per-project values carried via the trigger file take precedence over the
+		// stored defaults for every `flutter create` setting. The `platform`
+		// argument (enabling a platform in an existing project) takes precedence
+		// over `platforms` from either source.
+		const offline = triggerData?.offline ?? (config.flutterCreateOffline || config.offline);
+		const platforms = triggerData?.platforms ?? config.flutterCreatePlatforms;
+		const organization = triggerData?.organization ?? config.flutterCreateOrganization;
+		const iosLanguage = triggerData?.iosLanguage ?? config.flutterCreateIOSLanguage;
+		const androidLanguage = triggerData?.androidLanguage ?? config.flutterCreateAndroidLanguage;
 		// Use "--empty" if either the user selected the empty option, or are we enabling a platform.
 		const useEmpty = !!(template && triggerData?.empty) || !!(templateAllowsPlatform && platform);
 
 		const args = ["create"];
-		if (config.flutterCreateOffline || config.offline) {
+		if (offline) {
 			args.push("--offline");
 		}
 		if (templateAllowsPlatform) {
 			if (platform) {
 				args.push("--platforms");
 				args.push(platform);
-			} else if (defaultPlatforms) {
-				for (const defaultPlatform of defaultPlatforms) {
+			} else if (platforms) {
+				for (const projectPlatform of platforms) {
 					args.push("--platforms");
-					args.push(defaultPlatform);
+					args.push(projectPlatform);
 				}
 			}
 		}
@@ -205,17 +213,17 @@ export class FlutterCommands extends BaseSdkCommands {
 			args.push("--project-name");
 			args.push(packageName);
 		}
-		if (config.flutterCreateOrganization) {
+		if (organization) {
 			args.push("--org");
-			args.push(config.flutterCreateOrganization);
+			args.push(organization);
 		}
-		if (config.flutterCreateIOSLanguage && config.flutterCreateIOSLanguage !== "swift" && this.flutterCapabilities.supportsIOSLanguage) {
+		if (iosLanguage && iosLanguage !== "swift" && this.flutterCapabilities.supportsIOSLanguage) {
 			args.push("--ios-language");
-			args.push(config.flutterCreateIOSLanguage);
+			args.push(iosLanguage);
 		}
-		if (config.flutterCreateAndroidLanguage && config.flutterCreateAndroidLanguage !== "kotlin") {
+		if (androidLanguage && androidLanguage !== "kotlin") {
 			args.push("--android-language");
-			args.push(config.flutterCreateAndroidLanguage);
+			args.push(androidLanguage);
 		}
 		if (triggerData?.sample) {
 			args.push("--sample");
@@ -338,14 +346,27 @@ export class FlutterCommands extends BaseSdkCommands {
 
 		const projectKind = this.getProjectKind(template.id);
 		const defaultName = nextAvailableFilename(folderPath, `flutter_${projectKind}_`);
-		const name = await this.promptForNameWithSettings(defaultName, folderPath);
-		if (!name)
-			return;
 
-		// If enabled, show the platform selector, which persists the selection options to config automatically.
+		// Keep an in-memory copy of the create settings for this project, seeded
+		// from the stored defaults. Edits via the settings cog (or the inline
+		// platform prompt) update the draft; it is written to the trigger file
+		// for this project and only persisted back to the stored defaults if the
+		// user opts in (https://github.com/Dart-Code/Dart-Code/issues/4285).
+		const draft = this.createFlutterCreateSettingsDraft();
+		const nameResult = await this.promptForNameWithSettings(defaultName, folderPath, draft);
+		if (!nameResult.name)
+			return;
+		const name = nameResult.name;
+
+		// If enabled, show the inline platform selector — but skip it when the
+		// user already opened the settings cog while naming the project, since
+		// the cog covers the same settings. The selection applies only to this
+		// project (it is passed through the trigger file); the stored defaults
+		// are unchanged unless "Don't ask next time" is checked.
 		const templateAllowsPlatform = flutterCreateTemplatesSupportingPlatforms.includes(template.id);
-		if (config.flutterCreatePromptForPlatforms && templateAllowsPlatform) {
-			if (!await editSetting(this.getCurrentFlutterPlatformSettingEditMetadata(), true)) {
+		if (!nameResult.openedSettingsEditor && config.flutterCreatePromptForPlatforms && templateAllowsPlatform) {
+			const accepted = await editSetting(this.getFlutterCreatePlatformPromptSetting(draft), true);
+			if (!accepted) {
 				return;
 			}
 		}
@@ -361,9 +382,23 @@ export class FlutterCommands extends BaseSdkCommands {
 		// Create the empty folder so we can open it.
 		fs.mkdirSync(projectFolderPath);
 
-		const triggerData: FlutterCreateTriggerData | undefined = template
-			? { template: template.id, empty: template.empty }
-			: undefined;
+		// Persist preferences only after the project folder was successfully created.
+		if (draft.saveChangesAsDefaults)
+			await this.persistFlutterCreateSettingsDraft(draft);
+		if (draft.persistPlatformPromptChoice) {
+			await config.setFlutterCreatePromptForPlatforms(false);
+			await config.setFlutterCreatePlatforms(this.flutterCreatePlatformsConfigValue(draft.platforms));
+		}
+
+		const triggerData: FlutterCreateTriggerData = {
+			template: template.id,
+			empty: template.empty,
+			...(draft.organization !== undefined ? { organization: draft.organization } : {}),
+			androidLanguage: draft.androidLanguage,
+			iosLanguage: draft.iosLanguage,
+			offline: draft.offline,
+			...(templateAllowsPlatform && draft.platforms !== undefined ? { platforms: draft.platforms } : {}),
+		};
 		writeFlutterTriggerFile(projectFolderPath, triggerData);
 
 		// If we're using a custom SDK, we need to apply it to the new project too.
@@ -375,7 +410,8 @@ export class FlutterCommands extends BaseSdkCommands {
 		return projectFolderUri;
 	}
 
-	public async promptForNameWithSettings(defaultName: string, folderPath: string): Promise<string | undefined> {
+	public async promptForNameWithSettings(defaultName: string, folderPath: string, draft: FlutterCreateSettingsDraft): Promise<FlutterProjectNamePromptResult> {
+		let openedSettingsEditor = false;
 		while (true) {
 			const response = await showInputBoxWithSettings(
 				this.context,
@@ -390,16 +426,17 @@ export class FlutterCommands extends BaseSdkCommands {
 			);
 
 			if (response === "SETTINGS") {
+				openedSettingsEditor = true;
 				await showSimpleSettingsEditor(
 					"Settings for new Flutter projects",
 					"Select a setting to change (or 'Escape' to cancel)",
-					() => this.getCurrentFlutterCreateSettingsEditMetadata(),
+					() => this.getFlutterCreateSettingsEditMetadata(draft),
 				);
 				continue;
 			} else if (response) {
-				return response.value;
+				return { name: response.value, openedSettingsEditor };
 			} else {
-				return undefined;
+				return { name: undefined, openedSettingsEditor };
 			}
 		}
 	}
@@ -455,66 +492,141 @@ export class FlutterCommands extends BaseSdkCommands {
 		return "application";
 	}
 
-	private getCurrentFlutterPlatformSettingEditMetadata(): PickableSetting {
+	/** Creates an isolated settings draft with the original persisted defaults. */
+	private createFlutterCreateSettingsDraft(): FlutterCreateSettingsDraft {
+		const values = {
+			androidLanguage: config.flutterCreateAndroidLanguage,
+			iosLanguage: config.flutterCreateIOSLanguage,
+			offline: config.flutterCreateOffline || config.offline,
+			organization: config.flutterCreateOrganization ?? undefined,
+			platforms: config.flutterCreatePlatforms,
+		};
 		return {
-			currentValue: config.flutterCreatePlatforms ?? flutterCreateAvailablePlatforms,
+			...values,
+			initialValues: { ...values, platforms: values.platforms?.slice() },
+			saveChangesAsDefaults: false,
+		};
+	}
+
+	/** Persists only settings that changed from the beginning of the flow. */
+	private async persistFlutterCreateSettingsDraft(draft: FlutterCreateSettingsDraft): Promise<void> {
+		const initial = draft.initialValues;
+		if (!initial || draft.organization !== initial.organization)
+			await config.setFlutterCreateOrganization(draft.organization === "" ? undefined : draft.organization);
+		if (!initial || draft.androidLanguage !== initial.androidLanguage)
+			await config.setFlutterCreateAndroidLanguage(draft.androidLanguage);
+		if (!initial || draft.iosLanguage !== initial.iosLanguage)
+			await config.setFlutterCreateIOSLanguage(draft.iosLanguage);
+		if (!initial || draft.offline !== initial.offline)
+			await config.setOffline(draft.offline);
+		const chosenPlatforms = this.flutterCreatePlatformsConfigValue(draft.platforms);
+		const initialPlatforms = this.flutterCreatePlatformsConfigValue(initial?.platforms);
+		if (!initial || JSON.stringify(chosenPlatforms) !== JSON.stringify(initialPlatforms))
+			await config.setFlutterCreatePlatforms(chosenPlatforms);
+	}
+
+	/**
+	 * Normalizes an all-platform selection to the configured default value.
+	 * Storing all platforms as `undefined` follows the settings convention.
+	 */
+	private flutterCreatePlatformsConfigValue(platforms: string[] | undefined): string[] | undefined {
+		return platforms?.length === flutterCreateAvailablePlatforms.length ? undefined : platforms;
+	}
+
+	/**
+	 * Inline platform selector used when the settings cog was not opened.
+	 * Defers the "Don't ask next time" preference until project creation commits.
+	 */
+	private getFlutterCreatePlatformPromptSetting(draft: FlutterCreateSettingsDraft): Extract<SettingsEditorItem, { settingKind: "MULTI_ENUM" }> {
+		return {
+			currentValue: draft.platforms ?? flutterCreateAvailablePlatforms,
 			doNotAskNextTimeOption: {
 				currentValue: config.flutterCreatePromptForPlatforms,
 				inverted: true,
-				setValue: (newValue: boolean | undefined) => config.setFlutterCreatePromptForPlatforms(newValue ? undefined : false),
+				setValue: (newValue: boolean | undefined) => {
+					if (newValue === false)
+						draft.persistPlatformPromptChoice = true;
+				},
 			},
-			description: config.flutterCreatePlatforms ? config.flutterCreatePlatforms.join(", ") : "all",
-			detail: "The platforms that should be enabled for new Flutter applications.",
+			description: draft.platforms ? draft.platforms.join(", ") : "all",
+			detail: "The platforms that should be enabled for this project. Check 'Don't ask next time' to also save the selection as the default for future projects.",
 			enumValues: flutterCreateAvailablePlatforms,
 			label: "Platforms",
-			setValue: async (newValues: string[]) => {
-				const valueToSave = newValues.length === flutterCreateAvailablePlatforms.length
-					? undefined // all
-					: newValues;
-				await config.setFlutterCreatePlatforms(valueToSave);
+			requireSelection: true,
+			setValue: (newValues: string[]) => {
+				draft.platforms = [...newValues];
+				return Promise.resolve();
 			},
 			settingKind: "MULTI_ENUM",
 		};
 	}
 
-	public getCurrentFlutterCreateSettingsEditMetadata(): PickableSetting[] {
+	/**
+	 * Returns in-memory settings for the Flutter project creation editor.
+	 * Changes are only persisted when the user chooses future-project defaults.
+	 */
+	public getFlutterCreateSettingsEditMetadata(draft: FlutterCreateSettingsDraft): SettingsEditorItem[] {
 		return [
 			{
 				// Use || so an empty string in settings still falls back to "com.example".
-				currentValue: config.flutterCreateOrganization || "com.example", // eslint-disable-line @typescript-eslint/prefer-nullish-coalescing
-				description: config.flutterCreateOrganization || "com.example", // eslint-disable-line @typescript-eslint/prefer-nullish-coalescing
+				currentValue: draft.organization || "com.example", // eslint-disable-line @typescript-eslint/prefer-nullish-coalescing
+				description: draft.organization || "com.example", // eslint-disable-line @typescript-eslint/prefer-nullish-coalescing
 				detail: "The organization responsible for your new Flutter project, in reverse domain name notation. This string is used in Java package names and as prefix in the iOS bundle identifier.",
 				label: "Organization",
-				setValue: (newValue: string | undefined) => config.setFlutterCreateOrganization(newValue),
+				setValue: (newValue: string | undefined) => {
+					draft.organization = newValue;
+				},
 				settingKind: "STRING",
 			},
 			{
-				currentValue: config.flutterCreateAndroidLanguage || "kotlin",
-				description: config.flutterCreateAndroidLanguage || "kotlin",
+				currentValue: draft.androidLanguage,
+				description: draft.androidLanguage,
 				detail: "The language to use for Android-specific code, either Java (legacy) or Kotlin (recommended).",
 				enumValues: ["kotlin", "java"],
 				label: "Android Language",
-				setValue: (newValue: "kotlin" | "java" | undefined) => config.setFlutterCreateAndroidLanguage(newValue),
+				setValue: (newValue: string | undefined) => {
+					if (newValue === "kotlin" || newValue === "java")
+						draft.androidLanguage = newValue;
+				},
 				settingKind: "ENUM",
 			},
 			{
-				currentValue: config.flutterCreateIOSLanguage || "swift",
-				description: config.flutterCreateIOSLanguage || "swift",
+				currentValue: draft.iosLanguage,
+				description: draft.iosLanguage,
 				detail: "The language to use for iOS-specific code (Flutter <= 3.22 only), either ObjectiveC (legacy) or Swift (recommended).",
 				enumValues: ["swift", "objc"],
 				label: "iOS Language",
-				setValue: (newValue: "swift" | "objc" | undefined) => config.setFlutterCreateIOSLanguage(newValue),
+				setValue: (newValue: string | undefined) => {
+					if (newValue === "swift" || newValue === "objc")
+						draft.iosLanguage = newValue;
+				},
 				settingKind: "ENUM",
 			},
 			{
-				currentValue: config.offline ? "enabled" : "not enabled",
-				description: config.offline ? "enabled" : "not enabled",
+				currentValue: draft.offline ? "enabled" : "not enabled",
+				description: draft.offline ? "enabled" : "not enabled",
 				detail: "When commands like \"flutter pub get\" or \"flutter create\" are run, this indicates whether to run in offline mode or not. In offline mode, it will need to have all dependencies already available in the pub cache to succeed.",
 				label: "Offline Mode",
-				setValue: (newValue: boolean | undefined) => config.setOffline(newValue),
+				setValue: (newValue: boolean | undefined) => {
+					draft.offline = newValue === true;
+				},
 				settingKind: "BOOL",
 			},
-			this.getCurrentFlutterPlatformSettingEditMetadata(),
+			{
+				...this.getFlutterCreatePlatformPromptSetting(draft),
+				detail: "The platforms that should be enabled for this project.",
+			},
+			{ kind: vs.QuickPickItemKind.Separator, label: "" },
+			{
+				currentValue: draft.saveChangesAsDefaults ? "all future projects" : "this project only",
+				description: draft.saveChangesAsDefaults ? "all future projects" : "this project only",
+				detail: "Click to toggle between this project only and saving changes as defaults for all future projects.",
+				label: "Apply changes to",
+				setValue: () => {
+					draft.saveChangesAsDefaults = !draft.saveChangesAsDefaults;
+				},
+				settingKind: "TOGGLE",
+			},
 		];
 	}
 }

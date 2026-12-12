@@ -7,7 +7,7 @@ import { DartVsCodeLaunchArgs } from "../debugging/interfaces";
 import { DebuggerType, DebugOption, VersionStatus, VmService, VmServiceExtension } from "../enums";
 import { WebClient } from "../fetch";
 import { SdkTypeString } from "../constants";
-import { CustomScript, DartWorkspaceContext, DevToolsPage, FlutterProjectTemplate, GetSDKCommandConfig, GetSDKCommandResult, IFlutterDaemon, Logger, SdkSearchResults, SpawnedProcess } from "../interfaces";
+import { CustomScript, DartWorkspaceContext, DevToolsPage, FlutterCreateSettingsDraft, FlutterProjectNamePromptResult, FlutterProjectTemplate, GetSDKCommandConfig, GetSDKCommandResult, IFlutterDaemon, Logger, SdkSearchResults, SpawnedProcess } from "../interfaces";
 import { EmittingLogger } from "../logging";
 import { RunProcessResult } from "../processes";
 import { PubDeps } from "../pub/deps";
@@ -19,7 +19,7 @@ import { CoverageParser } from "../test/coverage";
 import { TestModel, TreeNode } from "../test/test_model";
 import { PromiseCompleter } from "../utils";
 import { FlutterDeviceManager } from "./device_manager";
-import { PickableSetting } from "./input";
+import { SettingsEditorItem } from "./input";
 import { InteractiveRefactors } from "./interactive_refactors";
 import { ProjectFinder } from "./utils";
 import { Context } from "./workspace";
@@ -113,8 +113,8 @@ export interface FlutterCommandHandler {
 	runFlutterInFolder(folder: string, args: string[], packageOrFolderDisplayName: string | undefined, alwaysShowOutput: boolean, operationProgress?: OperationProgress, customScript?: CustomScript): Promise<RunProcessResult | undefined>;
 	writeDefaultLaunchJson(projectPath: string): void;
 	getFlutterTemplates(): Array<QuickPickItem & { template?: FlutterProjectTemplate }>;
-	getCurrentFlutterCreateSettingsEditMetadata(): PickableSetting[];
-	promptForNameWithSettings(defaultName: string, folderPath: string): Promise<string | undefined>;
+	getFlutterCreateSettingsEditMetadata(draft: FlutterCreateSettingsDraft): SettingsEditorItem[];
+	promptForNameWithSettings(defaultName: string, folderPath: string, draft: FlutterCreateSettingsDraft): Promise<FlutterProjectNamePromptResult>;
 }
 
 export interface InternalExtensionApi {

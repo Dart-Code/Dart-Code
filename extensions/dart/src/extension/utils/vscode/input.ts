@@ -1,5 +1,5 @@
 import * as vs from "vscode";
-import { PickableSetting, UserInputOrSettings } from "../../../../../../src/shared/vscode/input";
+import { PickableSetting, SettingsEditorItem, UserInputOrSettings } from "../../../../../../src/shared/vscode/input";
 import { Context } from "../../../../../../src/shared/vscode/workspace";
 
 export async function showInputBoxWithSettings(
@@ -61,14 +61,16 @@ export async function showInputBoxWithSettings(
 }
 
 
-export async function showSimpleSettingsEditor(title: string, placeholder: string, getItems: () => PickableSetting[]): Promise<void> {
+export async function showSimpleSettingsEditor(title: string, placeholder: string, getItems: () => SettingsEditorItem[]): Promise<void> {
+	let selectedLabel: string | undefined;
 	while (true) {
-		const quickPick = vs.window.createQuickPick<PickableSetting>();
+		const quickPick = vs.window.createQuickPick<SettingsEditorItem>();
 		quickPick.title = title;
 		quickPick.placeholder = placeholder;
 		quickPick.items = getItems();
+		quickPick.activeItems = quickPick.items.filter((item) => item.label === selectedLabel);
 
-		const selectedSetting = await new Promise<PickableSetting | undefined>((resolve) => {
+		const selectedSetting = await new Promise<SettingsEditorItem | undefined>((resolve) => {
 			quickPick.onDidAccept(() => resolve(quickPick.selectedItems?.[0]));
 			quickPick.onDidHide(() => resolve(undefined));
 			quickPick.show();
@@ -76,7 +78,9 @@ export async function showSimpleSettingsEditor(title: string, placeholder: strin
 
 		quickPick.dispose();
 
-		if (selectedSetting) {
+		// Separators cannot be selected, but narrow the type for editSetting.
+		if (selectedSetting && "settingKind" in selectedSetting) {
+			selectedLabel = selectedSetting.label;
 			await editSetting(selectedSetting);
 		} else {
 			return;
@@ -88,10 +92,9 @@ export async function editSetting(setting: PickableSetting, showDoNotAskNextTime
 	const title = setting.label;
 	let placeholder = `Select an option for ${setting.label} (or 'Escape' to cancel)`;
 	const prompt = setting.detail;
-	const currentValue = setting.currentValue;
 	switch (setting.settingKind) {
 		case "STRING": {
-			const stringResult = await vs.window.showInputBox({ prompt, title, value: currentValue as string | undefined });
+			const stringResult = await vs.window.showInputBox({ prompt, title, value: setting.currentValue });
 			const accepted = stringResult !== undefined;
 			if (accepted)
 				await setting.setValue(stringResult);
@@ -117,6 +120,10 @@ export async function editSetting(setting: PickableSetting, showDoNotAskNextTime
 			quickPick.dispose();
 			return accepted;
 		}
+		case "TOGGLE": {
+			await setting.setValue();
+			return true;
+		}
 		case "MULTI_ENUM": {
 			placeholder = `Select ${setting.label} (or 'Escape' to cancel)`;
 			const quickPick = vs.window.createQuickPick<vs.QuickPickItem & { isDoNotAskNextTime?: boolean }>();
@@ -137,18 +144,28 @@ export async function editSetting(setting: PickableSetting, showDoNotAskNextTime
 			quickPick.selectedItems = items.filter((item) => setting.currentValue.includes(item.label) || (doNotAskOptionChecked && item.isDoNotAskNextTime));
 
 			const accepted = await new Promise<boolean>((resolve) => {
-				quickPick.onDidAccept(() => resolve(true));
+				quickPick.onDidAccept(() => {
+					// Settings that require a selection treat an empty accept as a cancel.
+					if (setting.requireSelection && !quickPick.selectedItems.some((item) => !item.isDoNotAskNextTime)) {
+						resolve(false);
+						return;
+					}
+					resolve(true);
+				});
 				quickPick.onDidHide(() => resolve(false));
 				quickPick.show();
 			});
+			const selectedValues = quickPick.selectedItems.filter((item) => !item.isDoNotAskNextTime).map((item) => item.label);
+			const doNotAskOptionSelected = quickPick.selectedItems.some((item) => item.isDoNotAskNextTime);
 
 			if (accepted) {
+				// Apply the new value before the do-not-ask option so its callback
+				// can observe the updated value (for example to persist it as a default).
+				await setting.setValue(selectedValues);
 				if (doNotAskOption) {
-					const doNotAskOptionSelected = quickPick.selectedItems.some((item) => item.isDoNotAskNextTime);
 					const doNotAskConfigValue = doNotAskOption.inverted ? !doNotAskOptionSelected : doNotAskOptionSelected;
 					await doNotAskOption.setValue(doNotAskConfigValue);
 				}
-				await setting.setValue(quickPick.selectedItems.filter((item) => !item.isDoNotAskNextTime).map((item) => item.label));
 			}
 
 			quickPick.dispose();
