@@ -388,22 +388,30 @@ describe("dart test debugger", () => {
 			await vs.commands.executeCommand("workbench.action.files.revert");
 		});
 
-		// Insert new lines and save to shift the line numbers on disk and in the outline.
-		await editor.edit((e) => e.insert(doc.positionAt(0), "// These\n// are\n// inserted\n// lines.\n\n"));
+		// Shift group lines and add unique output to verify each group actually runs.
+		const first = 'test("test", () => expect(1, equals(1)));';
+		const second = 'test("test 1", () => expect(1, equals(1)));';
+		const firstOffset = originalText.indexOf(first);
+		const secondOffset = originalText.indexOf(second);
+		assert.ok(firstOffset >= 0);
+		assert.ok(secondOffset >= 0);
+		await editor.edit((e) => {
+			e.insert(doc.positionAt(0), "// These\n// are\n// inserted\n// lines.\n\n");
+			e.replace(new vs.Range(doc.positionAt(firstOffset), doc.positionAt(firstOffset + first.length)), 'test("test", () { print("DART_CODE_DUPE_GROUP_A"); expect(1, equals(1)); });');
+			e.replace(new vs.Range(doc.positionAt(secondOffset), doc.positionAt(secondOffset + second.length)), 'test("test 1", () { print("DART_CODE_DUPE_GROUP_B"); expect(1, equals(1)); });');
+		});
 		await doc.save();
 
 		const visitor = new TestOutlineVisitor(logger, fsPath(helloWorldTestDupeNameFile));
 		const outline = await getExpectedOutline(doc);
 		visitor.visit(outline);
 
-		// Re-run each group. Group runs emit events for every descendant test,
-		// so they exercise the same same-name merge and node-update paths as
-		// running each test individually would, without a `dart test` launch
-		// per node. Per-test line selection remains covered by the CodeLens
-		// tests. See https://github.com/Dart-Code/Dart-Code/issues/6543.
-		for (const group of visitor.tests.filter((t) => t.isGroup)) {
+		// Re-run each group by line, emitting events for all descendant same-name tests.
+		const groups = visitor.tests.filter((t) => t.isGroup);
+		for (const [index, group] of groups.entries()) {
 			const execInfo = testUtils.getTestExecutionInfo(fsPath(helloWorldTestDupeNameFile), [testUtils.getTestSelectionForOutline(group)], true);
-			await runWithoutDebugging(execInfo.programUri, execInfo.args);
+			const expectedMarker = index === 0 ? "DART_CODE_DUPE_GROUP_A" : "DART_CODE_DUPE_GROUP_B";
+			await runWithoutDebugging(execInfo.programUri, execInfo.args, dc.assertOutputContains("console", expectedMarker));
 		}
 		checkResults(`After running groups`);
 	});
