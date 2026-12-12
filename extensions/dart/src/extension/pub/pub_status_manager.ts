@@ -23,9 +23,10 @@ export class PubStatusManager implements IAmDisposable {
 	private runPubGetDelayTimer: NodeJS.Timeout | undefined;
 	private saveReasonResetTimer: NodeJS.Timeout | undefined;
 
-	/// The reason for the last pubspec save. Resets to undefined after 1s so can
-	/// be used to tell if a watcher event was likely the result of an explicit in-IDE
-	/// save versus modified externally.
+	/**
+	 * The reason for the last pubspec save. Resets after 1s so watcher events can
+	 * be attributed to in-IDE saves rather than external changes.
+	 */
 	private lastPubspecSaveReason: vs.TextDocumentSaveReason | undefined;
 
 	constructor(
@@ -40,6 +41,8 @@ export class PubStatusManager implements IAmDisposable {
 		// Create the watcher regardless of enablePub setting, because the handler will check
 		// and then we don't have to create/destroy as settings change.
 		this.disposables.push(vs.workspace.onWillSaveTextDocument((e) => {
+			if (this.isDisposed)
+				return;
 			const name = path.basename(fsPath(e.document.uri)).toLowerCase();
 			if (name === "pubspec.yaml" || name === "pubspec_overrides.yaml") {
 				this.lastPubspecSaveReason = e.reason;
@@ -55,9 +58,10 @@ export class PubStatusManager implements IAmDisposable {
 		watcher.onDidDelete(this.handlePubspecDeleted.bind(this));
 	}
 
-	/// Returns true for pubspec events in hidden or `build/` folders that
-	/// should be ignored. `isManualSave` should be true only for events that
-	/// can be attributed to an explicit in-IDE save.
+	/**
+	 * Returns true for hidden/build pubspec events that should be ignored.
+	 * `isManualSave` is true only for changes attributable to in-IDE saves.
+	 */
 	private isIgnoredPubspecEvent(uri: vs.Uri, isManualSave: boolean): boolean {
 		// Never do anything for files inside hidden or build folders. Check the
 		// path relative to the containing workspace folder so that hidden folders
@@ -69,8 +73,9 @@ export class PubStatusManager implements IAmDisposable {
 		return false;
 	}
 
+	/** Handles watcher changes to existing pubspec files. */
 	public handlePubspecChange(uri: vs.Uri) {
-		if (!config.enablePub)
+		if (this.isDisposed || !config.enablePub)
 			return;
 
 		const isManualSave = !!this.lastPubspecSaveReason;
@@ -81,33 +86,33 @@ export class PubStatusManager implements IAmDisposable {
 		this.schedulePubGet(uri, isManualSave);
 	}
 
+	/** Handles creation of a pubspec and invalidates discovered projects. */
 	public handlePubspecCreated(uri: vs.Uri) {
-		if (!config.enablePub)
-			return;
-
-		if (this.isIgnoredPubspecEvent(uri, false))
-			return;
-
-		// A new pubspec changes the set of projects, so drop the cached folder list.
-		clearCaches();
-		this.logger.info(`Pubspec ${fsPath(uri)} was created`);
-		this.schedulePubGet(uri, false);
+		this.handlePubspecCreateOrDelete(uri, "created");
 	}
 
+	/** Handles deletion of a pubspec without running pub get for a missing file. */
 	public handlePubspecDeleted(uri: vs.Uri) {
-		if (!config.enablePub)
-			return;
+		this.handlePubspecCreateOrDelete(uri, "deleted");
+	}
 
+	/** Invalidates the project cache for pubspec creations and deletions. */
+	private handlePubspecCreateOrDelete(uri: vs.Uri, kind: "created" | "deleted") {
+		if (this.isDisposed || !config.enablePub)
+			return;
 		if (this.isIgnoredPubspecEvent(uri, false))
 			return;
 
-		// A deleted pubspec changes the set of projects, so drop the cached folder list.
-		// There is nothing to run `pub get` for.
 		clearCaches();
-		this.logger.info(`Pubspec ${fsPath(uri)} was deleted`);
+		this.logger.info(`Pubspec ${fsPath(uri)} was ${kind}`);
+		if (kind === "created")
+			this.schedulePubGet(uri, false);
 	}
 
+	/** Debounces package resolution for a pubspec change and its workspace. */
 	private schedulePubGet(uri: vs.Uri, isManualSave: boolean) {
+		if (this.isDisposed)
+			return;
 		const conf = config.for(uri);
 
 		// Don't do anything if we're disabled.
@@ -135,10 +140,10 @@ export class PubStatusManager implements IAmDisposable {
 		}
 
 		// If the save was triggered by one of the auto-save options, then debounce longer.
-		const debounceDuration = this.lastPubspecSaveReason === vs.TextDocumentSaveReason.FocusOut
+		const debounceDuration = isManualSave && (
+			this.lastPubspecSaveReason === vs.TextDocumentSaveReason.FocusOut
 			|| this.lastPubspecSaveReason === vs.TextDocumentSaveReason.AfterDelay
-			? (isDartCodeTestRun ? 3000 : 10000)
-			: 1000;
+		) ? (isDartCodeTestRun ? 3000 : 10000) : 1000;
 
 		const projectUri = vs.Uri.file(path.dirname(fsPath(uri)));
 		this.runPubGetDelayTimer = setTimeout(() => {
@@ -163,11 +168,14 @@ export class PubStatusManager implements IAmDisposable {
 		// while this fetch is still running.
 		if (this.fetchResetTimer)
 			clearTimeout(this.fetchResetTimer);
-		this.fetchResetTimer = setTimeout(() => {
-			this.fetchResetTimer = undefined;
-			this.isFetchingPackages = false;
+		const resetTimer = setTimeout(() => {
+			if (this.fetchResetTimer === resetTimer) {
+				this.fetchResetTimer = undefined;
+				this.isFetchingPackages = false;
+			}
 		}, tenSecondsInMs);
-		this.fetchResetTimer.unref();
+		this.fetchResetTimer = resetTimer;
+		resetTimer.unref();
 
 		try {
 			const forcePrompt = options?.alwaysPrompt;
@@ -200,7 +208,11 @@ export class PubStatusManager implements IAmDisposable {
 			else if (pubStatuses.length)
 				await promptToRunPubGet(pubStatuses);
 		} finally {
-			this.isFetchingPackages = false;
+			if (this.fetchResetTimer === resetTimer) {
+				clearTimeout(resetTimer);
+				this.fetchResetTimer = undefined;
+				this.isFetchingPackages = false;
+			}
 		}
 	}
 
