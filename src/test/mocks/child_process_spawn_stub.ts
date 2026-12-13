@@ -184,8 +184,15 @@ export class ChildProcessSpawnStub {
 		return new ChildProcessSpawnStub((bin, args) => ChildProcessSpawnStub.isExecutable(bin, executableNames.dart) && ChildProcessSpawnStub.includesArg(args, "language-server"));
 	}
 
-	static dartPub(options?: { stdout?: string, exitCode?: number }) {
-		return new ChildProcessSpawnStub((bin, args) => ChildProcessSpawnStub.isExecutable(bin, executableNames.dart) && ChildProcessSpawnStub.includesArg(args, "pub"), options);
+	/** Fakes `dart pub` invocations. */
+	static dartPub(options?: FakeSpawnResult | ((args: string[], cwd: string | undefined) => FakeSpawnResult | undefined)) {
+		return new ChildProcessSpawnStub((bin, args, cwd) => {
+			if (!ChildProcessSpawnStub.isExecutable(bin, executableNames.dart) || !ChildProcessSpawnStub.includesArg(args, "pub"))
+				return undefined;
+			if (typeof options === "function")
+				return options(args, cwd);
+			return options ?? {};
+		});
 	}
 
 	static flutterConfig(options?: FakeSpawnResult) {
@@ -297,7 +304,7 @@ export class ChildProcessSpawnStub {
 		assert.deepStrictEqual(this.calls, expected);
 	}
 
-	public assertDartCalls(expected: Array<{ cwd: string; args: string[] }>): void {
+	public assertDartCalls(expected: Array<{ cwd?: string; args: string[] }>): void {
 		const dartExecutablePath = path.join(privateApi.workspaceContext.sdks.dart, dartVMPath);
 		this.assertCalls(expected.map(({ cwd, args }) => ({ cwd, bin: dartExecutablePath, args })));
 	}

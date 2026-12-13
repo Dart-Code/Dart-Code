@@ -1,8 +1,10 @@
 import { strict as assert } from "assert";
+import * as sinon from "sinon";
 import * as vs from "vscode";
-import { isCI, twoHoursInMs } from "../../../shared/constants";
-import { VersionStatus } from "../../../shared/enums";
+import { isCI, moreInfoAction, pubGlobalDocsUrl, twoHoursInMs } from "../../../shared/constants";
+import { LogCategory, VersionStatus } from "../../../shared/enums";
 import { activate, defer, privateApi, sb } from "../../helpers";
+import { ChildProcessSpawnStub, FakeSpawnResult } from "../../mocks/child_process_spawn_stub";
 
 const alreadyInstalledPackage = "crypto";
 const installedButBelowMinimumPackage1 = "args";
@@ -143,5 +145,217 @@ describe("pub global", () => {
 		const installedVersion = await privateApi.pubGlobal.installIfRequired({ packageID: alreadyInstalledPackage });
 		assert.ok(installedVersion);
 		assert.equal(installPrompt.calledOnce, false);
+	});
+});
+
+describe("pub global (stubbed)", () => {
+	const stubbedPackageID = "dart_code_test_pkg";
+	let fetchStub: sinon.SinonStub;
+
+	beforeEach("activate", () => activate(null));
+	beforeEach("reset state and stub network calls", () => {
+		privateApi.context.globalState.setPackageLastCheckedForUpdates(stubbedPackageID, undefined);
+		defer("Reset package last-checked timestamp", () => privateApi.context.globalState.setPackageLastCheckedForUpdates(stubbedPackageID, undefined));
+		fetchStub = sb.stub(privateApi.webClient, "fetch").rejects(new Error("Unexpected webClient.fetch call"));
+	});
+
+	/** Stubs the pub.dev package metadata response for `stubbedPackageID`. */
+	function stubPubApiPackage(version: string, { retracted = false } = {}): void {
+		fetchStub.resolves(JSON.stringify({
+			latest: { retracted, version },
+			name: stubbedPackageID,
+			versions: [],
+		}));
+	}
+
+	/** Stubs `dart pub global list` and `dart pub global activate` invocations for `stubbedPackageID`. */
+	function stubDartPubGlobal({
+		installedVersion,
+		afterActivateVersion,
+		activateResult,
+	}: {
+		installedVersion?: string;
+		afterActivateVersion?: string;
+		activateResult?: FakeSpawnResult;
+	}) {
+		let currentVersion = installedVersion;
+		return ChildProcessSpawnStub.dartPub((args) => {
+			if (args[0] === "pub" && args[1] === "global" && args[2] === "list")
+				return { exitCode: 0, stdout: currentVersion ? `${stubbedPackageID} ${currentVersion}\n` : "" };
+			if (args[0] === "pub" && args[1] === "global" && args[2] === "activate" && args[3] === stubbedPackageID) {
+				const result = activateResult ?? { exitCode: 0 };
+				if (!result.error && (result.exitCode ?? 0) === 0)
+					currentVersion = afterActivateVersion ?? currentVersion;
+				return result;
+			}
+			return undefined;
+		});
+	}
+
+	it("returns Valid when latest pub.dev version is retracted", async () => {
+		stubPubApiPackage("2.0.0", { retracted: true });
+
+		const status = await privateApi.pubGlobal.checkVersionStatus(stubbedPackageID, "1.0.0");
+		assert.equal(status, VersionStatus.Valid);
+	});
+
+	it("returns Valid and logs a warning when checking pub.dev fails", async () => {
+		fetchStub.rejects(new Error("network offline"));
+		const warnSpy = sb.spy(privateApi.logger, "warn");
+
+		const status = await privateApi.pubGlobal.checkVersionStatus(stubbedPackageID, "1.0.0");
+		assert.equal(status, VersionStatus.Valid);
+		assert.equal(warnSpy.calledOnce, true);
+		assert.match(String(warnSpy.firstCall.args[0]), new RegExp(`Failed to check for new version of ${stubbedPackageID}.*network offline`));
+		assert.equal(warnSpy.firstCall.args[1], LogCategory.CommandProcesses);
+	});
+
+	it("skips optional updates when skipOptionalUpdates is true", async () => {
+		const spawn = stubDartPubGlobal({ installedVersion: "1.0.0" });
+		stubPubApiPackage("2.0.0");
+		const showWarningMessage = sb.stub(vs.window, "showWarningMessage");
+
+		const installedVersion = await privateApi.pubGlobal.installIfRequired({
+			packageID: stubbedPackageID,
+			skipOptionalUpdates: true,
+		});
+		assert.equal(installedVersion, "1.0.0");
+		assert.equal(showWarningMessage.called, false);
+		spawn.assertDartCalls([{ cwd: undefined, args: ["pub", "global", "list"] }]);
+	});
+
+	it("installs silently without prompts or progress when silent is true", async () => {
+		const spawn = stubDartPubGlobal({ afterActivateVersion: "2.0.0", installedVersion: undefined });
+		stubPubApiPackage("2.0.0");
+		const showWarningMessage = sb.stub(vs.window, "showWarningMessage");
+		const withProgressSpy = sb.spy(vs.window, "withProgress");
+
+		const installedVersion = await privateApi.pubGlobal.installIfRequired({
+			packageID: stubbedPackageID,
+			silent: true,
+		});
+		assert.equal(installedVersion, "2.0.0");
+		assert.equal(showWarningMessage.called, false);
+		assert.equal(withProgressSpy.called, false);
+		spawn.assertDartCalls([
+			{ cwd: undefined, args: ["pub", "global", "list"] },
+			{ cwd: undefined, args: ["pub", "global", "activate", stubbedPackageID] },
+			{ cwd: undefined, args: ["pub", "global", "list"] },
+		]);
+	});
+
+	it("opens moreInfoLink and returns undefined when user selects More Info on install prompt", async () => {
+		const spawn = stubDartPubGlobal({ installedVersion: undefined });
+		const showWarningMessage = sb.stub(vs.window, "showWarningMessage").resolves(moreInfoAction);
+		const openInBrowser = sb.stub(privateApi.envUtils, "openInBrowser").resolves(true);
+
+		const installedVersion = await privateApi.pubGlobal.installIfRequired({
+			moreInfoLink: "https://example.com/custom-docs",
+			packageID: stubbedPackageID,
+		});
+		assert.equal(installedVersion, undefined);
+		assert.equal(showWarningMessage.calledOnce, true);
+		assert.equal(openInBrowser.calledOnceWithExactly("https://example.com/custom-docs"), true);
+		spawn.assertDartCalls([{ cwd: undefined, args: ["pub", "global", "list"] }]);
+	});
+
+	it("returns undefined without activating when user dismisses the prompt", async () => {
+		const spawn = stubDartPubGlobal({ installedVersion: undefined });
+		const showWarningMessage = sb.stub(vs.window, "showWarningMessage").resolves(undefined);
+		const openInBrowser = sb.stub(privateApi.envUtils, "openInBrowser");
+
+		const installedVersion = await privateApi.pubGlobal.installIfRequired({
+			packageID: stubbedPackageID,
+		});
+		assert.equal(installedVersion, undefined);
+		assert.equal(showWarningMessage.calledOnce, true);
+		assert.equal(openInBrowser.called, false);
+		spawn.assertDartCalls([{ cwd: undefined, args: ["pub", "global", "list"] }]);
+	});
+
+	it("logs a warning if version status is still not Valid after installing", async () => {
+		const spawn = stubDartPubGlobal({ afterActivateVersion: undefined, installedVersion: undefined });
+		sb.stub(vs.window, "showWarningMessage").resolves(`Activate ${stubbedPackageID}`);
+		const withProgressSpy = sb.spy(vs.window, "withProgress");
+		const warnSpy = sb.spy(privateApi.logger, "warn");
+
+		const installedVersion = await privateApi.pubGlobal.installIfRequired({
+			packageID: stubbedPackageID,
+		});
+		assert.equal(installedVersion, undefined);
+		assert.equal(withProgressSpy.calledOnce, true);
+		assert.equal(
+			warnSpy.calledOnceWithExactly(`After installing ${stubbedPackageID}, version status was NotInstalled and not Valid!`),
+			true,
+		);
+		spawn.assertDartCalls([
+			{ cwd: undefined, args: ["pub", "global", "list"] },
+			{ cwd: undefined, args: ["pub", "global", "activate", stubbedPackageID] },
+			{ cwd: undefined, args: ["pub", "global", "list"] },
+		]);
+	});
+
+	it("shows error message and opens default docs link when interactive activation fails and user selects More Info", async () => {
+		stubDartPubGlobal({
+			activateResult: { exitCode: 1, stderr: "activation failed", stdout: "out" },
+			installedVersion: undefined,
+		});
+		sb.stub(vs.window, "showWarningMessage").resolves(`Activate ${stubbedPackageID}`);
+		const showErrorMessage = sb.stub(vs.window, "showErrorMessage").resolves(moreInfoAction);
+		const openInBrowser = sb.stub(privateApi.envUtils, "openInBrowser").resolves(true);
+		const errorSpy = sb.spy(privateApi.logger, "error");
+
+		const installedVersion = await privateApi.pubGlobal.installIfRequired({
+			packageID: stubbedPackageID,
+		});
+		assert.equal(installedVersion, undefined);
+		assert.equal(errorSpy.calledOnce, true);
+		assert.ok(String(errorSpy.firstCall.args[0]).includes("exited with code 1"));
+		assert.ok(String(errorSpy.firstCall.args[0]).includes("activation failed"));
+		assert.equal(
+			showErrorMessage.calledOnceWithExactly(
+				`Activating ${stubbedPackageID} failed. Please try running 'pub global activate ${stubbedPackageID}' manually.`,
+				moreInfoAction,
+			),
+			true,
+		);
+		assert.equal(openInBrowser.calledOnceWithExactly(pubGlobalDocsUrl), true);
+	});
+
+	it("does not open docs link when user dismisses interactive activation failure message", async () => {
+		stubDartPubGlobal({
+			activateResult: { exitCode: 1, stderr: "activation failed" },
+			installedVersion: undefined,
+		});
+		sb.stub(vs.window, "showWarningMessage").resolves(`Activate ${stubbedPackageID}`);
+		const showErrorMessage = sb.stub(vs.window, "showErrorMessage").resolves(undefined);
+		const openInBrowser = sb.stub(privateApi.envUtils, "openInBrowser");
+		const errorSpy = sb.spy(privateApi.logger, "error");
+
+		const installedVersion = await privateApi.pubGlobal.installIfRequired({
+			packageID: stubbedPackageID,
+		});
+		assert.equal(installedVersion, undefined);
+		assert.equal(errorSpy.calledOnce, true);
+		assert.equal(showErrorMessage.calledOnce, true);
+		assert.equal(openInBrowser.called, false);
+	});
+
+	it("logs error without showing error message when silent activation fails", async () => {
+		stubDartPubGlobal({
+			activateResult: { exitCode: 65, stderr: "pub error" },
+			installedVersion: undefined,
+		});
+		const showErrorMessage = sb.stub(vs.window, "showErrorMessage");
+		const errorSpy = sb.spy(privateApi.logger, "error");
+
+		const installedVersion = await privateApi.pubGlobal.installIfRequired({
+			packageID: stubbedPackageID,
+			silent: true,
+		});
+		assert.equal(installedVersion, undefined);
+		assert.equal(errorSpy.calledOnce, true);
+		assert.ok(String(errorSpy.firstCall.args[0]).includes("exited with code 65"));
+		assert.equal(showErrorMessage.called, false);
 	});
 });
