@@ -9,17 +9,21 @@ describe("pub outdated", () => {
 
 	it("does nothing when pub is disabled", async () => {
 		await setConfigForTest("dart", "enablePub", false);
-		const spawn = ChildProcessSpawnStub.dartOrFlutterPub();
+		const dartSpawn = ChildProcessSpawnStub.dartPub();
+		const flutterSpawn = ChildProcessSpawnStub.flutterPub();
 		await vs.commands.executeCommand("dart.listOutdatedPackages", helloWorldPubspec);
-		spawn.assertCalls([]);
+		dartSpawn.assertCalls([]);
+		flutterSpawn.assertCalls([]);
 	});
 
 	it("does nothing when folder selection is cancelled", async () => {
 		await closeAllOpenFiles();
 		sb.stub(vs.window, "showQuickPick").resolves();
-		const spawn = ChildProcessSpawnStub.dartOrFlutterPub();
+		const dartSpawn = ChildProcessSpawnStub.dartPub();
+		const flutterSpawn = ChildProcessSpawnStub.flutterPub();
 		await vs.commands.executeCommand("dart.listOutdatedPackages");
-		spawn.assertCalls([]);
+		dartSpawn.assertCalls([]);
+		flutterSpawn.assertCalls([]);
 	});
 
 	it("runs and prints output", async () => {

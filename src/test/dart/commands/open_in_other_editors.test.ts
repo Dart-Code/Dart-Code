@@ -33,11 +33,11 @@ describe("OpenInOtherEditorCommands", () => {
 			const folderPath = fsPath(vs.Uri.file(folder));
 			const project = path.join(folderPath, "MyApp.xcodeproj");
 			fs.mkdirSync(project);
-			const spawn = ChildProcessSpawnStub.flutterConfigAndEditorSpawns();
+			const open = ChildProcessSpawnStub.open();
 
 			await vs.commands.executeCommand("flutter.openInXcode", vs.Uri.file(folder));
 
-			spawn.assertCalls([
+			open.assertCalls([
 				{ cwd: folderPath, bin: "open", args: ["-b", "com.apple.dt.Xcode", project] },
 			]);
 		});
@@ -48,11 +48,11 @@ describe("OpenInOtherEditorCommands", () => {
 			fs.mkdirSync(path.join(folderPath, "MyApp.xcodeproj"));
 			const workspace = path.join(folderPath, "MyApp.xcworkspace");
 			fs.mkdirSync(workspace);
-			const spawn = ChildProcessSpawnStub.flutterConfigAndEditorSpawns();
+			const open = ChildProcessSpawnStub.open();
 
 			await vs.commands.executeCommand("flutter.openInXcode", vs.Uri.file(folder));
 
-			spawn.assertCalls([
+			open.assertCalls([
 				{ cwd: folderPath, bin: "open", args: ["-b", "com.apple.dt.Xcode", workspace] },
 			]);
 		});
@@ -61,12 +61,12 @@ describe("OpenInOtherEditorCommands", () => {
 			const folder = makeTempDir();
 			const folderPath = fsPath(vs.Uri.file(folder));
 			const showErrorMessage = sb.stub(vs.window, "showErrorMessage").resolves(undefined);
-			const spawn = ChildProcessSpawnStub.flutterConfigAndEditorSpawns();
+			const open = ChildProcessSpawnStub.open();
 
 			await vs.commands.executeCommand("flutter.openInXcode", vs.Uri.file(folder));
 
-			assert.ok(showErrorMessage.calledOnceWithExactly("Unable to find an Xcode project in your '" + path.basename(folderPath) + "' folder"));
-			spawn.assertCalls([]);
+			assert.ok(showErrorMessage.calledOnceWithExactly(`Unable to find an Xcode project in your '${path.basename(folderPath)}' folder`));
+			open.assertCalls([]);
 		});
 
 		it("ignores files that only have Xcode project extensions", async () => {
@@ -74,12 +74,12 @@ describe("OpenInOtherEditorCommands", () => {
 			const folderPath = fsPath(vs.Uri.file(folder));
 			fs.writeFileSync(path.join(folderPath, "NotAProject.xcodeproj"), "");
 			const showErrorMessage = sb.stub(vs.window, "showErrorMessage").resolves(undefined);
-			const spawn = ChildProcessSpawnStub.flutterConfigAndEditorSpawns();
+			const open = ChildProcessSpawnStub.open();
 
 			await vs.commands.executeCommand("flutter.openInXcode", vs.Uri.file(folder));
 
-			assert.ok(showErrorMessage.calledOnceWithExactly("Unable to find an Xcode project in your '" + path.basename(folderPath) + "' folder"));
-			spawn.assertCalls([]);
+			assert.ok(showErrorMessage.calledOnceWithExactly(`Unable to find an Xcode project in your '${path.basename(folderPath)}' folder`));
+			open.assertCalls([]);
 		});
 	});
 
@@ -89,13 +89,17 @@ describe("OpenInOtherEditorCommands", () => {
 		it("rejects when no Flutter SDK is available", async () => {
 			sb.stub(privateApi.workspaceContext.sdks, "flutter").value(undefined);
 			const folder = makeTempDir();
-			const spawn = ChildProcessSpawnStub.flutterConfigAndEditorSpawns();
+			const flutterConfig = ChildProcessSpawnStub.flutterConfig();
+			const studio = ChildProcessSpawnStub.androidStudio();
+			const open = ChildProcessSpawnStub.open();
 
 			await assert.rejects(
 				Promise.resolve(vs.commands.executeCommand("flutter.openInAndroidStudio", vs.Uri.file(folder))),
 				/Cannot find Android Studio without a Flutter SDK/,
 			);
-			spawn.assertCalls([]);
+			flutterConfig.assertCalls([]);
+			studio.assertCalls([]);
+			open.assertCalls([]);
 		});
 
 		it("shows an error when android-studio-dir is not configured", async () => {
@@ -103,31 +107,40 @@ describe("OpenInOtherEditorCommands", () => {
 			const folder = makeTempDir();
 			const folderPath = fsPath(vs.Uri.file(folder));
 			const showErrorMessage = sb.stub(vs.window, "showErrorMessage").resolves(undefined);
-			const spawn = ChildProcessSpawnStub.flutterConfigAndEditorSpawns({ configResult: { stdout: "{}" } });
+			const flutterConfig = ChildProcessSpawnStub.flutterConfig({ stdout: "{}" });
+			const studio = ChildProcessSpawnStub.androidStudio();
+			const open = ChildProcessSpawnStub.open();
 
 			await vs.commands.executeCommand("flutter.openInAndroidStudio", vs.Uri.file(folder));
 
 			assert.ok(showErrorMessage.calledOnceWithExactly("Unable to find Android Studio"));
-			spawn.assertCalls([
+			flutterConfig.assertCalls([
 				{ cwd: folderPath, bin: path.join(fakeFlutterSdk, flutterPath), args: ["config", "--machine"] },
 			]);
+			studio.assertCalls([]);
+			open.assertCalls([]);
 		});
 
 		it("launches the preferred studio executable when configured", async () => {
-			const studioDir = makeAndroidStudioDir(...(isWin ? [androidStudioPaths[0]] : androidStudioPaths));
+			const studioDir = makeAndroidStudioDir(...androidStudioPaths);
 			sb.stub(privateApi.workspaceContext.sdks, "flutter").value(fakeFlutterSdk);
 			const folder = makeTempDir();
 			const folderPath = fsPath(vs.Uri.file(folder));
-			const spawn = ChildProcessSpawnStub.flutterConfigAndEditorSpawns({
-				configResult: { stdout: JSON.stringify({ "android-studio-dir": studioDir }) },
+			const flutterConfig = ChildProcessSpawnStub.flutterConfig({
+				stdout: JSON.stringify({ "android-studio-dir": studioDir }),
 			});
+			const studio = ChildProcessSpawnStub.androidStudio();
+			const open = ChildProcessSpawnStub.open();
 
 			await vs.commands.executeCommand("flutter.openInAndroidStudio", vs.Uri.file(folder));
 
-			spawn.assertCalls([
+			flutterConfig.assertCalls([
 				{ cwd: folderPath, bin: path.join(fakeFlutterSdk, flutterPath), args: ["config", "--machine"] },
+			]);
+			studio.assertCalls([
 				{ cwd: folderPath, bin: path.join(studioDir, androidStudioPaths[0]), args: [folderPath] },
 			]);
+			open.assertCalls([]);
 		});
 
 		it("falls back to studio.sh when studio is unavailable", async function () {
@@ -138,16 +151,21 @@ describe("OpenInOtherEditorCommands", () => {
 			sb.stub(privateApi.workspaceContext.sdks, "flutter").value(fakeFlutterSdk);
 			const folder = makeTempDir();
 			const folderPath = fsPath(vs.Uri.file(folder));
-			const spawn = ChildProcessSpawnStub.flutterConfigAndEditorSpawns({
-				configResult: { stdout: JSON.stringify({ "android-studio-dir": studioDir }) },
+			const flutterConfig = ChildProcessSpawnStub.flutterConfig({
+				stdout: JSON.stringify({ "android-studio-dir": studioDir }),
 			});
+			const studio = ChildProcessSpawnStub.androidStudio();
+			const open = ChildProcessSpawnStub.open();
 
 			await vs.commands.executeCommand("flutter.openInAndroidStudio", vs.Uri.file(folder));
 
-			spawn.assertCalls([
+			flutterConfig.assertCalls([
 				{ cwd: folderPath, bin: path.join(fakeFlutterSdk, flutterPath), args: ["config", "--machine"] },
+			]);
+			studio.assertCalls([
 				{ cwd: folderPath, bin: path.join(studioDir, androidStudioPaths[1]), args: [folderPath] },
 			]);
+			open.assertCalls([]);
 		});
 
 		it("uses open -a for a configured macOS .app/Contents path", async function () {
@@ -160,16 +178,21 @@ describe("OpenInOtherEditorCommands", () => {
 			sb.stub(privateApi.workspaceContext.sdks, "flutter").value(fakeFlutterSdk);
 			const folder = makeTempDir();
 			const folderPath = fsPath(vs.Uri.file(folder));
-			const spawn = ChildProcessSpawnStub.flutterConfigAndEditorSpawns({
-				configResult: { stdout: JSON.stringify({ "android-studio-dir": contentsDir }) },
+			const flutterConfig = ChildProcessSpawnStub.flutterConfig({
+				stdout: JSON.stringify({ "android-studio-dir": contentsDir }),
 			});
+			const studio = ChildProcessSpawnStub.androidStudio();
+			const open = ChildProcessSpawnStub.open();
 
 			await vs.commands.executeCommand("flutter.openInAndroidStudio", vs.Uri.file(folder));
 
-			spawn.assertCalls([
+			flutterConfig.assertCalls([
 				{ cwd: folderPath, bin: path.join(fakeFlutterSdk, flutterPath), args: ["config", "--machine"] },
+			]);
+			open.assertCalls([
 				{ cwd: folderPath, bin: "open", args: ["-a", appDir, folderPath] },
 			]);
+			studio.assertCalls([]);
 		});
 
 		it("shows an error when the studio executable is missing", async () => {
@@ -178,33 +201,41 @@ describe("OpenInOtherEditorCommands", () => {
 			const folder = makeTempDir();
 			const folderPath = fsPath(vs.Uri.file(folder));
 			const showErrorMessage = sb.stub(vs.window, "showErrorMessage").resolves(undefined);
-			const spawn = ChildProcessSpawnStub.flutterConfigAndEditorSpawns({
-				configResult: { stdout: JSON.stringify({ "android-studio-dir": studioDir }) },
+			const flutterConfig = ChildProcessSpawnStub.flutterConfig({
+				stdout: JSON.stringify({ "android-studio-dir": studioDir }),
 			});
+			const studio = ChildProcessSpawnStub.androidStudio();
+			const open = ChildProcessSpawnStub.open();
 
 			await vs.commands.executeCommand("flutter.openInAndroidStudio", vs.Uri.file(folder));
 
 			assert.ok(showErrorMessage.calledOnceWithExactly("Unable to locate Android Studio executable"));
-			spawn.assertCalls([
+			flutterConfig.assertCalls([
 				{ cwd: folderPath, bin: path.join(fakeFlutterSdk, flutterPath), args: ["config", "--machine"] },
 			]);
+			studio.assertCalls([]);
+			open.assertCalls([]);
 		});
 
 		it("rejects when flutter config fails", async () => {
 			sb.stub(privateApi.workspaceContext.sdks, "flutter").value(fakeFlutterSdk);
 			const folder = makeTempDir();
 			const folderPath = fsPath(vs.Uri.file(folder));
-			const spawn = ChildProcessSpawnStub.flutterConfigAndEditorSpawns({
-				configResult: { exitCode: 1, stderr: "config failed" },
+			const flutterConfig = ChildProcessSpawnStub.flutterConfig({
+				exitCode: 1, stderr: "config failed",
 			});
+			const studio = ChildProcessSpawnStub.androidStudio();
+			const open = ChildProcessSpawnStub.open();
 
 			await assert.rejects(
 				Promise.resolve(vs.commands.executeCommand("flutter.openInAndroidStudio", vs.Uri.file(folder))),
 				/Failed to run "flutter config --machine"/,
 			);
-			spawn.assertCalls([
+			flutterConfig.assertCalls([
 				{ cwd: folderPath, bin: path.join(fakeFlutterSdk, flutterPath), args: ["config", "--machine"] },
 			]);
+			studio.assertCalls([]);
+			open.assertCalls([]);
 		});
 	});
 });

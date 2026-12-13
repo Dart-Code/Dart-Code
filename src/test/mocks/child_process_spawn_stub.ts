@@ -34,6 +34,11 @@ export interface FakeProcess extends EventEmitter {
 	stdout: PassThrough;
 }
 
+interface ActiveStubHandler {
+	match: (cleanBin: string, cleanArgs: string[], cwd: string | undefined) => FakeSpawnResult | undefined;
+	record: (call: SpawnedProcessCall, proc: FakeProcess) => void;
+}
+
 /**
  * A stub for `child_process.spawn` so tests can verify the processes
  * the extension tries to spawn without having to actually execute them
@@ -46,11 +51,17 @@ export interface FakeProcess extends EventEmitter {
  * Only invocations matching `shouldFake` are faked so other processes (like
  * the analysis server) are still spawned normally.
  *
+ * Multiple `ChildProcessSpawnStub` instances can be active in the same test;
+ * each records only its own matched calls. Later-registered stubs are checked
+ * first so per-test stubs can override `beforeEach` defaults, and `sb.restore()`
+ * resets active handlers automatically when restoring `child_process.spawn`.
+ *
  *   const spawn = ChildProcessSpawnStub.dartPub();
  *   await vs.commands.executeCommand(...);
  *   spawn.assertCalls([{ cwd: folder, bin: executable, args: ["pub", "add", "x"] }]);
  */
 export class ChildProcessSpawnStub {
+	private static readonly activeHandlers = new WeakMap<object, ActiveStubHandler[]>();
 	private readonly fakedCalls: SpawnedProcessCall[] = [];
 	private readonly fakedProcesses: FakeProcess[] = [];
 
@@ -58,6 +69,26 @@ export class ChildProcessSpawnStub {
 		shouldFake: (bin: string, args: string[], cwd: string | undefined) => boolean | FakeSpawnResult | undefined,
 		defaultResult: FakeSpawnResult = {},
 	) {
+		const handler: ActiveStubHandler = {
+			match: (cleanBin, cleanArgs, cwd) => {
+				const fakeResult = shouldFake(cleanBin, cleanArgs, cwd);
+				if (!fakeResult)
+					return undefined;
+				return typeof fakeResult === "boolean" ? defaultResult : fakeResult;
+			},
+			record: (call, proc) => {
+				this.fakedCalls.push(call);
+				this.fakedProcesses.push(proc);
+			},
+		};
+
+		const existingHandlers = ChildProcessSpawnStub.activeHandlers.get(childProcess.spawn);
+		if (existingHandlers) {
+			existingHandlers.push(handler);
+			return;
+		}
+
+		const handlers: ActiveStubHandler[] = [handler];
 		const realSpawn = childProcess.spawn as (command: string, args?: readonly string[], options?: SpawnOptions) => ChildProcess;
 
 		sb.stub(childProcess, "spawn").callsFake((bin: string, args?: string[], opts?: SpawnOptions): unknown => {
@@ -65,51 +96,65 @@ export class ChildProcessSpawnStub {
 			const cleanBin = ChildProcessSpawnStub.unquote(bin);
 			const cleanArgs = (args ?? []).map((a) => ChildProcessSpawnStub.unquote(a));
 			const cwd = opts?.cwd?.toString();
-			const fakeResult = shouldFake(cleanBin, cleanArgs, cwd);
-			if (!fakeResult)
-				return realSpawn(bin, args, opts);
 
-			const res = typeof fakeResult === "boolean" ? defaultResult : fakeResult;
-			this.fakedCalls.push({ cwd, bin, args });
+			for (let i = handlers.length - 1; i >= 0; i--) {
+				const res = handlers[i].match(cleanBin, cleanArgs, cwd);
+				if (!res)
+					continue;
+				const proc = ChildProcessSpawnStub.createFakeProcess(res);
+				handlers[i].record({ cwd, bin, args }, proc);
+				return proc;
+			}
 
-			const proc = new EventEmitter() as FakeProcess;
-			proc.pid = 12345;
-			proc.exitCode = null;
-			proc.signalCode = null;
-			proc.stdin = new PassThrough();
-			proc.stdout = new PassThrough();
-			proc.stderr = new PassThrough();
-			let isKilled = false;
-			proc.kill = () => {
-				isKilled = true;
-				return true;
-			};
-			this.fakedProcesses.push(proc);
-
-			// Simulate the process completing right away.
-			setImmediate(() => {
-				if (res.error) {
-					proc.emit("error", res.error);
-					return;
-				}
-				if (isKilled) {
-					proc.exitCode = 1;
-					proc.emit("exit", null, "SIGTERM");
-					proc.emit("close", null, "SIGTERM");
-					return;
-				}
-				if (res.stdout)
-					proc.stdout.emit("data", Buffer.from(res.stdout));
-				if (res.stderr)
-					proc.stderr.emit("data", Buffer.from(res.stderr));
-				const exitCode = res.exitCode ?? 0;
-				proc.exitCode = exitCode;
-				proc.emit("exit", exitCode, null);
-				proc.emit("close", exitCode, null);
-			});
-
-			return proc;
+			return realSpawn(bin, args, opts);
 		});
+		ChildProcessSpawnStub.activeHandlers.set(childProcess.spawn, handlers);
+	}
+
+	/** Creates a fake `ChildProcess` emitter that completes asynchronously with `res`. */
+	private static createFakeProcess(res: FakeSpawnResult): FakeProcess {
+		const proc = new EventEmitter() as FakeProcess;
+		proc.pid = 12345;
+		proc.exitCode = null;
+		proc.signalCode = null;
+		proc.stdin = new PassThrough();
+		proc.stdout = new PassThrough();
+		proc.stderr = new PassThrough();
+		let isKilled = false;
+		proc.kill = () => {
+			isKilled = true;
+			return true;
+		};
+
+		// Simulate the process completing right away.
+		setImmediate(() => {
+			if (res.error) {
+				proc.emit("error", res.error);
+				return;
+			}
+			if (isKilled) {
+				proc.exitCode = 1;
+				proc.emit("exit", null, "SIGTERM");
+				proc.emit("close", null, "SIGTERM");
+				return;
+			}
+			if (res.stdout)
+				proc.stdout.emit("data", Buffer.from(res.stdout));
+			if (res.stderr)
+				proc.stderr.emit("data", Buffer.from(res.stderr));
+			const exitCode = res.exitCode ?? 0;
+			proc.exitCode = exitCode;
+			proc.emit("exit", exitCode, null);
+			proc.emit("close", exitCode, null);
+		});
+
+		return proc;
+	}
+
+	/** Checks whether `binPath` refers to the Git executable (`git` or `git.exe`). */
+	private static isGitExecutable(binPath: string): boolean {
+		const fileName = path.basename(binPath).toLowerCase();
+		return fileName === "git" || fileName === "git.exe";
 	}
 
 	static unquote(value: string): string {
@@ -143,7 +188,7 @@ export class ChildProcessSpawnStub {
 		return new ChildProcessSpawnStub((bin, args) => ChildProcessSpawnStub.isExecutable(bin, executableNames.dart) && ChildProcessSpawnStub.includesArg(args, "pub"), options);
 	}
 
-	static flutterConfig(options?: { stdout?: string, exitCode?: number }) {
+	static flutterConfig(options?: FakeSpawnResult) {
 		return new ChildProcessSpawnStub(
 			(bin, args) => ChildProcessSpawnStub.isExecutable(bin, executableNames.flutter) && ChildProcessSpawnStub.includesArg(args, "config"),
 			options,
@@ -175,34 +220,38 @@ export class ChildProcessSpawnStub {
 		return new ChildProcessSpawnStub((bin, args) => ChildProcessSpawnStub.isExecutable(bin, executableNames.flutter) && ChildProcessSpawnStub.includesArg(args, "pub"), options);
 	}
 
-	/** Fakes Flutter config and the Xcode/Android Studio editor launcher commands. */
-	static flutterConfigAndEditorSpawns(options?: { configResult?: FakeSpawnResult }) {
-		return new ChildProcessSpawnStub((bin, args) => {
-			if (ChildProcessSpawnStub.isExecutable(bin, executableNames.flutter) && ChildProcessSpawnStub.includesArg(args, "config"))
-				return options?.configResult ?? { stdout: "{}" };
+	/** Fakes invocations of the Android Studio launcher executable (`studio`, `studio.sh`, `studio64.exe`). */
+	static androidStudio(options?: FakeSpawnResult) {
+		return new ChildProcessSpawnStub((bin) => {
 			const fileName = path.basename(bin);
-			if (fileName === "open" || androidStudioPaths.some((p) => path.basename(p) === fileName))
-				return {};
-			return undefined;
+			return androidStudioPaths.some((p) => path.basename(p) === fileName);
+		}, options);
+	}
+
+	/** Fakes invocations of the macOS `open` command (used for Xcode and macOS Android Studio `.app` bundles). */
+	static open(options?: FakeSpawnResult) {
+		return new ChildProcessSpawnStub((bin) => path.basename(bin) === "open", options);
+	}
+
+	/** Fakes `git --version` invocations, returning a valid Git version by default. */
+	static gitVersion(result?: FakeSpawnResult | (() => FakeSpawnResult)) {
+		return new ChildProcessSpawnStub((bin, args) => {
+			if (!ChildProcessSpawnStub.isGitExecutable(bin) || !ChildProcessSpawnStub.includesArg(args, "--version"))
+				return undefined;
+			if (typeof result === "function")
+				return result();
+			return result ?? { exitCode: 0, stdout: "git version 2.40.0" };
 		});
 	}
 
-	static dartOrFlutterPub(options?: { stdout?: string, exitCode?: number }) {
-		return new ChildProcessSpawnStub((bin, args) => (ChildProcessSpawnStub.isExecutable(bin, executableNames.dart) || ChildProcessSpawnStub.isExecutable(bin, executableNames.flutter)) && ChildProcessSpawnStub.includesArg(args, "pub"), options);
-	}
-
-	static gitCloneFlutter(options?: {
-		versionResult?: () => FakeSpawnResult;
-		cloneResult?: () => FakeSpawnResult;
-	}) {
+	/** Fakes `git clone` invocations. */
+	static gitClone(result?: FakeSpawnResult | (() => FakeSpawnResult)) {
 		return new ChildProcessSpawnStub((bin, args) => {
-			if (ChildProcessSpawnStub.includesArg(args, "--version"))
-				return options?.versionResult ? options.versionResult() : { exitCode: 0, stdout: "git version 2.40.0" };
-			if (ChildProcessSpawnStub.includesArg(args, "clone"))
-				return options?.cloneResult ? options.cloneResult() : { exitCode: 0 };
-			if (ChildProcessSpawnStub.isExecutable(bin, executableNames.flutter) && ChildProcessSpawnStub.includesArg(args, "--help"))
-				return { exitCode: 0 };
-			return undefined;
+			if (!ChildProcessSpawnStub.isGitExecutable(bin) || !ChildProcessSpawnStub.includesArg(args, "clone"))
+				return undefined;
+			if (typeof result === "function")
+				return result();
+			return result ?? { exitCode: 0 };
 		});
 	}
 

@@ -3,13 +3,14 @@ import { EventEmitter } from "events";
 import * as fs from "fs";
 import * as path from "path";
 import { PassThrough } from "stream";
-import { isWin } from "../../../shared/constants";
+import { dartVMPath, flutterPath, isWin } from "../../../shared/constants";
 import { EventEmitter as SharedEventEmitter } from "../../../shared/events";
 import { CancellationToken, SpawnedProcess } from "../../../shared/interfaces";
 import { nullLogger } from "../../../shared/logging";
 import { runProcess, safeKill, safeSpawn } from "../../../shared/processes";
 import { mkDirRecursive } from "../../../shared/utils/fs";
-import { customScriptExt, defer, getRandomTempFolder, sb } from "../../helpers";
+import { customScriptExt, defer, fixPath, getRandomTempFolder, sb } from "../../helpers";
+import { ChildProcessSpawnStub } from "../../mocks/child_process_spawn_stub";
 
 const tempFolder = getRandomTempFolder();
 
@@ -181,5 +182,52 @@ describe("safeKill", () => {
 		const kill = sb.spy((_signal?: NodeJS.Signals | number) => false);
 		assert.equal(safeKill({ pid: 1234, kill }, "SIGKILL"), false);
 		assert.equal(kill.calledOnceWithExactly("SIGKILL"), true);
+	});
+});
+
+describe("ChildProcessSpawnStub", () => {
+	const dartBin = path.join(fixPath("/fake/dart-sdk"), dartVMPath);
+	const flutterBin = path.join(fixPath("/fake/flutter-sdk"), flutterPath);
+
+	it("composes multiple active stubs in the same test", async () => {
+		const configStub = ChildProcessSpawnStub.flutterConfig({ stdout: "{}" });
+		const openStub = ChildProcessSpawnStub.open({ stdout: "opened" });
+
+		const configResult = await runProcess(nullLogger, flutterBin, ["config", "--machine"], undefined, undefined, safeSpawn);
+		const openResult = await runProcess(nullLogger, "open", ["-a", "Xcode"], undefined, undefined, safeSpawn);
+
+		assert.equal(configResult.stdout, "{}");
+		assert.equal(openResult.stdout, "opened");
+		configStub.assertCalls([{ cwd: undefined, bin: flutterBin, args: ["config", "--machine"] }]);
+		openStub.assertCalls([{ cwd: undefined, bin: "open", args: ["-a", "Xcode"] }]);
+	});
+
+	it("prefers later-registered stubs when multiple stubs match the same spawn", async () => {
+		const first = ChildProcessSpawnStub.flutterConfig({ stdout: "{}" });
+		const override = ChildProcessSpawnStub.flutterConfig({ exitCode: 1, stderr: "override" });
+
+		const result = await runProcess(nullLogger, flutterBin, ["config", "--machine"], undefined, undefined, safeSpawn);
+
+		assert.equal(result.exitCode, 1);
+		assert.equal(result.stderr, "override");
+		first.assertCalls([]);
+		override.assertCalls([{ cwd: undefined, bin: flutterBin, args: ["config", "--machine"] }]);
+	});
+
+	it("resets active handlers when sb.restore() restores child_process.spawn", async () => {
+		const stale = ChildProcessSpawnStub.dartPub({ stdout: "stale" });
+		sb.restore();
+
+		const fresh = ChildProcessSpawnStub.flutterConfig({ stdout: JSON.stringify({ fresh: true }) });
+		const result = await runProcess(nullLogger, flutterBin, ["config", "--machine"], undefined, undefined, safeSpawn);
+
+		assert.equal(result.exitCode, 0);
+		assert.equal(result.stdout, JSON.stringify({ fresh: true }));
+		await assert.rejects(
+			runProcess(nullLogger, dartBin, ["pub", "--version"], undefined, undefined, safeSpawn),
+			/ENOENT/,
+		);
+		stale.assertCalls([]);
+		fresh.assertCalls([{ cwd: undefined, bin: flutterBin, args: ["config", "--machine"] }]);
 	});
 });

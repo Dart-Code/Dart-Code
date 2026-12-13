@@ -36,18 +36,24 @@ describe("dart.getPackages", () => {
 	}).timeout(fiveMinutesInMs);
 
 	it("successfully fetches packages for all projects", async () => {
-		const spawn = ChildProcessSpawnStub.dartOrFlutterPub();
+		const dartSpawn = ChildProcessSpawnStub.dartPub();
+		const flutterSpawn = ChildProcessSpawnStub.flutterPub();
 
 		await vs.commands.executeCommand("dart.getPackages.all");
 
 		assert.deepStrictEqual(
-			spawn.calls.map((c) => c.cwd).sort(),
+			dartSpawn.calls.map((c) => c.cwd).sort(),
+			[
+				fsPath(helloWorldFolder),
+				fsPath(helloWorldExampleSubFolder),
+			].sort(),
+		);
+		assert.deepStrictEqual(
+			flutterSpawn.calls.map((c) => c.cwd).sort(),
 			[
 				fsPath(flutterHelloWorldFolder),
 				fsPath(flutterHelloWorldExampleFolder),
-				fsPath(helloWorldFolder),
-				fsPath(helloWorldExampleSubFolder),
-			],
+			].sort(),
 		);
 	}).timeout(fiveMinutesInMs);
 });

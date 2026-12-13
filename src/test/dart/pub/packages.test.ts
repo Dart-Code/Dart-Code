@@ -812,17 +812,21 @@ describe("single-project pub commands", () => {
 
 			it("does nothing when pub is disabled", async () => {
 				await setConfigForTest("dart", "enablePub", false);
-				const spawn = ChildProcessSpawnStub.dartOrFlutterPub();
+				const dartSpawn = ChildProcessSpawnStub.dartPub();
+				const flutterSpawn = ChildProcessSpawnStub.flutterPub();
 				await vs.commands.executeCommand(commandName, helloWorldPubspec);
-				spawn.assertCalls([]);
+				dartSpawn.assertCalls([]);
+				flutterSpawn.assertCalls([]);
 			});
 
 			it("does nothing when folder selection is cancelled", async () => {
 				await closeAllOpenFiles();
 				sb.stub(vs.window, "showQuickPick").resolves();
-				const spawn = ChildProcessSpawnStub.dartOrFlutterPub();
+				const dartSpawn = ChildProcessSpawnStub.dartPub();
+				const flutterSpawn = ChildProcessSpawnStub.flutterPub();
 				await vs.commands.executeCommand(commandName);
-				spawn.assertCalls([]);
+				dartSpawn.assertCalls([]);
+				flutterSpawn.assertCalls([]);
 			});
 		});
 	}
@@ -835,18 +839,22 @@ describe("single-project pub commands", () => {
 
 		it("does nothing when pub is disabled", async () => {
 			await setConfigForTest("dart", "enablePub", false);
-			const spawn = ChildProcessSpawnStub.dartOrFlutterPub();
+			const dartSpawn = ChildProcessSpawnStub.dartPub();
+			const flutterSpawn = ChildProcessSpawnStub.flutterPub();
 			await vs.commands.executeCommand("dart.upgradePackages.majorVersions", helloWorldFolder);
-			spawn.assertCalls([]);
+			dartSpawn.assertCalls([]);
+			flutterSpawn.assertCalls([]);
 		});
 
 		it("does nothing when the warning is dismissed", async () => {
 			const warningStub = sb.stub(vs.window, "showWarningMessage").resolves();
-			const spawn = ChildProcessSpawnStub.dartOrFlutterPub();
+			const dartSpawn = ChildProcessSpawnStub.dartPub();
+			const flutterSpawn = ChildProcessSpawnStub.flutterPub();
 			await vs.commands.executeCommand("dart.upgradePackages.majorVersions", helloWorldFolder);
 			assert.ok(warningStub.calledOnce);
 			assert.ok(!privateApi.context.globalState.hasWarnedAboutPubUpgradeMajorVersionsPubpecMutation);
-			spawn.assertCalls([]);
+			dartSpawn.assertCalls([]);
+			flutterSpawn.assertCalls([]);
 		});
 
 		it("runs dart pub upgrade --major-versions for a Dart project", async () => {
@@ -872,9 +880,11 @@ describe("single-project pub commands", () => {
 			await closeAllOpenFiles();
 			privateApi.context.globalState.hasWarnedAboutPubUpgradeMajorVersionsPubpecMutation = true;
 			sb.stub(vs.window, "showQuickPick").resolves();
-			const spawn = ChildProcessSpawnStub.dartOrFlutterPub();
+			const dartSpawn = ChildProcessSpawnStub.dartPub();
+			const flutterSpawn = ChildProcessSpawnStub.flutterPub();
 			await vs.commands.executeCommand("dart.upgradePackages.majorVersions");
-			spawn.assertCalls([]);
+			dartSpawn.assertCalls([]);
+			flutterSpawn.assertCalls([]);
 		});
 	});
 });
