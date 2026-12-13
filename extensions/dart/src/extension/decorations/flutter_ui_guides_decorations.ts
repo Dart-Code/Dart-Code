@@ -65,6 +65,12 @@ export class FlutterUiGuideDecorations implements IAmDisposable {
 		editor.setDecorations(this.borderDecoration, decorations);
 	}
 
+	/**
+	 * Builds zero-width `before` editor decorations for each line that has guides,
+	 * anchored at the leftmost guide column (or column 0 if the line is shorter),
+	 * masking columns containing non-whitespace text and expanding tab characters
+	 * by `tabSize` so guides stay visually aligned.
+	 */
 	public buildDecorations(doc: vs.TextDocument, tabSize: number, guidesByLine: Record<number, WidgetGuide[]>, color: vs.ThemeColor): vs.DecorationOptions[] {
 		const decorations: vs.DecorationOptions[] = [];
 		for (const line of Object.keys(guidesByLine).map((k) => parseInt(k, 10))) {
@@ -78,7 +84,7 @@ export class FlutterUiGuideDecorations implements IAmDisposable {
 			const decorationString: string[] = new Array<string>(lastGuideChar).fill(nonBreakingSpace);
 			for (const guide of guidesByLine[line]) {
 				if (line !== guide.end.line) {
-					// Only put a vertical line in if we haven't already o
+					// Only put a vertical line in if the column is empty, or upgrade an existing bottom corner to a middle corner.
 					if (decorationString[guide.start.character] === nonBreakingSpace)
 						decorationString[guide.start.character] = verticalLine;
 					else if (decorationString[guide.start.character] === bottomCorner)
@@ -170,6 +176,10 @@ export class FlutterUiGuideDecorations implements IAmDisposable {
 		this.renderGuides(editor, guides);
 	}
 
+	/**
+	 * Recursively walks a Flutter outline tree and builds guides from each
+	 * `NEW_INSTANCE` node to its direct children starting on later lines.
+	 */
 	private extractGuides(document: vs.TextDocument, node: lsp.FlutterOutline): WidgetGuide[] {
 		let guides: WidgetGuide[] = [];
 		if (node.kind === "NEW_INSTANCE") {
@@ -185,8 +195,8 @@ export class FlutterUiGuideDecorations implements IAmDisposable {
 			}
 		}
 
-		// Recurse down the tree to include childrens (and they'll include their
-		// childrens, etc.).
+		// Recurse down the tree to include children (and they'll include their
+		// children, etc.).
 		if (node.children)
 			guides = guides.concat(flatMap(node.children, (c) => this.extractGuides(document, c)));
 
