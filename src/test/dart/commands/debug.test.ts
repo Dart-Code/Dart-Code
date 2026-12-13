@@ -267,6 +267,52 @@ describe("debug commands", () => {
 		assert.ok(spyWithout.calledOnceWithExactly("updateSendLogsToClient", { enabled: false }));
 	});
 
+	describe("handleCustomEvent", () => {
+		it("dart.log preserves explicit category and falls back based on [VM] prefix", () => {
+			const session = startFakeDebugSession({ debuggerType: DebuggerType.Dart, name: "Fake Session" });
+			const logInfo = sb.spy(privateApi.logger, "info");
+			const logWarn = sb.spy(privateApi.logger, "warn");
+			const logError = sb.spy(privateApi.logger, "error");
+
+			// Explicit categories (including 0 / General) should be preserved.
+			privateApi.debugCommands.handleDebugSessionCustomEvent({
+				body: { category: LogCategory.General, message: "general msg", severity: LogSeverity.Info },
+				event: "dart.log",
+				session,
+			});
+			assert.ok(logInfo.calledWithExactly("[Fake Session] general msg", LogCategory.General));
+
+			privateApi.debugCommands.handleDebugSessionCustomEvent({
+				body: { category: LogCategory.DAP, message: "warn msg", severity: LogSeverity.Warn },
+				event: "dart.log",
+				session,
+			});
+			assert.ok(logWarn.calledWithExactly("[Fake Session] warn msg", LogCategory.DAP));
+
+			privateApi.debugCommands.handleDebugSessionCustomEvent({
+				body: { category: LogCategory.WebDaemon, message: "error msg", severity: LogSeverity.Error },
+				event: "dart.log",
+				session,
+			});
+			assert.ok(logError.calledWithExactly("[Fake Session] error msg", LogCategory.WebDaemon));
+
+			// Omitted category falls back to VmService for [VM] messages and DAP otherwise; omitted severity defaults to info.
+			privateApi.debugCommands.handleDebugSessionCustomEvent({
+				body: { message: "[VM] vm msg" },
+				event: "dart.log",
+				session,
+			});
+			assert.ok(logInfo.calledWithExactly("[Fake Session] [VM] vm msg", LogCategory.VmService));
+
+			privateApi.debugCommands.handleDebugSessionCustomEvent({
+				body: { message: "dap msg" },
+				event: "dart.log",
+				session,
+			});
+			assert.ok(logInfo.calledWithExactly("[Fake Session] dap msg", LogCategory.DAP));
+		});
+	});
+
 	describe("handleCustomEventWithSession", () => {
 		it("dart.webLaunchUrl opens URL in browser when not launched and not suppressed, and logs on error", async () => {
 			const session = startFakeDebugSession({ debuggerType: DebuggerType.Web, id: "web-session" });
@@ -739,50 +785,6 @@ describe("debug commands", () => {
 			});
 			await waitForResult(() => vs.workspace.getConfiguration("dart").get("showInspectorNotificationsForWidgetErrors") === false && !privateApi.debugCommands.suppressFlutterWidgetErrors);
 			assert.ok(showWarningMessage.calledOnce);
-		});
-
-		it("dart.log preserves explicit category and falls back based on [VM] prefix", () => {
-			const session = startFakeDebugSession({ debuggerType: DebuggerType.Dart, name: "Fake Session" });
-			const logInfo = sb.spy(privateApi.logger, "info");
-			const logWarn = sb.spy(privateApi.logger, "warn");
-			const logError = sb.spy(privateApi.logger, "error");
-
-			// Explicit categories (including 0 / General) should be preserved rather than coerced by ternary precedence.
-			privateApi.debugCommands.handleDebugSessionCustomEvent({
-				body: { category: LogCategory.General, message: "general msg", severity: LogSeverity.Info },
-				event: "dart.log",
-				session,
-			});
-			assert.ok(logInfo.calledWithExactly("[Fake Session] general msg", LogCategory.General));
-
-			privateApi.debugCommands.handleDebugSessionCustomEvent({
-				body: { category: LogCategory.DAP, message: "warn msg", severity: LogSeverity.Warn },
-				event: "dart.log",
-				session,
-			});
-			assert.ok(logWarn.calledWithExactly("[Fake Session] warn msg", LogCategory.DAP));
-
-			privateApi.debugCommands.handleDebugSessionCustomEvent({
-				body: { category: LogCategory.WebDaemon, message: "error msg", severity: LogSeverity.Error },
-				event: "dart.log",
-				session,
-			});
-			assert.ok(logError.calledWithExactly("[Fake Session] error msg", LogCategory.WebDaemon));
-
-			// Omitted category falls back to VmService for [VM] messages and DAP otherwise; omitted severity defaults to info.
-			privateApi.debugCommands.handleDebugSessionCustomEvent({
-				body: { message: "[VM] vm msg" },
-				event: "dart.log",
-				session,
-			});
-			assert.ok(logInfo.calledWithExactly("[Fake Session] [VM] vm msg", LogCategory.VmService));
-
-			privateApi.debugCommands.handleDebugSessionCustomEvent({
-				body: { message: "dap msg" },
-				event: "dart.log",
-				session,
-			});
-			assert.ok(logInfo.calledWithExactly("[Fake Session] dap msg", LogCategory.DAP));
 		});
 	});
 
