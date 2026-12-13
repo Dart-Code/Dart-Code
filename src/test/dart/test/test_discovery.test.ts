@@ -155,7 +155,6 @@ describe("dart tests", () => {
 		assert.equal(suite.node.children.filter((c) => c.name === "group").length, 1);
 	});
 
-
 	it("does not statically discover children of dynamic groups while preserving CodeLenses", async () => {
 		// https://github.com/Dart-Code/Dart-Code/issues/3910
 		const editor = await openFile(helloWorldRenameTestFile);
