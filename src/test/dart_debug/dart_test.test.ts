@@ -5,7 +5,7 @@ import { SinonStub } from "sinon";
 import * as vs from "vscode";
 import { DebuggerType } from "../../shared/enums";
 import { getPackageTestCapabilitiesForDartProject } from "../../shared/test/version";
-import { PrintNotification, SuiteNotification } from "../../shared/test_protocol";
+import { SuiteNotification } from "../../shared/test_protocol";
 import { fsPath } from "../../shared/utils/fs";
 import { TestOutlineInfo, TestOutlineVisitor } from "../../shared/utils/outline";
 import { waitFor } from "../../shared/utils/promises";
@@ -384,18 +384,8 @@ describe("dart test debugger", () => {
 			await vs.commands.executeCommand("workbench.action.files.revert");
 		});
 
-		// Shift group lines and add unique output to verify each group actually runs.
-		const first = 'test("test", () => expect(1, equals(1)));';
-		const second = 'test("test 1", () => expect(1, equals(1)));';
-		const firstOffset = originalText.indexOf(first);
-		const secondOffset = originalText.indexOf(second);
-		assert.ok(firstOffset >= 0);
-		assert.ok(secondOffset >= 0);
-		await editor.edit((e) => {
-			e.insert(doc.positionAt(0), "// These\n// are\n// inserted\n// lines.\n\n");
-			e.replace(new vs.Range(doc.positionAt(firstOffset), doc.positionAt(firstOffset + first.length)), 'test("test", () { print("DART_CODE_DUPE_GROUP_A"); expect(1, equals(1)); });');
-			e.replace(new vs.Range(doc.positionAt(secondOffset), doc.positionAt(secondOffset + second.length)), 'test("test 1", () { print("DART_CODE_DUPE_GROUP_B"); expect(1, equals(1)); });');
-		});
+		// Insert new lines and save to shift the line numbers on disk and in the outline.
+		await editor.edit((e) => e.insert(doc.positionAt(0), "// These\n// are\n// inserted\n// lines.\n\n"));
 		await doc.save();
 
 		const visitor = new TestOutlineVisitor(logger, fsPath(helloWorldTestDupeNameFile));
@@ -404,10 +394,11 @@ describe("dart test debugger", () => {
 
 		// Re-run each group by line, emitting events for all descendant same-name tests.
 		const groups = visitor.tests.filter((t) => t.isGroup);
+		assert.equal(groups.length, 2);
 		for (const [index, group] of groups.entries()) {
 			const execInfo = testUtils.getTestExecutionInfo(fsPath(helloWorldTestDupeNameFile), [testUtils.getTestSelectionForOutline(group)], true);
-			const expectedMarker = index === 0 ? "DART_CODE_DUPE_GROUP_A" : "DART_CODE_DUPE_GROUP_B";
-			await runWithoutDebugging(execInfo.programUri, execInfo.args, dc.waitForTestNotification<PrintNotification>("print", (e) => e.message.includes(expectedMarker)));
+			const expectedTestName = index === 0 ? "group test" : "group test 1";
+			await runWithoutDebugging(execInfo.programUri, execInfo.args, dc.assertPassingTest(expectedTestName));
 		}
 		checkResults(`After running groups`);
 	});
