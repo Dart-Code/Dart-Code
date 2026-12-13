@@ -68,8 +68,8 @@ export class FlutterUiGuideDecorations implements IAmDisposable {
 	/**
 	 * Builds zero-width `before` editor decorations for each line that has guides,
 	 * anchored at the leftmost guide column (or column 0 if the line is shorter),
-	 * masking columns containing non-whitespace text and expanding tab characters
-	 * by `tabSize` so guides stay visually aligned.
+	 * masking columns from the first non-whitespace character to the end of the line
+	 * and expanding tab characters by `tabSize` so guides stay visually aligned.
 	 */
 	public buildDecorations(doc: vs.TextDocument, tabSize: number, guidesByLine: Record<number, WidgetGuide[]>, color: vs.ThemeColor): vs.DecorationOptions[] {
 		const decorations: vs.DecorationOptions[] = [];
@@ -84,7 +84,7 @@ export class FlutterUiGuideDecorations implements IAmDisposable {
 			const decorationString: string[] = new Array<string>(lastGuideChar).fill(nonBreakingSpace);
 			for (const guide of guidesByLine[line]) {
 				if (line !== guide.end.line) {
-					// Only put a vertical line in if the column is empty, or upgrade an existing bottom corner to a middle corner.
+					// Draw a vertical line in empty columns, or upgrade an earlier sibling's ending bottom corner to a middle corner so the stem continues.
 					if (decorationString[guide.start.character] === nonBreakingSpace)
 						decorationString[guide.start.character] = verticalLine;
 					else if (decorationString[guide.start.character] === bottomCorner)
