@@ -897,7 +897,8 @@ describe("SdkUtils", () => {
 			} as unknown as vs.Extension<unknown>);
 
 			let gitResult: FakeSpawnResult = { exitCode: 1, stderr: "git not found" };
-			const spawn = ChildProcessSpawnStub.gitCloneFlutter({ versionResult: () => gitResult });
+			const gitVersion = ChildProcessSpawnStub.gitVersion(() => gitResult);
+			const gitClone = ChildProcessSpawnStub.gitClone();
 
 			const openInBrowser = sb.stub(privateApi.envUtils, "openInBrowser").resolves(true);
 			const showErrorMessage = sb.stub(vs.window, "showErrorMessage");
@@ -913,7 +914,8 @@ describe("SdkUtils", () => {
 				() => Promise.resolve(),
 			);
 
-			assert.deepStrictEqual(spawn.calls.map((c) => c.bin), ["/custom/git"]);
+			assert.deepStrictEqual(gitVersion.calls.map((c) => c.bin), ["/custom/git"]);
+			gitClone.assertCalls([]);
 			assert.ok(showErrorMessage.calledWithExactly(
 				"Unable to clone Flutter because Git was not found. Please clone or download the Flutter SDK manually.",
 				"Setup Instructions",
@@ -956,9 +958,10 @@ describe("SdkUtils", () => {
 				return origWithProgress(options, task);
 			});
 
-			const spawn = ChildProcessSpawnStub.gitCloneFlutter({
-				versionResult: () => throwOnGitCancel ? { error: new Error("cancelled error") } : { exitCode: 0, stdout: "git version 2.40.0" },
-			});
+			ChildProcessSpawnStub.gitVersion(
+				() => throwOnGitCancel ? { error: new Error("cancelled error") } : { exitCode: 0, stdout: "git version 2.40.0" },
+			);
+			const gitClone = ChildProcessSpawnStub.gitClone();
 
 			const showErrorMessage = sb.stub(vs.window, "showErrorMessage");
 			const showOpenDialog = sb.stub(vs.window, "showOpenDialog").resolves(undefined);
@@ -998,7 +1001,7 @@ describe("SdkUtils", () => {
 
 			assert.equal(showErrorMessage.callCount, 2);
 			assert.ok(showOpenDialog.calledOnce);
-			assert.equal(spawn.calls.some((c) => ChildProcessSpawnStub.includesArg(c.args, "clone")), false);
+			gitClone.assertCalls([]);
 		});
 
 		it("shows error when git clone fails or errors, and suppresses error when cancelled", async () => {
@@ -1018,7 +1021,8 @@ describe("SdkUtils", () => {
 				return origWithProgress(options, task);
 			});
 
-			ChildProcessSpawnStub.gitCloneFlutter({ cloneResult: () => cloneResult });
+			ChildProcessSpawnStub.gitVersion();
+			ChildProcessSpawnStub.gitClone(() => cloneResult);
 
 			const cloneDir = createTempDir();
 			sb.stub(vs.window, "showOpenDialog").resolves([vs.Uri.file(cloneDir)]);
@@ -1098,7 +1102,9 @@ describe("SdkUtils", () => {
 			const cloneDir = createTempDir();
 			const expectedFlutterFolder = path.join(cloneDir, "flutter");
 
-			const spawn = ChildProcessSpawnStub.gitCloneFlutter();
+			const gitVersion = ChildProcessSpawnStub.gitVersion();
+			const gitClone = ChildProcessSpawnStub.gitClone();
+			const flutterHelp = ChildProcessSpawnStub.flutterHelp();
 
 			sb.stub(vs.window, "showErrorMessage").resolves("Download SDK");
 			sb.stub(vs.window, "showOpenDialog").resolves([vs.Uri.file(cloneDir)]);
@@ -1120,9 +1126,13 @@ describe("SdkUtils", () => {
 				"flutter.createProject",
 			);
 
-			assert.ok(spawn.calls.some((c) => ChildProcessSpawnStub.includesArg(c.args, "--version")));
-			assert.ok(spawn.calls.some((c) => c.cwd === cloneDir && c.args?.join(" ") === "clone -b stable https://github.com/flutter/flutter.git"));
-			assert.ok(spawn.calls.some((c) => ChildProcessSpawnStub.isExecutable(c.bin, executableNames.flutter) && ChildProcessSpawnStub.includesArg(c.args, "--help")));
+			assert.equal(gitVersion.calls.length, 1);
+			assert.ok(ChildProcessSpawnStub.includesArg(gitVersion.calls[0].args, "--version"));
+			assert.equal(gitClone.calls.length, 1);
+			assert.equal(gitClone.calls[0].cwd, cloneDir);
+			assert.equal(gitClone.calls[0].args?.join(" "), "clone -b stable https://github.com/flutter/flutter.git");
+			assert.equal(flutterHelp.calls.length, 1);
+			assert.ok(ChildProcessSpawnStub.isExecutable(flutterHelp.calls[0].bin, executableNames.flutter) && ChildProcessSpawnStub.includesArg(flutterHelp.calls[0].args, "--help"));
 			assert.equal(vs.workspace.getConfiguration("dart").inspect("flutterSdkPath")?.globalValue, expectedFlutterFolder);
 			assert.ok(showInfo.calledWith(addSdkToPathPrompt("Flutter")));
 			assert.ok(reloadExtensionStub.calledOnceWithExactly("_dart.reloadExtension", ExtensionRestartReason.AfterFlutterClone));
@@ -1147,7 +1157,9 @@ describe("SdkUtils", () => {
 			const cloneDir = createTempDir();
 			const expectedFlutterFolder = path.join(cloneDir, "flutter");
 
-			ChildProcessSpawnStub.gitCloneFlutter();
+			ChildProcessSpawnStub.gitVersion();
+			ChildProcessSpawnStub.gitClone();
+			ChildProcessSpawnStub.flutterHelp();
 
 			sb.stub(vs.window, "showErrorMessage").resolves("Download SDK");
 			sb.stub(vs.window, "showOpenDialog").resolves([vs.Uri.file(cloneDir)]);
