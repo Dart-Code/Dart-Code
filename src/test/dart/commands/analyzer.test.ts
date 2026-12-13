@@ -369,7 +369,7 @@ describe("analyzer", () => {
 			) as Array<Record<string, unknown>>;
 
 			assert.ok(Array.isArray(results));
-			assert.equal(results[0].maxCompletionItems, 100000);
+			assert.equal(results[0].maxCompletionItems, 1000);
 			assert.equal(results[0].documentation, "full");
 			assert.equal(typeof results[0].enableSnippets, "boolean");
 
