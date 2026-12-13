@@ -682,7 +682,7 @@ export class DebugCommands implements IAmDisposable {
 		if (event === "dart.log") {
 			const message = body as unknown as LogMessage;
 			const logMessage = `[${e.session.name}] ${message.message}`;
-			const category = message.category ?? logMessage.includes("[VM]") ? LogCategory.VmService : LogCategory.DAP;
+			const category = message.category ?? (logMessage.includes("[VM]") ? LogCategory.VmService : LogCategory.DAP);
 			switch (message.severity) {
 				case LogSeverity.Warn:
 					this.logger.warn(logMessage, category);
