@@ -251,6 +251,31 @@ describe("flutter commands", () => {
 		]);
 	});
 
+	it("flutterCreate prefers triggerData default languages and empty organization over stored defaults", async () => {
+		const projectFolder = getRandomTempFolder();
+		const runFlutterInFolder = sb.stub(privateApi.flutterCommands, "runFlutterInFolder").resolves({ exitCode: 0, stdout: "", stderr: "" });
+
+		await setConfigForTest("dart", "offline", false);
+		await setConfigForTest("dart", "flutterCreateOrganization", "com.stored");
+		await setConfigForTest("dart", "flutterCreateIOSLanguage", "objc");
+		await setConfigForTest("dart", "flutterCreateAndroidLanguage", "java");
+		sb.stub(privateApi.flutterCapabilities, "supportsIOSLanguage").get(() => true);
+
+		await vs.commands.executeCommand("_flutter.create", {
+			packagePath: projectFolder,
+			triggerData: { template: "app", organization: "", iosLanguage: "swift", androidLanguage: "kotlin" },
+		});
+
+		assert.ok(runFlutterInFolder.calledOnce);
+		assert.deepEqual(runFlutterInFolder.firstCall.args[1], [
+			"create",
+			"--template",
+			"app",
+			"--overwrite",
+			".",
+		]);
+	});
+
 	it("writeDefaultLaunchJson writes the default launch.json when one does not exist", () => {
 		const projectFolder = getRandomTempFolder();
 
@@ -367,6 +392,7 @@ describe("flutter commands", () => {
 		it("updates enum settings in the draft without persisting", async () => {
 			const projectFolder = getRandomTempFolder();
 			await setConfigForTest("dart", "flutterCreateAndroidLanguage", "kotlin");
+			await setConfigForTest("dart", "flutterCreateIOSLanguage", "swift");
 			const draft = newDraft();
 			stubCreateInputBoxActions([
 				{ kind: "settings" },
@@ -375,6 +401,8 @@ describe("flutter commands", () => {
 			stubCreateQuickPickActions([
 				{ kind: "top-level-setting", label: "Android Language" },
 				{ kind: "enum", label: "java" },
+				{ kind: "top-level-setting", label: "iOS Language" },
+				{ kind: "enum", label: "objc" },
 				{ kind: "cancel" },
 			]);
 
@@ -382,7 +410,9 @@ describe("flutter commands", () => {
 
 			assert.equal(result.name, "enum_project");
 			assert.equal(draft.androidLanguage, "java");
+			assert.equal(draft.iosLanguage, "objc");
 			assert.equal(vs.workspace.getConfiguration("dart").get("flutterCreateAndroidLanguage"), "kotlin");
+			assert.equal(vs.workspace.getConfiguration("dart").get("flutterCreateIOSLanguage"), "swift");
 		});
 
 		it("updates boolean settings in the draft without persisting", async () => {

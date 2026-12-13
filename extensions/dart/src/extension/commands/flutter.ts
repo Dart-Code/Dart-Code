@@ -29,6 +29,13 @@ import { getFolderToRunCommandIn } from "../utils/vscode/projects";
 import { runBatchFolderOperation } from "./batch_progress";
 import { BaseSdkCommands, commandState } from "./sdk";
 
+type FlutterCreateSettingsValues = Pick<FlutterCreateSettingsDraft, "organization" | "androidLanguage" | "iosLanguage" | "offline" | "platforms">;
+
+interface InitializedFlutterCreateSettingsDraft extends FlutterCreateSettingsDraft {
+	readonly initialValues: FlutterCreateSettingsValues;
+	persistPlatformPromptChoice?: boolean;
+}
+
 export class FlutterCommands extends BaseSdkCommands {
 	private flutterScreenshotPath?: string;
 
@@ -493,7 +500,7 @@ export class FlutterCommands extends BaseSdkCommands {
 	}
 
 	/** Creates an isolated settings draft with the original persisted defaults. */
-	private createFlutterCreateSettingsDraft(): FlutterCreateSettingsDraft {
+	private createFlutterCreateSettingsDraft(): InitializedFlutterCreateSettingsDraft {
 		const values = {
 			androidLanguage: config.flutterCreateAndroidLanguage,
 			iosLanguage: config.flutterCreateIOSLanguage,
@@ -509,19 +516,19 @@ export class FlutterCommands extends BaseSdkCommands {
 	}
 
 	/** Persists only settings that changed from the beginning of the flow. */
-	private async persistFlutterCreateSettingsDraft(draft: FlutterCreateSettingsDraft): Promise<void> {
+	private async persistFlutterCreateSettingsDraft(draft: InitializedFlutterCreateSettingsDraft): Promise<void> {
 		const initial = draft.initialValues;
-		if (!initial || draft.organization !== initial.organization)
+		if (draft.organization !== initial.organization)
 			await config.setFlutterCreateOrganization(draft.organization === "" ? undefined : draft.organization);
-		if (!initial || draft.androidLanguage !== initial.androidLanguage)
+		if (draft.androidLanguage !== initial.androidLanguage)
 			await config.setFlutterCreateAndroidLanguage(draft.androidLanguage);
-		if (!initial || draft.iosLanguage !== initial.iosLanguage)
+		if (draft.iosLanguage !== initial.iosLanguage)
 			await config.setFlutterCreateIOSLanguage(draft.iosLanguage);
-		if (!initial || draft.offline !== initial.offline)
+		if (draft.offline !== initial.offline)
 			await config.setOffline(draft.offline);
 		const chosenPlatforms = this.flutterCreatePlatformsConfigValue(draft.platforms);
-		const initialPlatforms = this.flutterCreatePlatformsConfigValue(initial?.platforms);
-		if (!initial || JSON.stringify(chosenPlatforms) !== JSON.stringify(initialPlatforms))
+		const initialPlatforms = this.flutterCreatePlatformsConfigValue(initial.platforms);
+		if (JSON.stringify(chosenPlatforms) !== JSON.stringify(initialPlatforms))
 			await config.setFlutterCreatePlatforms(chosenPlatforms);
 	}
 
@@ -533,14 +540,36 @@ export class FlutterCommands extends BaseSdkCommands {
 		return platforms?.length === flutterCreateAvailablePlatforms.length ? undefined : platforms;
 	}
 
+	/** Returns platform selection metadata for the Flutter create settings editor or inline prompt. */
+	private getFlutterCreatePlatformSetting(
+		draft: FlutterCreateSettingsDraft,
+		detail: string,
+		doNotAskNextTimeOption?: Extract<SettingsEditorItem, { settingKind: "MULTI_ENUM" }>["doNotAskNextTimeOption"],
+	): Extract<SettingsEditorItem, { settingKind: "MULTI_ENUM" }> {
+		return {
+			currentValue: draft.platforms ?? flutterCreateAvailablePlatforms,
+			...(doNotAskNextTimeOption ? { doNotAskNextTimeOption } : {}),
+			description: draft.platforms ? draft.platforms.join(", ") : "all",
+			detail,
+			enumValues: flutterCreateAvailablePlatforms,
+			label: "Platforms",
+			requireSelection: true,
+			setValue: (newValues: string[]) => {
+				draft.platforms = [...newValues];
+			},
+			settingKind: "MULTI_ENUM",
+		};
+	}
+
 	/**
 	 * Inline platform selector used when the settings cog was not opened.
 	 * Defers the "Don't ask next time" preference until project creation commits.
 	 */
-	private getFlutterCreatePlatformPromptSetting(draft: FlutterCreateSettingsDraft): Extract<SettingsEditorItem, { settingKind: "MULTI_ENUM" }> {
-		return {
-			currentValue: draft.platforms ?? flutterCreateAvailablePlatforms,
-			doNotAskNextTimeOption: {
+	private getFlutterCreatePlatformPromptSetting(draft: InitializedFlutterCreateSettingsDraft): Extract<SettingsEditorItem, { settingKind: "MULTI_ENUM" }> {
+		return this.getFlutterCreatePlatformSetting(
+			draft,
+			"The platforms that should be enabled for this project. Check 'Don't ask next time' to also save the selection as the default for future projects.",
+			{
 				currentValue: config.flutterCreatePromptForPlatforms,
 				inverted: true,
 				setValue: (newValue: boolean | undefined) => {
@@ -548,17 +577,7 @@ export class FlutterCommands extends BaseSdkCommands {
 						draft.persistPlatformPromptChoice = true;
 				},
 			},
-			description: draft.platforms ? draft.platforms.join(", ") : "all",
-			detail: "The platforms that should be enabled for this project. Check 'Don't ask next time' to also save the selection as the default for future projects.",
-			enumValues: flutterCreateAvailablePlatforms,
-			label: "Platforms",
-			requireSelection: true,
-			setValue: (newValues: string[]) => {
-				draft.platforms = [...newValues];
-				return Promise.resolve();
-			},
-			settingKind: "MULTI_ENUM",
-		};
+		);
 	}
 
 	/**
@@ -612,10 +631,7 @@ export class FlutterCommands extends BaseSdkCommands {
 				},
 				settingKind: "BOOL",
 			},
-			{
-				...this.getFlutterCreatePlatformPromptSetting(draft),
-				detail: "The platforms that should be enabled for this project.",
-			},
+			this.getFlutterCreatePlatformSetting(draft, "The platforms that should be enabled for this project."),
 			{ kind: vs.QuickPickItemKind.Separator, label: "" },
 			{
 				currentValue: draft.saveChangesAsDefaults ? "all future projects" : "this project only",
