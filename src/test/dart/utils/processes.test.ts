@@ -3,7 +3,7 @@ import { EventEmitter } from "events";
 import * as fs from "fs";
 import * as path from "path";
 import { PassThrough } from "stream";
-import { flutterPath, isWin } from "../../../shared/constants";
+import { dartVMPath, flutterPath, isWin } from "../../../shared/constants";
 import { EventEmitter as SharedEventEmitter } from "../../../shared/events";
 import { CancellationToken, SpawnedProcess } from "../../../shared/interfaces";
 import { nullLogger } from "../../../shared/logging";
@@ -186,6 +186,7 @@ describe("safeKill", () => {
 });
 
 describe("ChildProcessSpawnStub", () => {
+	const dartBin = path.join(fixPath("/fake/dart-sdk"), dartVMPath);
 	const flutterBin = path.join(fixPath("/fake/flutter-sdk"), flutterPath);
 
 	it("composes multiple active stubs in the same test", async () => {
@@ -214,7 +215,7 @@ describe("ChildProcessSpawnStub", () => {
 	});
 
 	it("resets active handlers when sb.restore() restores child_process.spawn", async () => {
-		const stale = ChildProcessSpawnStub.flutterConfig({ exitCode: 1, stderr: "stale" });
+		const stale = ChildProcessSpawnStub.dartPub({ stdout: "stale" });
 		sb.restore();
 
 		const fresh = ChildProcessSpawnStub.flutterConfig({ stdout: JSON.stringify({ fresh: true }) });
@@ -222,6 +223,10 @@ describe("ChildProcessSpawnStub", () => {
 
 		assert.equal(result.exitCode, 0);
 		assert.equal(result.stdout, JSON.stringify({ fresh: true }));
+		await assert.rejects(
+			runProcess(nullLogger, dartBin, ["pub", "--version"], undefined, undefined, safeSpawn),
+			/ENOENT/,
+		);
 		stale.assertCalls([]);
 		fresh.assertCalls([{ cwd: undefined, bin: flutterBin, args: ["config", "--machine"] }]);
 	});
