@@ -3,7 +3,7 @@ import { ChildProcess, SpawnOptions } from "child_process";
 import { EventEmitter } from "events";
 import * as path from "path";
 import { PassThrough } from "stream";
-import { dartVMPath, executableNames, flutterPath, isWin } from "../../shared/constants";
+import { androidStudioPaths, dartVMPath, executableNames, flutterPath, isWin } from "../../shared/constants";
 import { quoteAndEscapeArg, simpleCommandRegex } from "../../shared/processes";
 import { privateApi, sb } from "../helpers";
 
@@ -173,6 +173,18 @@ export class ChildProcessSpawnStub {
 
 	static flutterPub(options?: { stdout?: string, exitCode?: number }) {
 		return new ChildProcessSpawnStub((bin, args) => ChildProcessSpawnStub.isExecutable(bin, executableNames.flutter) && ChildProcessSpawnStub.includesArg(args, "pub"), options);
+	}
+
+	/** Fakes Flutter config and the Xcode/Android Studio editor launcher commands. */
+	static flutterConfigAndEditorSpawns(options?: { configResult?: FakeSpawnResult }) {
+		return new ChildProcessSpawnStub((bin, args) => {
+			if (ChildProcessSpawnStub.isExecutable(bin, executableNames.flutter) && ChildProcessSpawnStub.includesArg(args, "config"))
+				return options?.configResult ?? { stdout: "{}" };
+			const fileName = path.basename(bin);
+			if (fileName === "open" || androidStudioPaths.some((p) => path.basename(p) === fileName))
+				return {};
+			return undefined;
+		});
 	}
 
 	static dartOrFlutterPub(options?: { stdout?: string, exitCode?: number }) {
