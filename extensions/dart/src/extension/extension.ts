@@ -51,6 +51,7 @@ import { FlutterCommands } from "./commands/flutter";
 import { LoggingCommands } from "./commands/logging";
 import { OpenInOtherEditorCommands } from "./commands/open_in_other_editors";
 import { PackageCommands } from "./commands/packages";
+import { PubStatusManager } from "./pub/pub_status_manager";
 import { commandState, SdkCommands } from "./commands/sdk";
 import { SettingsCommands } from "./commands/settings";
 import { TestCommands, isInImplementationFileThatCanHaveTest, isInTestFileThatHasImplementation } from "./commands/test";
@@ -368,11 +369,13 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 	const dartCommands = new DartCommands(logger, extContext, workspaceContext, sdkUtils, dartCapabilities, analytics);
 	const flutterCommands = new FlutterCommands(logger, extContext, workspaceContext, sdkUtils, dartCapabilities, flutterCapabilities, deviceManager, analytics);
 	const packageCommands = new PackageCommands(logger, extContext, workspaceContext, dartCapabilities);
+	const pubStatusManager = new PubStatusManager(logger, workspaceContext, util.getExcludedFolders);
 	const addDependencyCommand = new AddDependencyCommand(logger, extContext, workspaceContext, dartCapabilities, pubApi, analytics);
 	context.subscriptions.push(sdkCommands);
 	context.subscriptions.push(dartCommands);
 	context.subscriptions.push(flutterCommands);
 	context.subscriptions.push(packageCommands);
+	context.subscriptions.push(pubStatusManager);
 	context.subscriptions.push(addDependencyCommand);
 
 	// Handle new projects before creating the analyer to avoid a few issues with
@@ -691,7 +694,7 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 		// Don't prompt for package updates in the Fuchsia tree/Dart SDK repo.
 		if (workspaceContext.config.disableAutomaticPub)
 			return;
-		void packageCommands.fetchPackagesOrPrompt(undefined, { alwaysPrompt: true, upgradeOnSdkChange: true });
+		void pubStatusManager.fetchPackagesOrPrompt(undefined, { alwaysPrompt: true, upgradeOnSdkChange: true });
 	}
 	// Defer the initial package check until initial analysis completes (or a short fallback
 	// timeout elapses, e.g. on large workspaces or if the analyzer fails to start) so it does
@@ -798,6 +801,7 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 			mcpServerProvider,
 			nextAnalysis: () => withTimeout(analyzer.onNextAnalysisComplete, "Next analysis did not complete", 120),
 			packageCommands,
+			pubStatusManager,
 			packagesTreeProvider: dartPackagesProvider,
 			pubGlobal,
 			safeToolSpawn,
