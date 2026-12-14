@@ -104,6 +104,10 @@ export class SdkUtils {
 		);
 	}
 
+	/**
+	 * Prompts the user when an SDK cannot be found, looping until they locate a valid SDK,
+	 * complete a Flutter Git clone, open download instructions or the startup log, or dismiss the prompt.
+	 */
 	public async showSdkActivationFailure(
 		sdkType: SdkTypeString,
 		search: (path: string[]) => SdkSearchResults,
@@ -114,58 +118,58 @@ export class SdkUtils {
 		const downloadAction = "Download SDK";
 		const locateAction = "Locate SDK";
 		let displayMessage = `Could not find a ${sdkType} SDK. Please download, or, if already downloaded, click '${locateAction}'.`;
-		outer:
 		while (true) {
 			const ringLogContents = ringLog.toString();
-			const selectedItem = await window.showErrorMessage(displayMessage,
+			const selectedItem = await window.showErrorMessage(
+				displayMessage,
 				downloadAction,
 				locateAction,
 				showLogAction,
 			);
-			// TODO: Refactor/reformat/comment this code - it's messy and hard to understand!
+
 			if (selectedItem === locateAction) {
-				const selectedFolders =
-					await window.showOpenDialog({ canSelectFolders: true, openLabel: `Set ${sdkType} SDK folder` });
-				if (selectedFolders && selectedFolders.length > 0) {
-					const matchingSdkFolder = search(selectedFolders.map((f) => fsPath(f)));
-					if (matchingSdkFolder.sdkPath) {
-						await saveSdkPath(matchingSdkFolder.sdkPath);
-						await promptToReloadExtension(this.logger, { restartReason: ExtensionRestartReason.LocatedSdk });
-						if (commandToReRun) {
-							void commands.executeCommand(commandToReRun);
-						}
-						break;
-					} else {
-						displayMessage = `That folder does not appear to be a ${sdkType} SDK.`;
-					}
+				const selectedFolders = await window.showOpenDialog({ canSelectFolders: true, openLabel: `Set ${sdkType} SDK folder` });
+				// Re-show the same prompt if the user cancelled the folder picker.
+				if (!selectedFolders?.length)
+					continue;
+
+				const matchingSdkFolder = search(selectedFolders.map((f) => fsPath(f)));
+				if (!matchingSdkFolder.sdkPath) {
+					displayMessage = `That folder does not appear to be a ${sdkType} SDK.`;
+					continue;
 				}
-			} else if (selectedItem === downloadAction) {
-				if (sdkType === "Flutter") {
-					const cloneResult = await this.tryFlutterCloneIfGitAvailable(commandToReRun);
-					switch (cloneResult) {
-						case CloneSdkResult.succeeded:
-							break outer;
-						case CloneSdkResult.cancelled:
-							break;
-						case CloneSdkResult.noGit:
-							if (await window.showErrorMessage("Unable to clone Flutter because Git was not found. Please clone or download the Flutter SDK manually.", "Setup Instructions"))
-								await envUtils.openInBrowser(downloadUrl);
-							break;
-						case CloneSdkResult.failed:
-							if (await window.showErrorMessage("Failed to clone Flutter using Git. Please clone or download the Flutter SDK manually.", "Setup Instructions"))
-								await envUtils.openInBrowser(downloadUrl);
-							break;
-					}
-				} else {
-					await envUtils.openInBrowser(downloadUrl);
-					break;
-				}
-			} else if (selectedItem === showLogAction) {
-				void openLogContents(undefined, ringLogContents);
-				break;
-			} else {
-				break;
+
+				await saveSdkPath(matchingSdkFolder.sdkPath);
+				await promptToReloadExtension(this.logger, { restartReason: ExtensionRestartReason.LocatedSdk });
+				if (commandToReRun)
+					void commands.executeCommand(commandToReRun);
+				return;
 			}
+
+			if (selectedItem === downloadAction) {
+				if (sdkType !== "Flutter") {
+					await envUtils.openInBrowser(downloadUrl);
+					return;
+				}
+
+				const cloneResult = await this.tryFlutterCloneIfGitAvailable(commandToReRun);
+				if (cloneResult === CloneSdkResult.succeeded)
+					return;
+				if (cloneResult === CloneSdkResult.cancelled)
+					continue;
+
+				const errorMessage = cloneResult === CloneSdkResult.noGit
+					? "Unable to clone Flutter because Git was not found. Please clone or download the Flutter SDK manually."
+					: "Failed to clone Flutter using Git. Please clone or download the Flutter SDK manually.";
+				if (await window.showErrorMessage(errorMessage, "Setup Instructions"))
+					await envUtils.openInBrowser(downloadUrl);
+				continue;
+			}
+
+			if (selectedItem === showLogAction)
+				void openLogContents(undefined, ringLogContents);
+
+			return;
 		}
 	}
 
