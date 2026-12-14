@@ -32,46 +32,42 @@ export class SnippetTextEditFeature implements IAmDisposable {
 		};
 	}
 
+	/**
+	 * Rewrites single-edit code actions marked with `isCustomSnippet` into `_dart.applySnippetTextEdit`
+	 * commands so they are inserted as snippets rather than plain text edits.
+	 */
 	public rewriteSnippetTextEditsToCommands(documentVersion: number, res: Array<vs.Command | vs.CodeAction> | null | undefined) {
 		if (!res)
 			return;
 
 		for (const action of res) {
-			if ("edit" in action) {
-				const edit = action.edit;
-				if (edit) {
-					const entries = edit.entries();
-					if (entries.length === 1 && entries[0][1].length === 1) {
-						const uri = entries[0][0];
-						const textEdit = entries[0][1][0] as vs.TextEdit & { isCustomSnippet?: boolean };
-						// HACK: Check the injected "isCustomSnippet" field added in the asWorkspaceEdit overrides.
-						const hasSnippet = !!textEdit.isCustomSnippet;
+			if (!("edit" in action) || !action.edit)
+				continue;
 
-						// HACK: Work around the server producing 0th choice tabstops that are not valid until a
-						// server fix lands.
-						// https://github.com/Dart-Code/Dart-Code/issues/3996
-						if (hasSnippet
-							// Has a 0th choice snippet.
-							&& textEdit.newText.includes("${0|")
-							&& textEdit.newText.includes("|}")
-							// Does not have a 1st snippet.
-							&& !textEdit.newText.includes("${1")
-							&& !textEdit.newText.includes("$1")) {
-							// "Upgrade" choice from tabstop 0 to tabstop 1.
-							textEdit.newText = textEdit.newText.replace("${0|", "${1|");
-						}
+			const entries = action.edit.entries();
+			if (entries.length !== 1 || entries[0][1].length !== 1)
+				continue;
 
-						if (hasSnippet) {
-							action.edit = undefined;
-							action.command = {
-								arguments: [documentVersion, uri, textEdit],
-								command: "_dart.applySnippetTextEdit",
-								title: "Apply edit",
-							};
-						}
-					}
-				}
-			}
+			const [uri, edits] = entries[0];
+			const textEdit = edits[0] as vs.TextEdit & { isCustomSnippet?: boolean };
+			// HACK: Check the injected "isCustomSnippet" field added in the asWorkspaceEdit overrides.
+			if (!textEdit.isCustomSnippet)
+				continue;
+
+			// HACK: Work around the server producing 0th choice tabstops that are not valid until a
+			// server fix lands. "Upgrade" choice from tabstop 0 to tabstop 1 when there is no tabstop 1.
+			// https://github.com/Dart-Code/Dart-Code/issues/3996
+			const hasZeroChoiceTabstop = textEdit.newText.includes("${0|") && textEdit.newText.includes("|}");
+			const hasFirstTabstop = textEdit.newText.includes("${1") || textEdit.newText.includes("$1");
+			if (hasZeroChoiceTabstop && !hasFirstTabstop)
+				textEdit.newText = textEdit.newText.replace("${0|", "${1|");
+
+			action.edit = undefined;
+			action.command = {
+				arguments: [documentVersion, uri, textEdit],
+				command: "_dart.applySnippetTextEdit",
+				title: "Apply edit",
+			};
 		}
 	}
 

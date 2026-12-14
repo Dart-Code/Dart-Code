@@ -648,41 +648,43 @@ export class LspAnalyzer extends Analyzer {
 		return client;
 	}
 
-	// Update the `insertTextFormat`s on edits that are non-standard Snippet Edits specified by the Rust analyzer team.
-	// https://github.com/rust-analyzer/rust-analyzer/blob/b35559a2460e7f0b2b79a7029db0c5d4e0acdb44/docs/dev/lsp-extensions.md#snippet-textedit
+	/**
+	 * Marks converted VS Code edits that correspond to non-standard snippet edits specified by rust-analyzer.
+	 * https://github.com/rust-analyzer/rust-analyzer/blob/b35559a2460e7f0b2b79a7029db0c5d4e0acdb44/docs/dev/lsp-extensions.md#snippet-textedit
+	 */
 	private static rewriteUnofficialSnippetEdits(serverEdit: ls.WorkspaceEdit | null | undefined, vsCodeEdit: vs.WorkspaceEdit) {
-		const snippetTypes = new Set<string>();
-		// Figure out which are custom Snippets using the Rust-specified format.
-		for (const change of serverEdit?.documentChanges ?? []) {
-			if (ls.TextDocumentEdit.is(change)) {
-				const uri = vs.Uri.parse(change.textDocument.uri);
-				for (const edit of change.edits) {
-					const edit2 = edit as (ls.TextEdit | ls.AnnotatedTextEdit) & { insertTextFormat?: ls.InsertTextFormat; newText?: string; };
-					if (edit2.newText && edit2.insertTextFormat === ls.InsertTextFormat.Snippet) {
-						snippetTypes.add(`${fsPath(uri)}:${edit2.newText}:${edit2.range.start.line}:${edit2.range.start.character}`);
-					}
-				}
-			}
-		}
-		for (const uriString of Object.keys(serverEdit?.changes ?? {})) {
-			const uri = vs.Uri.parse(uriString);
-			for (const edit of serverEdit!.changes![uriString]) {
-				const edit2 = edit as ls.TextEdit & { insertTextFormat?: ls.InsertTextFormat; };
-				if (edit2.newText && edit2.insertTextFormat === ls.InsertTextFormat.Snippet) {
-					snippetTypes.add(`${fsPath(uri)}:${edit2.newText}:${edit2.range.start.line}:${edit2.range.start.character}`);
-				}
-			}
-		}
+		if (!serverEdit)
+			return;
 
-		if (snippetTypes.size > 0) {
-			for (const changeset of vsCodeEdit.entries()) {
-				const uri = changeset[0];
-				const changes = changeset[1];
-				for (const change of changes) {
-					if (snippetTypes.has(`${fsPath(uri)}:${change.newText}:${change.range.start.line}:${change.range.start.character}`)) {
-						const customChange = change as vs.TextEdit & { isCustomSnippet?: boolean };
-						customChange.isCustomSnippet = true;
-					}
+		const snippetKeys = new Set<string>();
+		const editKey = (uri: vs.Uri, newText: string, start: { line: number; character: number }) =>
+			`${fsPath(uri)}:${newText}:${start.line}:${start.character}`;
+		const collectSnippetEdits = (uriString: string, edits: ReadonlyArray<ls.TextEdit | ls.AnnotatedTextEdit | ls.SnippetTextEdit>) => {
+			const uri = vs.Uri.parse(uriString);
+			for (const edit of edits) {
+				const customEdit = edit as { range: ls.Range; newText?: string; insertTextFormat?: ls.InsertTextFormat };
+				if (customEdit.newText && customEdit.insertTextFormat === ls.InsertTextFormat.Snippet)
+					snippetKeys.add(editKey(uri, customEdit.newText, customEdit.range.start));
+			}
+		};
+
+		// Figure out which are custom Snippets using the Rust-specified format.
+		for (const change of serverEdit.documentChanges ?? []) {
+			if (ls.TextDocumentEdit.is(change))
+				collectSnippetEdits(change.textDocument.uri, change.edits);
+		}
+		for (const [uriString, edits] of Object.entries(serverEdit.changes ?? {}))
+			collectSnippetEdits(uriString, edits);
+
+		if (snippetKeys.size === 0)
+			return;
+
+		for (const [uri, changes] of vsCodeEdit.entries()) {
+			for (const change of changes) {
+				// Runtime entries can include vs.SnippetTextEdit instances whose newText is undefined.
+				if (change.newText && snippetKeys.has(editKey(uri, change.newText, change.range.start))) {
+					const customChange = change as vs.TextEdit & { isCustomSnippet?: boolean };
+					customChange.isCustomSnippet = true;
 				}
 			}
 		}
