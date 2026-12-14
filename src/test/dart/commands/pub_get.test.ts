@@ -75,6 +75,56 @@ describe("pub get", () => {
 		});
 	});
 
+	describe("runPubGetWithRelatives", () => {
+		const root = fsPath(helloWorldFolder);
+		const app = path.join(root, "app");
+		const appExample = path.join(app, "example");
+		const appWeb = path.join(root, "app_web");
+		const appWebExample = path.join(appWeb, "example");
+		const allProjectFolders = [root, app, appExample, appWeb, appWebExample];
+
+		async function collectPubGetPaths(mode: "none" | "above" | "below" | "both", triggeredFolder: string): Promise<string[]> {
+			sb.stub(privateApi.config, "runPubGetOnNestedProjects").get(() => mode);
+			const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
+			const getPackagesCommand = executeCommand.withArgs("dart.getPackages", sinon.match.any).resolves();
+
+			await privateApi.packageCommands.runPubGetWithRelatives(allProjectFolders, vs.Uri.file(triggeredFolder));
+
+			assert.ok(getPackagesCommand.calledOnce);
+			return (getPackagesCommand.args[0][1] as vs.Uri[]).map((u) => fsPath(u));
+		}
+
+		it("fetches only the triggered project when set to 'none'", async () => {
+			const paths = await collectPubGetPaths("none", app);
+			assert.deepStrictEqual(paths, [app]);
+		});
+
+		it("fetches ancestor projects without matching sibling prefix folders when set to 'above'", async () => {
+			const paths = await collectPubGetPaths("above", appWeb);
+			assert.deepStrictEqual(paths, [appWeb, root]);
+		});
+
+		it("fetches ancestors of nested siblings without matching sibling prefix folders when set to 'above'", async () => {
+			const paths = await collectPubGetPaths("above", appWebExample);
+			assert.deepStrictEqual(paths, [appWebExample, root, appWeb]);
+		});
+
+		it("fetches descendant projects without matching sibling prefix folders when set to 'below'", async () => {
+			const paths = await collectPubGetPaths("below", app);
+			assert.deepStrictEqual(paths, [app, appExample]);
+		});
+
+		it("fetches ancestor and descendant projects without matching sibling prefix folders when set to 'both'", async () => {
+			const paths = await collectPubGetPaths("both", app);
+			assert.deepStrictEqual(paths, [app, root, appExample]);
+		});
+
+		it("fetches ancestors and descendants of a sibling prefix folder without matching the shorter sibling when set to 'both'", async () => {
+			const paths = await collectPubGetPaths("both", appWeb);
+			assert.deepStrictEqual(paths, [appWeb, root, appWebExample]);
+		});
+	});
+
 	it("runs automatically when pubspec is saved", async () => {
 		const fetchPackagesOrPrompt = sb.stub(privateApi.packageCommands, "fetchPackagesOrPrompt").withArgs(sinon.match.any, sinon.match.any).resolves();
 
