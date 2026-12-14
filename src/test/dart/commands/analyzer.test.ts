@@ -604,6 +604,11 @@ describe("analyzer", () => {
 
 			const actionWithoutEdit = results[2] as vs.CodeAction;
 			assert.equal(actionWithoutEdit.edit, undefined);
+		});
+
+		it("leaves edits unmarked when WorkspaceEdit has no unofficial snippets", async () => {
+			const p2c = getP2c();
+			const fileUri = helloWorldMainFile.toString();
 
 			const plainOnlyResult = await p2c.asWorkspaceEdit({
 				changes: {
@@ -618,8 +623,10 @@ describe("analyzer", () => {
 
 		function markCustomSnippets(edit: vs.WorkspaceEdit): void {
 			for (const [, edits] of edit.entries()) {
-				for (const textEdit of edits)
-					(textEdit as vs.TextEdit & { isCustomSnippet?: boolean }).isCustomSnippet = true;
+				for (const textEdit of edits) {
+					const customTextEdit = textEdit as vs.TextEdit & { isCustomSnippet?: boolean };
+					customTextEdit.isCustomSnippet = true;
+				}
 			}
 		}
 
@@ -663,11 +670,15 @@ describe("analyzer", () => {
 				assert.ok(action.command);
 				assert.equal(action.command.command, "_dart.applySnippetTextEdit");
 				assert.equal(action.command.title, "Apply edit");
-				assert.equal(action.command.arguments?.length, 3);
-				assert.equal(action.command.arguments?.[0], doc.version);
-				assert.equal((action.command.arguments?.[1] as vs.Uri | undefined)?.toString(), helloWorldMainFile.toString());
-				const textEdit = action.command.arguments?.[2] as vs.TextEdit;
-				assert.equal(textEdit.newText, expectedTexts[i]);
+				const args = action.command.arguments as unknown[] | undefined;
+				assert.ok(args);
+				assert.equal(args.length, 3);
+				const [argDocVersion, argUri, argTextEdit] = args;
+				assert.equal(argDocVersion, doc.version);
+				assert.ok(argUri instanceof vs.Uri);
+				assert.equal(argUri.toString(), helloWorldMainFile.toString());
+				assert.ok(argTextEdit instanceof vs.TextEdit);
+				assert.equal(argTextEdit.newText, expectedTexts[i]);
 			}
 		});
 
@@ -707,10 +718,12 @@ describe("analyzer", () => {
 
 			assert.ok(results);
 			assert.equal(results.length, 5);
-			assert.equal((results[0] as vs.Command).command, "dart.someCommand");
+			assert.strictEqual(results[0], commandItem);
+			assert.equal(commandItem.command, "dart.someCommand");
 			assert.equal(noEditAction.edit, undefined);
 			assert.equal(noEditAction.command, undefined);
 			assert.ok(plainEditAction.edit);
+			assert.equal(plainEditAction.edit.get(helloWorldMainFile)[0].newText, "${0|a,b|}");
 			assert.equal(plainEditAction.command, undefined);
 			assert.ok(multiEditSameFileAction.edit);
 			assert.equal(multiEditSameFileAction.command, undefined);

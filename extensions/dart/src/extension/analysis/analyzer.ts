@@ -681,7 +681,8 @@ export class LspAnalyzer extends Analyzer {
 
 		for (const [uri, changes] of vsCodeEdit.entries()) {
 			for (const change of changes) {
-				if (snippetKeys.has(editKey(uri, change.newText, change.range.start))) {
+				// Runtime entries can include vs.SnippetTextEdit instances whose newText is undefined.
+				if (change.newText && snippetKeys.has(editKey(uri, change.newText, change.range.start))) {
 					const customChange = change as vs.TextEdit & { isCustomSnippet?: boolean };
 					customChange.isCustomSnippet = true;
 				}
