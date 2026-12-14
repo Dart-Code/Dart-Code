@@ -5,7 +5,7 @@ import { isDartCodeTestRun, iUnderstandAction, tenSecondsInMs } from "../../../.
 import { DartWorkspaceContext, Logger } from "../../../../../src/shared/interfaces";
 import { RunProcessResult } from "../../../../../src/shared/processes";
 import { uniq } from "../../../../../src/shared/utils";
-import { fsPath, touchFile } from "../../../../../src/shared/utils/fs";
+import { fsPath, isWithinPath, touchFile } from "../../../../../src/shared/utils/fs";
 import { OperationProgress } from "../../../../../src/shared/vscode/interfaces";
 import { getPubWorkspaceFolderOrPackageFolderPath, getPubWorkspaceFolderOrPackageFolderUri, getPubWorkspaceOrPackageFolderUris, getPubWorkspaceStatus, isValidPubGetTarget, promptToRunPubGet, promptToRunPubUpgrade, runPubGet } from "../../../../../src/shared/vscode/pub";
 import { getAllProjectFolders, isInHiddenFolder, isInsideFolderNamed } from "../../../../../src/shared/vscode/utils";
@@ -344,7 +344,11 @@ export class PackageCommands extends BaseSdkCommands {
 		}
 	}
 
-	private async runPubGetWithRelatives(allProjectFolders: string[], triggeredProjectUri: vs.Uri) {
+	/**
+	 * Runs `pub get` for `triggeredProjectUri` and, depending on `dart.runPubGetOnNestedProjects`,
+	 * any ancestor and/or descendant project folders from `allProjectFolders`.
+	 */
+	public async runPubGetWithRelatives(allProjectFolders: string[], triggeredProjectUri: vs.Uri) {
 		const triggeredProjectFolder = fsPath(triggeredProjectUri);
 
 		const walkDirection = config.runPubGetOnNestedProjects;
@@ -353,11 +357,11 @@ export class PackageCommands extends BaseSdkCommands {
 		const fetchUp = walkDirection === "above" || fetchBoth;
 		const fetchDown = walkDirection === "below" || fetchBoth;
 		let projectsToFetch = [triggeredProjectFolder];
-		if (walkDirection) {
+		if (fetchUp || fetchDown) {
 			for (const projectFolder of allProjectFolders) {
-				if (fetchUp && triggeredProjectFolder.startsWith(projectFolder))
+				if (fetchUp && isWithinPath(triggeredProjectFolder, projectFolder))
 					projectsToFetch.push(projectFolder);
-				if (fetchDown && projectFolder.startsWith(triggeredProjectFolder))
+				else if (fetchDown && isWithinPath(projectFolder, triggeredProjectFolder))
 					projectsToFetch.push(projectFolder);
 			}
 		}

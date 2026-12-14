@@ -137,6 +137,7 @@ export interface InternalExtensionApi {
 		configChangeDebounceDelayMs: number;
 		hasExplicitShowTodosSetting: boolean;
 		reload(): void;
+		runPubGetOnNestedProjects: "none" | "both" | "above" | "below";
 		workspaceSdkPath: string | undefined;
 	};
 	context: Context;
@@ -214,6 +215,7 @@ export interface InternalExtensionApi {
 		fetchPackagesOrPrompt(uri: Uri | undefined, options?: { alwaysPrompt?: boolean, upgradeOnSdkChange?: boolean }): Promise<void>;
 		getPackagesForUri(uri: Uri, operationProgress?: OperationProgress): Promise<RunProcessResult | undefined>;
 		handlePubspecChange(uri: Uri): void;
+		runPubGetWithRelatives(allProjectFolders: string[], triggeredProjectUri: Uri): Promise<void>;
 		upgradePackagesForUri(uri: Uri, operationProgress?: OperationProgress): Promise<RunProcessResult | undefined>;
 	},
 	packagesTreeProvider: TreeDataProvider<TreeItem> & { deps?: PubDeps, packageMapLoader?: PackageMapLoader, projectFinder?: ProjectFinder };
