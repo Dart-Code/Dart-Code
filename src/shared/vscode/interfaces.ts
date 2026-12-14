@@ -135,6 +135,8 @@ export interface InternalExtensionApi {
 	};
 	config: {
 		configChangeDebounceDelayMs: number;
+		hasExplicitShowTodosSetting: boolean;
+		reload(): void;
 		workspaceSdkPath: string | undefined;
 	};
 	context: Context;
