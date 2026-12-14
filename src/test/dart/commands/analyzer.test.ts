@@ -14,7 +14,7 @@ import { SpawnedProcess } from "../../../shared/interfaces";
 import { DartToolingDaemon } from "../../../shared/services/tooling_daemon";
 import { fsPath } from "../../../shared/utils/fs";
 import { AnalyzerUpdateDiagnosticInformationFeature, UpdateDiagnosticInformationRequest } from "../../../shared/vscode/analyzer_update_diagnostic_information";
-import { activate, defer, fakeCancellationToken, helloWorldFolder, helloWorldMainFile, privateApi, sb, setConfigForTest, waitForResult } from "../../helpers";
+import { activate, defer, fakeCancellationToken, helloWorldFolder, helloWorldMainFile, helloWorldMainLibFile, privateApi, sb, setConfigForTest, waitForResult } from "../../helpers";
 import { ChildProcessSpawnStub } from "../../mocks/child_process_spawn_stub";
 
 describe("toggle show TODOs", () => {
@@ -604,6 +604,130 @@ describe("analyzer", () => {
 
 			const actionWithoutEdit = results[2] as vs.CodeAction;
 			assert.equal(actionWithoutEdit.edit, undefined);
+
+			const plainOnlyResult = await p2c.asWorkspaceEdit({
+				changes: {
+					[fileUri]: [ls.TextEdit.replace(ls.Range.create(0, 0, 0, 1), "plainOnly")],
+				},
+			});
+			assert.ok(plainOnlyResult);
+			const plainOnlyEdits = plainOnlyResult.get(helloWorldMainFile) as Array<vs.TextEdit & { isCustomSnippet?: boolean }>;
+			assert.equal(plainOnlyEdits.length, 1);
+			assert.equal(plainOnlyEdits[0].isCustomSnippet, undefined);
+		});
+
+		function markCustomSnippets(edit: vs.WorkspaceEdit): void {
+			for (const [, edits] of edit.entries()) {
+				for (const textEdit of edits)
+					(textEdit as vs.TextEdit & { isCustomSnippet?: boolean }).isCustomSnippet = true;
+			}
+		}
+
+		function createSnippetAction(title: string, newText: string): vs.CodeAction {
+			const action = new vs.CodeAction(title);
+			const edit = new vs.WorkspaceEdit();
+			edit.set(helloWorldMainFile, [new vs.TextEdit(new vs.Range(0, 0, 0, 0), newText)]);
+			markCustomSnippets(edit);
+			action.edit = edit;
+			return action;
+		}
+
+		it("rewrites single-edit custom snippets to commands and upgrades invalid 0th choice tabstops", async () => {
+			const provideCodeActions = privateApi.analyzer.client.clientOptions.middleware?.provideCodeActions;
+			assert.ok(provideCodeActions);
+
+			const doc = await vs.workspace.openTextDocument(helloWorldMainFile);
+			const range = new vs.Range(0, 0, 0, 0);
+			const context: vs.CodeActionContext = { diagnostics: [], only: undefined, triggerKind: vs.CodeActionTriggerKind.Invoke };
+
+			const standardCustomSnippet = createSnippetAction("Standard", "foo($1)");
+			const zeroChoiceOnly = createSnippetAction("Zero choice only", "${0|a,b|}");
+			const zeroChoiceWithBracedFirst = createSnippetAction("Zero choice with ${1}", "${1:x} ${0|a,b|}");
+			const zeroChoiceWithBareFirst = createSnippetAction("Zero choice with $1", "$1 ${0|a,b|}");
+
+			const results = await provideCodeActions(
+				doc,
+				range,
+				context,
+				fakeCancellationToken,
+				() => [standardCustomSnippet, zeroChoiceOnly, zeroChoiceWithBracedFirst, zeroChoiceWithBareFirst],
+			);
+
+			assert.ok(results);
+			assert.equal(results.length, 4);
+
+			const expectedTexts = ["foo($1)", "${1|a,b|}", "${1:x} ${0|a,b|}", "$1 ${0|a,b|}"];
+			for (let i = 0; i < expectedTexts.length; i++) {
+				const action = results[i] as vs.CodeAction;
+				assert.equal(action.edit, undefined);
+				assert.ok(action.command);
+				assert.equal(action.command.command, "_dart.applySnippetTextEdit");
+				assert.equal(action.command.title, "Apply edit");
+				assert.equal(action.command.arguments?.length, 3);
+				assert.equal(action.command.arguments?.[0], doc.version);
+				assert.equal((action.command.arguments?.[1] as vs.Uri | undefined)?.toString(), helloWorldMainFile.toString());
+				const textEdit = action.command.arguments?.[2] as vs.TextEdit;
+				assert.equal(textEdit.newText, expectedTexts[i]);
+			}
+		});
+
+		it("leaves commands, non-snippet edits, and multi-edit actions untouched in provideCodeActions", async () => {
+			const provideCodeActions = privateApi.analyzer.client.clientOptions.middleware?.provideCodeActions;
+			assert.ok(provideCodeActions);
+
+			const doc = await vs.workspace.openTextDocument(helloWorldMainFile);
+			const range = new vs.Range(0, 0, 0, 0);
+			const context: vs.CodeActionContext = { diagnostics: [], only: undefined, triggerKind: vs.CodeActionTriggerKind.Invoke };
+
+			const commandItem: vs.Command = { command: "dart.someCommand", title: "Command" };
+			const noEditAction = new vs.CodeAction("No edit");
+
+			const plainEditAction = new vs.CodeAction("Plain edit");
+			plainEditAction.edit = new vs.WorkspaceEdit();
+			plainEditAction.edit.set(helloWorldMainFile, [new vs.TextEdit(range, "${0|a,b|}")]);
+
+			const multiEditSameFileAction = new vs.CodeAction("Multi edit same file");
+			multiEditSameFileAction.edit = new vs.WorkspaceEdit();
+			multiEditSameFileAction.edit.set(helloWorldMainFile, [new vs.TextEdit(range, "a($1)"), new vs.TextEdit(range, "b($1)")]);
+			markCustomSnippets(multiEditSameFileAction.edit);
+
+			const multiFileAction = new vs.CodeAction("Multi file");
+			multiFileAction.edit = new vs.WorkspaceEdit();
+			multiFileAction.edit.set(helloWorldMainFile, [new vs.TextEdit(range, "a($1)")]);
+			multiFileAction.edit.set(helloWorldMainLibFile, [new vs.TextEdit(range, "b($1)")]);
+			markCustomSnippets(multiFileAction.edit);
+
+			const results = await provideCodeActions(
+				doc,
+				range,
+				context,
+				fakeCancellationToken,
+				() => [commandItem, noEditAction, plainEditAction, multiEditSameFileAction, multiFileAction],
+			);
+
+			assert.ok(results);
+			assert.equal(results.length, 5);
+			assert.equal((results[0] as vs.Command).command, "dart.someCommand");
+			assert.equal(noEditAction.edit, undefined);
+			assert.equal(noEditAction.command, undefined);
+			assert.ok(plainEditAction.edit);
+			assert.equal(plainEditAction.command, undefined);
+			assert.ok(multiEditSameFileAction.edit);
+			assert.equal(multiEditSameFileAction.command, undefined);
+			assert.ok(multiFileAction.edit);
+			assert.equal(multiFileAction.command, undefined);
+		});
+
+		it("returns an empty array in provideCodeActions when underlying result is null or undefined", async () => {
+			const provideCodeActions = privateApi.analyzer.client.clientOptions.middleware?.provideCodeActions;
+			assert.ok(provideCodeActions);
+
+			const doc = await vs.workspace.openTextDocument(helloWorldMainFile);
+			const range = new vs.Range(0, 0, 0, 0);
+			const context: vs.CodeActionContext = { diagnostics: [], only: undefined, triggerKind: vs.CodeActionTriggerKind.Invoke };
+
+			assert.deepStrictEqual(await provideCodeActions(doc, range, context, fakeCancellationToken, () => null), []);
+			assert.deepStrictEqual(await provideCodeActions(doc, range, context, fakeCancellationToken, () => undefined), []);
 		});
 	});
 
