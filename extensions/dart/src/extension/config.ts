@@ -42,7 +42,7 @@ class Config {
 		const result = this.config.inspect(key);
 		return result?.globalValue !== undefined
 			|| result?.workspaceValue !== undefined
-			|| result?.workspaceValue !== undefined;
+			|| result?.workspaceFolderValue !== undefined;
 	}
 
 	private async setConfig<T>(key: string, value: T, target: ConfigurationTarget): Promise<void> {
