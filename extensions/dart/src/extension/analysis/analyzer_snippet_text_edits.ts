@@ -93,8 +93,10 @@ export class SnippetTextEditFeature implements IAmDisposable {
 		const doc = await vs.workspace.openTextDocument(uri);
 		const editor = await vs.window.showTextDocument(doc);
 
-		if (doc.version !== documentVersion)
+		if (doc.version !== documentVersion) {
 			void vs.window.showErrorMessage(`Unable to apply snippet, document was modified`);
+			return;
+		}
 
 		const snippet = new vs.SnippetString(edit.newText);
 		await editor.insertSnippet(snippet, edit.range, { keepWhitespace: true, undoStopBefore: true, undoStopAfter: true });
