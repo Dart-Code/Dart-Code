@@ -5,7 +5,7 @@ import * as vs from "vscode";
 import { DartCapabilities } from "../../shared/capabilities/dart";
 import { fsPath } from "../../shared/utils/fs";
 import { McpTools } from "../../shared/vscode/mcp";
-import { activate, activateWithoutAnalysis, closeAllOpenFiles, currentDoc, defer, emptyFile, fakeCancellationToken, helloWorldFolder, validateExpectedEnv as ensureExpectedEnvVariables, privateApi, sb, setConfigForTest } from "../helpers";
+import { activate, activateWithoutAnalysis, closeAllOpenFiles, currentDoc, defer, emptyFile, fakeCancellationToken, helloWorldFolder, helloWorldPubspec, validateExpectedEnv as ensureExpectedEnvVariables, privateApi, sb, setConfigForTest } from "../helpers";
 
 /** Extracts all string values from `LanguageModelTextPart` entries in a tool result. */
 function getToolResultText(result: vs.LanguageModelToolResult | undefined): string[] {
@@ -182,7 +182,7 @@ describe("MCP tools", () => {
 			.withArgs("editor.action.formatDocument").resolves();
 
 		await assert.rejects(
-			() => Promise.resolve(vs.lm.invokeTool("dart_format", { input: { filePath: path.join(fsPath(helloWorldFolder), "pubspec.yaml") }, toolInvocationToken: undefined })),
+			() => Promise.resolve(vs.lm.invokeTool("dart_format", { input: { filePath: fsPath(helloWorldPubspec) }, toolInvocationToken: undefined })),
 			/The Dart format tool can only format \.dart files\./,
 		);
 		assert.ok(formatDocument.notCalled);
@@ -204,16 +204,19 @@ describe("MCP tools", () => {
 			.withArgs("editor.action.fixAll").resolves();
 
 		await assert.rejects(
-			() => Promise.resolve(vs.lm.invokeTool("dart_fix", { input: { filePath: path.join(fsPath(helloWorldFolder), "pubspec.yaml") }, toolInvocationToken: undefined })),
+			() => Promise.resolve(vs.lm.invokeTool("dart_fix", { input: { filePath: fsPath(helloWorldPubspec) }, toolInvocationToken: undefined })),
 			/The Dart fix tool can only fix \.dart files\./,
 		);
 		assert.ok(fixAll.notCalled);
 	});
 });
 
+// Stub `vs.lm.registerTool` to test handlers directly where `vs.lm.invokeTool` cannot reach them
+// (schema validation rejects missing/non-string inputs before `invoke()` runs, and `invokeTool`
+// does not expose `prepareInvocation()`, `dartToolingDaemon === undefined`, or `dispose()`).
 describe("McpTools direct handlers", () => {
 	/** Registers a fresh `McpTools` instance with `vs.lm.registerTool` stubbed and returns its handlers and disposable spies. */
-	function registerMcpTools(dartCapabilities: DartCapabilities) {
+	function registerMcpTools(dartCapabilities = new DartCapabilities("3.10.0")) {
 		const tools = new Map<string, vs.LanguageModelTool<unknown>>();
 		const disposeSpies: sinon.SinonSpy[] = [];
 		sb.stub(vs.lm, "registerTool").callsFake((name: string, tool: vs.LanguageModelTool<unknown>) => {
@@ -237,7 +240,7 @@ describe("McpTools direct handlers", () => {
 	}
 
 	it("get_dart_tooling_daemon_dtd_uri returns undefined when DTD is not provided", async () => {
-		const { tools } = registerMcpTools(new DartCapabilities("3.10.0"));
+		const { tools } = registerMcpTools();
 		const tool = getTool(tools, "get_dart_tooling_daemon_dtd_uri");
 
 		const result = await tool.invoke({ input: {}, toolInvocationToken: undefined }, fakeCancellationToken);
@@ -246,7 +249,7 @@ describe("McpTools direct handlers", () => {
 	});
 
 	it("dart_format rejects missing or non-string filePath", async () => {
-		const { tools } = registerMcpTools(new DartCapabilities("3.10.0"));
+		const { tools } = registerMcpTools();
 		const tool = getTool(tools, "dart_format");
 
 		await assert.rejects(
@@ -264,7 +267,7 @@ describe("McpTools direct handlers", () => {
 	});
 
 	it("dart_fix rejects truthy non-string filePath", async () => {
-		const { tools } = registerMcpTools(new DartCapabilities("3.10.0"));
+		const { tools } = registerMcpTools();
 		const tool = getTool(tools, "dart_fix");
 
 		await assert.rejects(
@@ -274,7 +277,7 @@ describe("McpTools direct handlers", () => {
 	});
 
 	it("prepareInvocation returns expected messages for dart_format and dart_fix", async () => {
-		const { tools } = registerMcpTools(new DartCapabilities("3.10.0"));
+		const { tools } = registerMcpTools();
 		const dartFormat = getTool(tools, "dart_format");
 		const dartFix = getTool(tools, "dart_fix");
 		const dartFilePath = path.join(fsPath(helloWorldFolder), "lib", "main.dart");
@@ -310,7 +313,7 @@ describe("McpTools direct handlers", () => {
 	});
 
 	it("dispose disposes all registered tools", () => {
-		const { disposeSpies, mcpTools } = registerMcpTools(new DartCapabilities("3.10.0"));
+		const { disposeSpies, mcpTools } = registerMcpTools();
 
 		mcpTools.dispose();
 
