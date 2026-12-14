@@ -706,6 +706,33 @@ describe("SdkUtils", () => {
 			assert.ok(rerunStub.calledOnceWithExactly("dart.createProject"));
 		});
 
+		it("Locate SDK re-shows the original prompt when folder selection is cancelled", async () => {
+			// Cancelling the folder picker should return to the original missing-SDK prompt without
+			// invoking search or changing the prompt text to the invalid-folder error.
+			const showErrorMessage = sb.stub(vs.window, "showErrorMessage");
+			showErrorMessage.onFirstCall().resolves("Locate SDK");
+			showErrorMessage.onSecondCall().resolves(undefined);
+
+			sb.stub(vs.window, "showOpenDialog").resolves(undefined);
+			const search = sb.stub();
+			const saveSdkPath = sb.stub().resolves();
+
+			const sdkUtils = privateApi.sdkUtils;
+			assert.ok(sdkUtils);
+			await sdkUtils.showSdkActivationFailure(
+				"Dart",
+				search,
+				DART_DOWNLOAD_URL,
+				saveSdkPath,
+			);
+
+			assert.equal(showErrorMessage.callCount, 2);
+			assert.equal(showErrorMessage.secondCall.args[0], showErrorMessage.firstCall.args[0]);
+			assert.equal(search.called, false);
+			assert.equal(saveSdkPath.called, false);
+			assert.equal(reloadExtensionStub.called, false);
+		});
+
 		it("Download SDK opens DART_DOWNLOAD_URL in browser for Dart", async () => {
 			// Unlike Flutter (which attempts to clone via Git), clicking "Download SDK" for a missing Dart SDK
 			// directly opens DART_DOWNLOAD_URL in the browser.
