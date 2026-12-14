@@ -7,7 +7,7 @@ import { FLUTTER_CREATE_PROJECT_TRIGGER_FILE, flutterCreateAvailablePlatforms } 
 import { FlutterCreateTriggerData } from "../../../shared/interfaces";
 import { fsPath } from "../../../shared/utils/fs";
 import { FlutterSampleSnippet } from "../../../shared/vscode/interfaces";
-import { attachLoggingWhenExtensionAvailable, ext, getRandomTempFolder, privateApi, sb, setConfigForTest, stubCreateInputBox, stubCreateInputBoxActions, stubCreateQuickPickActions } from "../../helpers";
+import { attachLoggingWhenExtensionAvailable, defer, ext, getRandomTempFolder, privateApi, sb, setConfigForTest, stubCreateInputBox, stubCreateInputBoxActions, stubCreateQuickPickActions, tryDelete } from "../../helpers";
 
 describe("test environment", () => {
 	it("has opened the correct folder", () => {
@@ -242,18 +242,22 @@ describe("command", () => {
 		await setConfigForTest("dart", "flutterCreateAndroidLanguage", undefined);
 		await setConfigForTest("dart", "flutterCreateIOSLanguage", undefined);
 		await setConfigForTest("dart", "offline", undefined);
+		await setConfigForTest("dart", "flutterCreatePlatforms", undefined);
 
 		const showQuickPick = sb.stub(vs.window, "showQuickPick");
 		showQuickPick.resolves({ template: { id: "app" } });
 		stubCreateQuickPickActions([
 			{ kind: "top-level-setting", label: "Organization" },
 			{ kind: "top-level-setting", label: "Apply changes to" },
+			{ kind: "top-level-setting", label: "Android Language" },
+			{ kind: "enum", label: "java" },
 			{ kind: "cancel" },
 		]);
 		sb.stub(vs.window, "showInputBox").resolves("com.project.default");
 
 		const showOpenDialog = sb.stub(vs.window, "showOpenDialog");
 		const tempFolder = getRandomTempFolder();
+		defer("delete temp folder", () => tryDelete(tempFolder));
 		showOpenDialog.resolves([vs.Uri.file(tempFolder)]);
 
 		stubCreateInputBoxActions([
@@ -271,14 +275,68 @@ describe("command", () => {
 		const triggerFile = path.join(fsPath(vs.Uri.parse(projectFolderUri)), FLUTTER_CREATE_PROJECT_TRIGGER_FILE);
 		const triggerData = JSON.parse(fs.readFileSync(triggerFile).toString()) as FlutterCreateTriggerData;
 		assert.equal(triggerData.organization, "com.project.default");
-		// The toggle persisted the draft edits as defaults for future projects.
+		assert.equal(triggerData.androidLanguage, "java");
+		// Edits made both before and after toggling persisted as defaults for future projects.
 		assert.equal(vs.workspace.getConfiguration("dart").get("flutterCreateOrganization"), "com.project.default");
+		assert.equal(vs.workspace.getConfiguration("dart").get("flutterCreateAndroidLanguage"), "java");
 		// Untouched defaults must not be written into global settings.
-		assert.equal(vs.workspace.getConfiguration("dart").inspect("flutterCreateAndroidLanguage")?.globalValue, undefined);
 		assert.equal(vs.workspace.getConfiguration("dart").inspect("flutterCreateIOSLanguage")?.globalValue, undefined);
 		assert.equal(vs.workspace.getConfiguration("dart").inspect("offline")?.globalValue, undefined);
+		assert.equal(vs.workspace.getConfiguration("dart").inspect("flutterCreatePlatforms")?.globalValue, undefined);
 	});
 
+	it("Flutter: Create New Project clears empty organization default and persists remaining settings-cog edits", async () => {
+		await setConfigForTest("dart", "flutterCreateOrganization", "com.stored");
+		await setConfigForTest("dart", "flutterCreateAndroidLanguage", undefined);
+		await setConfigForTest("dart", "flutterCreateIOSLanguage", undefined);
+		await setConfigForTest("dart", "offline", undefined);
+		await setConfigForTest("dart", "flutterCreatePlatforms", undefined);
+
+		const showQuickPick = sb.stub(vs.window, "showQuickPick");
+		showQuickPick.onCall(0).resolves({ template: { id: "app" } });
+		showQuickPick.onCall(1).resolves({ label: "enable" } satisfies vs.QuickPickItem);
+		stubCreateQuickPickActions([
+			{ kind: "top-level-setting", label: "Organization" },
+			{ kind: "top-level-setting", label: "iOS Language" },
+			{ kind: "enum", label: "objc" },
+			{ kind: "top-level-setting", label: "Offline Mode" },
+			{ kind: "top-level-setting", label: "Platforms" },
+			{ kind: "multi", labels: ["web"] },
+			{ kind: "top-level-setting", label: "Apply changes to" },
+			{ kind: "cancel" },
+		]);
+		sb.stub(vs.window, "showInputBox").resolves("");
+
+		const showOpenDialog = sb.stub(vs.window, "showOpenDialog");
+		const tempFolder = getRandomTempFolder();
+		defer("delete temp folder", () => tryDelete(tempFolder));
+		showOpenDialog.resolves([vs.Uri.file(tempFolder)]);
+
+		stubCreateInputBoxActions([
+			{ kind: "settings" },
+			{ kind: "accept", value: "cog_project" },
+		]);
+
+		const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
+		const openFolder = executeCommand.withArgs("vscode.openFolder", sinon.match.any).resolves();
+		const projectFolderUri: string | undefined = await vs.commands.executeCommand("flutter.createProject");
+
+		assert.ok(projectFolderUri);
+		assert.ok(openFolder.calledOnce);
+
+		const triggerFile = path.join(fsPath(vs.Uri.parse(projectFolderUri)), FLUTTER_CREATE_PROJECT_TRIGGER_FILE);
+		const triggerData = JSON.parse(fs.readFileSync(triggerFile).toString()) as FlutterCreateTriggerData;
+		assert.equal(triggerData.organization, "");
+		assert.equal(triggerData.iosLanguage, "objc");
+		assert.equal(triggerData.offline, true);
+		assert.deepEqual(triggerData.platforms, ["web"]);
+		// Empty organization clears the stored default; edited settings persist; untouched ones stay unset.
+		assert.equal(vs.workspace.getConfiguration("dart").inspect("flutterCreateOrganization")?.globalValue, undefined);
+		assert.equal(vs.workspace.getConfiguration("dart").get("flutterCreateIOSLanguage"), "objc");
+		assert.equal(vs.workspace.getConfiguration("dart").get("offline"), true);
+		assert.deepEqual(vs.workspace.getConfiguration("dart").inspect("flutterCreatePlatforms")?.globalValue, ["web"]);
+		assert.equal(vs.workspace.getConfiguration("dart").inspect("flutterCreateAndroidLanguage")?.globalValue, undefined);
+	});
 
 	it("Flutter: Create New Project defers settings persistence if the name prompt is cancelled", async () => {
 		await setConfigForTest("dart", "flutterCreateOrganization", undefined);

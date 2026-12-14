@@ -68,7 +68,9 @@ export async function showSimpleSettingsEditor(title: string, placeholder: strin
 		quickPick.title = title;
 		quickPick.placeholder = placeholder;
 		quickPick.items = getItems();
-		quickPick.activeItems = quickPick.items.filter((item) => item.label === selectedLabel);
+		// Only set activeItems when returning from editing a setting; assigning [] on initial open clears VS Code's default first-item highlight.
+		if (selectedLabel)
+			quickPick.activeItems = quickPick.items.filter((item) => item.label === selectedLabel);
 
 		const selectedSetting = await new Promise<SettingsEditorItem | undefined>((resolve) => {
 			quickPick.onDidAccept(() => resolve(quickPick.selectedItems?.[0]));
