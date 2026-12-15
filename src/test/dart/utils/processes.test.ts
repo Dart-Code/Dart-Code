@@ -7,9 +7,9 @@ import { dartVMPath, flutterPath, isWin } from "../../../shared/constants";
 import { EventEmitter as SharedEventEmitter } from "../../../shared/events";
 import { CancellationToken, SpawnedProcess } from "../../../shared/interfaces";
 import { nullLogger } from "../../../shared/logging";
-import { runProcess, safeKill, safeSpawn } from "../../../shared/processes";
+import { prepareSpawnCommand, quoteAndEscapeArg, quoteWindowsBatArg, runProcess, safeKill, safeSpawn } from "../../../shared/processes";
 import { mkDirRecursive } from "../../../shared/utils/fs";
-import { customScriptExt, defer, fixPath, getRandomTempFolder, sb } from "../../helpers";
+import { customScriptExt, defer, fixPath, getRandomTempFolder, sb, tryDelete } from "../../helpers";
 import { ChildProcessSpawnStub } from "../../mocks/child_process_spawn_stub";
 
 const tempFolder = getRandomTempFolder();
@@ -20,6 +20,54 @@ describe("safeSpawn", () => {
 	testExecution("a(b)c");
 	testExecution("a 'b' c");
 	testExecution("a !$%()_+ -= []{} @~;'# ,. c");
+
+	it("forwards special characters, quotes, and paths cleanly through wrapper scripts", async () => {
+		const scriptDir = getRandomTempFolder();
+		defer("Delete forwarder script directory", () => tryDelete(scriptDir));
+		const scriptPath = path.join(scriptDir, `forwarder.${customScriptExt}`);
+		const contents = isWin
+			? `@ECHO OFF\r\n@"${process.execPath}" -e "process.stdout.write(JSON.stringify(process.argv.slice(1)))" %*\r\n`
+			: `#!/usr/bin/env bash\nexec "${process.execPath}" -e 'process.stdout.write(JSON.stringify(process.argv.slice(1)))' "$@"\n`;
+		fs.writeFileSync(scriptPath, contents);
+		fs.chmodSync(scriptPath, "775");
+
+		const testArgs = [
+			"abc",
+			"a b c",
+			"a \"b\" c",
+			"a\" & echo extra",
+			"a\" && echo extra",
+			"a\" | echo extra",
+			"a\" || echo extra",
+			"a\"<in>out",
+			"a\"^&echo extra",
+			"a\\\" & echo extra",
+			"C:\\path with spaces\\",
+			"\\\\wsl.localhost\\Ubuntu-24.04\\home\\user\\",
+			"%PATH%",
+			"%OS%&echo extra",
+			`"%OS%"`,
+			`a\\"%OS%\\"`,
+			"%%OS%%",
+			"%OS%%PATH%",
+			"--git-url=https://example.com/a%20b/c%20d?x=1&y=2",
+			"--path=C:\\src\\my app\\",
+			"a !$%()_+ -= []{} @~;'# ,. c",
+			"a `b` c",
+			"",
+		];
+
+		const procResult = await runProcess(
+			nullLogger,
+			scriptPath,
+			testArgs,
+			undefined,
+			{ ELECTRON_RUN_AS_NODE: "1" },
+			safeSpawn,
+		);
+		assert.equal(procResult.exitCode, 0, `Wrong exit code: ${JSON.stringify(procResult)}`);
+		assert.deepStrictEqual(JSON.parse(procResult.stdout), testArgs);
+	});
 });
 
 function testExecution(filename: string) {
@@ -229,5 +277,145 @@ describe("ChildProcessSpawnStub", () => {
 		);
 		stale.assertCalls([]);
 		fresh.assertCalls([{ cwd: undefined, bin: flutterBin, args: ["config", "--machine"] }]);
+	});
+});
+
+describe("quoteWindowsBatArg", () => {
+	it("quotes basic strings, spaces, empty strings, and existing special-character filenames", () => {
+		assert.equal(quoteWindowsBatArg("abc"), `"abc"`);
+		assert.equal(quoteWindowsBatArg("a b c"), `"a b c"`);
+		assert.equal(quoteWindowsBatArg(""), `""`);
+		assert.equal(quoteWindowsBatArg("   "), `"   "`);
+		assert.equal(quoteWindowsBatArg("\t"), `"\t"`);
+		assert.equal(quoteWindowsBatArg("a !$%()_+ -= []{} @~;'# ,. c"), `"a !$%()_+ -= []{} @~;'# ,. c"`);
+		assert.equal(quoteWindowsBatArg("a `b` c"), `"a \`b\` c"`);
+	});
+
+	it("keeps quotes and cmd.exe operators inside quoted argument boundaries", () => {
+		assert.equal(quoteWindowsBatArg(`a"b`), `"a""b"`);
+		assert.equal(quoteWindowsBatArg(`"`), `""""`);
+		assert.equal(quoteWindowsBatArg(`""`), `""""""`);
+		assert.equal(quoteWindowsBatArg(`a"&b`), `"a""&b"`);
+		assert.equal(quoteWindowsBatArg(`a"&&b`), `"a""&&b"`);
+		assert.equal(quoteWindowsBatArg(`a"|b`), `"a""|b"`);
+		assert.equal(quoteWindowsBatArg(`a"||b`), `"a""||b"`);
+		assert.equal(quoteWindowsBatArg(`a"<in`), `"a""<in"`);
+		assert.equal(quoteWindowsBatArg(`a">out`), `"a"">out"`);
+		assert.equal(quoteWindowsBatArg(`a"^&b`), `"a""^&b"`);
+		assert.equal(quoteWindowsBatArg(`a") & b`), `"a"") & b"`);
+		assert.equal(quoteWindowsBatArg(`"&b`), `"""&b"`);
+		assert.equal(quoteWindowsBatArg(`&b"`), `"&b"""`);
+		assert.equal(quoteWindowsBatArg("a < b > c | d & e ^ f"), `"a < b > c | d & e ^ f"`);
+	});
+
+	it("preserves trailing backslashes, backslashes before quotes, Windows paths, UNC paths, and WSL paths", () => {
+		assert.equal(quoteWindowsBatArg("C:\\Program Files\\Dart\\"), `"C:\\Program Files\\Dart\\\\"`);
+		assert.equal(quoteWindowsBatArg("C:\\foo\\\\"), `"C:\\foo\\\\\\\\"`);
+		assert.equal(quoteWindowsBatArg(`a\\"b`), `"a\\\\""b"`);
+		assert.equal(quoteWindowsBatArg(`a\\\\"b`), `"a\\\\\\\\""b"`);
+		assert.equal(quoteWindowsBatArg(`a\\" & b`), `"a\\\\"" & b"`);
+		assert.equal(quoteWindowsBatArg(`a"\\b`), `"a""\\b"`);
+		assert.equal(quoteWindowsBatArg("C:\\dir\\file.dart"), `"C:\\dir\\file.dart"`);
+		assert.equal(quoteWindowsBatArg("\\\\server\\share\\dir\\file.dart"), `"\\\\server\\share\\dir\\file.dart"`);
+		assert.equal(quoteWindowsBatArg("\\\\wsl.localhost\\Ubuntu-24.04\\home\\user\\project\\"), `"\\\\wsl.localhost\\Ubuntu-24.04\\home\\user\\project\\\\"`);
+		assert.equal(quoteWindowsBatArg("\\\\wsl$\\Ubuntu\\home\\user\\project"), `"\\\\wsl$\\Ubuntu\\home\\user\\project"`);
+	});
+
+	it("escapes paired percent sequences outside quotes while preserving single percents and URLs", () => {
+		assert.equal(quoteWindowsBatArg("%PATH%"), `^%"PATH"^%`);
+		assert.equal(quoteWindowsBatArg("%VAR%"), `^%"VAR"^%`);
+		assert.equal(quoteWindowsBatArg("foo%PATH%bar"), `"foo"^%"PATH"^%"bar"`);
+		assert.equal(quoteWindowsBatArg("%PATH%&echo b"), `^%"PATH"^%"&echo b"`);
+		assert.equal(quoteWindowsBatArg("%PATH&echo b%"), `^%"PATH&echo b"^%`);
+		assert.equal(quoteWindowsBatArg("a\\%PATH%"), `"a\\\\"^%"PATH"^%`);
+		assert.equal(quoteWindowsBatArg(`"%OS%"`), `""""^%"OS"^%""""`);
+		assert.equal(quoteWindowsBatArg(`a\\"%OS%\\"`), `"a\\\\"""^%"OS"^%"\\\\"""`);
+		assert.equal(quoteWindowsBatArg("%%OS%%"), `^%^%"OS"^%^%`);
+		assert.equal(quoteWindowsBatArg("%OS%%PATH%"), `^%"OS"^%^%"PATH"^%`);
+		assert.equal(quoteWindowsBatArg("--git-url=https://example.com/a%20b/c%20d"), `"--git-url=https://example.com/a"^%"20b/c"^%"20d"`);
+		assert.equal(quoteWindowsBatArg("100%"), `"100%"`);
+		assert.equal(quoteWindowsBatArg("%%"), `"%%"`);
+	});
+
+	it("preserves legitimate URLs and flag arguments", () => {
+		assert.equal(quoteWindowsBatArg("--git-url=https://github.com/Dart-Code/Dart-Code.git?a=1&b=2"), `"--git-url=https://github.com/Dart-Code/Dart-Code.git?a=1&b=2"`);
+		assert.equal(quoteWindowsBatArg("--path=C:\\src\\my app\\"), `"--path=C:\\src\\my app\\\\"`);
+	});
+
+	it("rejects CR, LF, and NUL characters", () => {
+		for (const badArg of ["foo\rbar", "foo\nbar", "foo\r\nbar", "foo\0bar"])
+			assert.throws(() => quoteWindowsBatArg(badArg), /unsupported control characters/i);
+	});
+});
+
+describe("quoteAndEscapeArg", () => {
+	it("delegates to Windows .bat quoting on Windows and preserves legacy POSIX quoting elsewhere, including Array.prototype.map", () => {
+		const inputs = [`a"b`, "a`b", `a"<b`, "C:\\dir\\"];
+		const expected = isWin
+			? inputs.map(quoteWindowsBatArg)
+			: [`"a\\"b"`, `"a\\\`b"`, `"a\\"<b"`, `"C:\\dir\\"`];
+		assert.deepStrictEqual(inputs.map(quoteAndEscapeArg), expected);
+	});
+});
+
+describe("prepareSpawnCommand", () => {
+	describe("Windows", () => {
+		it("quotes .bat executable paths and args with shell: true", () => {
+			assert.deepStrictEqual(
+				prepareSpawnCommand("flutter.bat", ["--version"], { isWin: true }),
+				{ args: [`"--version"`], binPath: "flutter.bat", shell: true },
+			);
+			assert.deepStrictEqual(
+				prepareSpawnCommand("C:\\flutter sdk\\bin\\flutter.bat", ["pub", "get", "C:\\my app\\"], { isWin: true }),
+				{ args: [`"pub"`, `"get"`, `"C:\\my app\\\\"`], binPath: `"C:\\flutter sdk\\bin\\flutter.bat"`, shell: true },
+			);
+			assert.deepStrictEqual(
+				prepareSpawnCommand("\\\\wsl.localhost\\Ubuntu\\flutter\\bin\\FLUTTER.BAT", ["doctor"], { isWin: true }),
+				{ args: [`"doctor"`], binPath: `"\\\\wsl.localhost\\Ubuntu\\flutter\\bin\\FLUTTER.BAT"`, shell: true },
+			);
+		});
+
+		it("escapes paired percent sequences in .bat executable paths", () => {
+			assert.deepStrictEqual(
+				prepareSpawnCommand("C:\\Users\\%PATH%\\flutter.bat", ["--version"], { isWin: true }),
+				{ args: [`"--version"`], binPath: `"C:\\Users\\"^%"PATH"^%"\\flutter.bat"`, shell: true },
+			);
+		});
+
+		it("rejects quotes and control characters in .bat executable paths", () => {
+			for (const badBinPath of [`C:\\foo"bar\\flutter.bat`, "C:\\foo\rbar\\flutter.bat", "C:\\foo\nbar\\flutter.bat", "C:\\foo\0bar\\flutter.bat"])
+				assert.throws(() => prepareSpawnCommand(badBinPath, ["--version"], { isWin: true }), /unsupported characters/i);
+		});
+
+		it("rejects CR, LF, and NUL in .bat arguments", () => {
+			for (const badArg of ["a\rb", "a\nb", "a\0b"])
+				assert.throws(() => prepareSpawnCommand("flutter.bat", [badArg], { isWin: true }), /unsupported control characters/i);
+		});
+
+		it("does not use shell or alter arguments for non-.bat executables on Windows", () => {
+			const rawArgs = [`a" & b`, "line1\nline2", "%PATH%", "C:\\dir\\"];
+			assert.deepStrictEqual(
+				prepareSpawnCommand("C:\\dart-sdk\\bin\\dart.exe", rawArgs, { isWin: true }),
+				{ args: rawArgs, binPath: "C:\\dart-sdk\\bin\\dart.exe", shell: false },
+			);
+			assert.deepStrictEqual(
+				prepareSpawnCommand("git", ["status"], { isWin: true }),
+				{ args: ["status"], binPath: "git", shell: false },
+			);
+		});
+	});
+
+	describe("non-Windows (Linux, macOS, WSL, remote)", () => {
+		it("spawns directly without shell or argument rewriting even for .bat filenames", () => {
+			const rawArgs = [`a" & b`, "line1\nline2", "$HOME", "%PATH%", "a`b", "path\\"];
+			assert.deepStrictEqual(
+				prepareSpawnCommand("/home/user/flutter/bin/flutter", rawArgs, { isWin: false }),
+				{ args: rawArgs, binPath: "/home/user/flutter/bin/flutter", shell: false },
+			);
+			assert.deepStrictEqual(
+				prepareSpawnCommand("/mnt/c/flutter/bin/flutter.bat", rawArgs, { isWin: false }),
+				{ args: rawArgs, binPath: "/mnt/c/flutter/bin/flutter.bat", shell: false },
+			);
+		});
 	});
 });
