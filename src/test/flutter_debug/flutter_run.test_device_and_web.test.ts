@@ -4,9 +4,8 @@ import * as path from "path";
 import * as vs from "vscode";
 import { DebuggerType, VmService, VmServiceExtension } from "../../shared/enums";
 import { fsPath } from "../../shared/utils/fs";
-import { waitFor } from "../../shared/utils/promises";
 import { DartDebugClient } from "../dart_debug_client";
-import { createDebugClient, ensureFrameCategories, ensureMapEntries, ensureNoVariable, ensureVariable, ensureVariableEvaluateName, ensureVariableWithIndex, flutterTestDeviceId, flutterTestDeviceIsWeb, isExternalPackage, isLocalPackage, isSdkFrame, isUserCode, killFlutterTester, startDebugger, waitAllThrowIfTerminates } from "../debug_helpers";
+import { createDebugClient, ensureFrameCategories, ensureMapEntries, ensureNoVariable, ensureVariable, ensureVariableEvaluateName, ensureVariableWithIndex, flutterTestDeviceId, flutterTestDeviceIsWeb, isExternalPackage, isLocalPackage, isSdkFrame, isUserCode, killFlutterTester, startDebugger, waitAllThrowIfTerminates, waitForFlutterTestDevice } from "../debug_helpers";
 import { activateWithoutAnalysis, deferUntilLast, delay, flutterHelloWorldBrokenFile, flutterHelloWorldGettersFile, flutterHelloWorldMainFile, flutterHelloWorldThrowInExternalPackageFile, flutterHelloWorldThrowInLocalPackageFile, flutterHelloWorldThrowInSdkFile, getDefinition, getPackages, myPackageFolder, openFile, positionOf, privateApi, setConfigForTest, uriFor, waitForResult, watchPromise } from "../helpers";
 import { SharedDebugSession } from "../shared_debug_session";
 
@@ -16,14 +15,7 @@ describe(`flutter run debugger (launch on ${flutterTestDeviceId})`, () => {
 	before("get packages", () => getPackages());
 	beforeEach("activate flutterHelloWorldMainFile", () => activateWithoutAnalysis(flutterHelloWorldMainFile));
 
-	beforeEach("Wait for device to be available", async () => {
-		// For web, the device doesn't show up immediately so we need to wait
-		// otherwise we will prompt to select a device when starting the debug
-		// session in the test. This is not required for flutter-tester as that
-		// bypasses the device check.
-		if (flutterTestDeviceIsWeb)
-			await waitFor(() => privateApi.deviceManager!.getDevice(flutterTestDeviceId));
-	});
+	beforeEach("wait for device to be available", () => waitForFlutterTestDevice());
 
 	let dc: DartDebugClient;
 	const shared = new SharedDebugSession({

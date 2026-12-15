@@ -1,5 +1,5 @@
 import { DebuggerType } from "../../shared/enums";
-import { flutterTestDeviceIsWeb } from "../debug_helpers";
+import { flutterTestDeviceIsWeb, waitForFlutterTestDevice } from "../debug_helpers";
 import { activateWithoutAnalysis, flutterHelloWorldFolder } from "../helpers";
 import { runDebuggerTypeTests } from "../shared/debugger_types";
 
@@ -10,6 +10,7 @@ describe(`flutter debugger type`, () => {
 	});
 
 	beforeEach("activate", () => activateWithoutAnalysis(null));
+	beforeEach("wait for device to be available", () => waitForFlutterTestDevice());
 
 	const tests: Array<{ program: string, cwd?: string, debuggerType?: DebuggerType, expectedDebuggerType: DebuggerType }> = [
 		// All POSIX paths, Windows handled inside runDebuggerTypeTests.

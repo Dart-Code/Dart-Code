@@ -6,12 +6,13 @@ import * as vs from "vscode";
 import { DebuggerType, VmServiceExtension } from "../../shared/enums";
 import { TestSource } from "../../shared/test/test_model";
 import { fsPath } from "../../shared/utils/fs";
-import { flutterTestDeviceId, startFakeDebugSession } from "../debug_helpers";
-import { activate, clearTestTree, defer, ensureArrayContainsArray, flutterHelloWorldFolder, flutterHelloWorldMainFile, flutterIntegrationTestFile, flutterTestDriverTestFile, flutterTestMainFile, flutterTestSelective1File, flutterTestSelective2File, getAttachConfiguration, getResolvedDebugConfiguration, privateApi, sb, setConfigForTest, tryDelete } from "../helpers";
+import { flutterTestDeviceId, startFakeDebugSession, waitForFlutterTestDevice } from "../debug_helpers";
+import { activate, clearTestTree, createTempTestFile, defer, ensureArrayContainsArray, flutterHelloWorldFolder, flutterHelloWorldMainFile, flutterIntegrationTestFile, flutterTestDriverTestFile, flutterTestMainFile, flutterTestSelective1File, flutterTestSelective2File, getAttachConfiguration, getResolvedDebugConfiguration, privateApi, sb, setConfigForTest, tryDelete } from "../helpers";
 import { androidEmulator, emulatedAndroidMobile, emulatediOSMobile } from "./flutter_test_devices";
 
 describe(`flutter run debugger`, () => {
 	before("activate", () => activate(null));
+	beforeEach("wait for devices to be available", () => Promise.all([waitForFlutterTestDevice(), waitForFlutterTestDevice("web-server")]));
 
 	describe("resolves the correct debug config", () => {
 		it("for a simple script", async () => {
@@ -85,6 +86,7 @@ describe(`flutter run debugger`, () => {
 		it("when flutterRunAdditionalArgs is set", async () => {
 			await setConfigForTest("dart", "flutterRunAdditionalArgs", ["--no-sound-null-safety"]);
 			const resolvedConfig = await getResolvedDebugConfiguration({
+				deviceId: flutterTestDeviceId,
 				program: fsPath(flutterHelloWorldMainFile),
 			});
 
@@ -177,6 +179,41 @@ describe(`flutter run debugger`, () => {
 			assert.ok(showInformationMessage.calledOnceWithExactly(`Device "missing_device" was not found`));
 		});
 
+		it("ignores deviceId and emulatorId for non-Flutter launches in a Flutter workspace", async () => {
+			const dm = privateApi.deviceManager!;
+			const waitForBestDevice = sb.stub(dm, "waitForBestDevice");
+			const findBestEmulatorDevice = sb.stub(dm, "findBestEmulatorDevice");
+			const findBestEmulator = sb.stub(dm, "findBestEmulator");
+			const launchEmulator = sb.stub(dm, "launchEmulator");
+			const showInformationMessage = sb.stub(vs.window, "showInformationMessage").resolves(undefined);
+
+			const binFolder = path.join(fsPath(flutterHelloWorldFolder), "bin");
+			if (!fs.existsSync(binFolder))
+				defer("delete temp bin folder", () => tryDelete(binFolder));
+			const tempToolFile = path.join(binFolder, "temp_tool.dart");
+			createTempTestFile(tempToolFile, "void main() {}\n");
+
+			const deviceConfig = await getResolvedDebugConfiguration({
+				deviceId: "missing_device",
+				program: tempToolFile,
+			});
+			assert.ok(deviceConfig);
+			assert.equal(deviceConfig.debuggerType, DebuggerType.Dart);
+
+			const emulatorConfig = await getResolvedDebugConfiguration({
+				emulatorId: "missing_emu",
+				program: tempToolFile,
+			});
+			assert.ok(emulatorConfig);
+			assert.equal(emulatorConfig.debuggerType, DebuggerType.Dart);
+
+			assert.ok(waitForBestDevice.notCalled);
+			assert.ok(findBestEmulatorDevice.notCalled);
+			assert.ok(findBestEmulator.notCalled);
+			assert.ok(launchEmulator.notCalled);
+			assert.ok(showInformationMessage.notCalled);
+		});
+
 		it("when device is unsupported for project and device picker returns an unsupported device or undefined", async () => {
 			const dm = privateApi.deviceManager!;
 			sb.stub(dm, "waitForBestDevice").resolves(emulatediOSMobile);
@@ -225,6 +262,7 @@ describe(`flutter run debugger`, () => {
 
 describe("flutter test debugger", () => {
 	before("activate", () => activate(null));
+	beforeEach("wait for device to be available", () => waitForFlutterTestDevice());
 
 	describe("resolves the correct debug config", () => {
 		it("for a simple script", async () => {
@@ -296,6 +334,8 @@ describe("flutter test debugger", () => {
 			// Integration tests always use FlutterTest debugger even when runTestsOnDevice is set,
 			// and require selecting a valid device when none is active.
 			const dm = privateApi.deviceManager!;
+			const originalDevice = dm.currentDevice;
+			defer("Restore currentDevice", () => { dm.currentDevice = originalDevice; });
 			dm.currentDevice = undefined;
 			sb.stub(dm, "tryGetSupportedPlatformTypes").resolves(["android"]);
 			const showDevicePicker = sb.stub(dm, "showDevicePicker").resolves(emulatedAndroidMobile);
