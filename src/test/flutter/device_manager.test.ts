@@ -711,6 +711,40 @@ describe("device_manager", () => {
 		assert.equal(devicesChangedCount, 1);
 	});
 
+	it("enablePlatformType accepts standard and custom embedder platform identifiers", async () => {
+		sb.stub(daemon, "checkIfPlatformGloballyDisabled").resolves(false);
+		const executeCommandStub = sb.stub(commands, "executeCommand").callThrough();
+		const flutterCreateStub = executeCommandStub.withArgs("_flutter.create").resolves();
+
+		assert.equal(await dm.enablePlatformType("fuchsia", "/path/to/pkg"), true);
+		assert.equal(flutterCreateStub.calledWith("_flutter.create", { platform: "fuchsia", packagePath: "/path/to/pkg" }), true);
+
+		assert.equal(await dm.enablePlatformType("custom-embedder_1", undefined), true);
+		assert.equal(flutterCreateStub.calledWith("_flutter.create", { platform: "custom-embedder_1", packagePath: undefined }), true);
+	});
+
+	it("enablePlatformType rejects invalid platform identifiers without calling daemon or flutter create", async () => {
+		const checkDisabledSpy = sb.spy(daemon, "checkIfPlatformGloballyDisabled");
+		const enableGloballySpy = sb.spy(daemon, "enablePlatformGlobally");
+		const executeCommandStub = sb.stub(commands, "executeCommand").callThrough();
+		const flutterCreateStub = executeCommandStub.withArgs("_flutter.create").resolves();
+
+		const invalidPlatformTypes: unknown[] = ["", "--version", "android;id", undefined, 123];
+
+		for (const invalidPlatformType of invalidPlatformTypes) {
+			await assert.rejects(
+				async () => {
+					await Reflect.apply(dm.enablePlatformType.bind(dm), dm, [invalidPlatformType, "/path/to/pkg"]);
+				},
+				/Invalid 'platformType' parameter/,
+			);
+		}
+
+		assert.equal(checkDisabledSpy.called, false);
+		assert.equal(enableGloballySpy.called, false);
+		assert.equal(flutterCreateStub.called, false);
+	});
+
 	it("waitForBestDevice returns immediately when present or polls until connected or timeout", async () => {
 		const clock = sb.useFakeTimers({ toFake: ["setTimeout"] });
 		defer("Restore fake timers", () => clock.restore());

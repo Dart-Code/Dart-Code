@@ -1,3 +1,9 @@
+/** JSON-RPC and DTD error codes returned by editor services. */
+export enum DtdErrorCode {
+	invalidParams = -32602,
+	unsupportedUriScheme = 144,
+}
+
 export interface DtdResult { type: string }
 export class DtdError extends Error {
 	constructor(
@@ -64,8 +70,15 @@ export enum ServiceMethod {
 	readFileAsString = "FileSystem.readFileAsString",
 	streamListen = "streamListen",
 	streamCancel = "streamCancel",
+	editorGetDevices = `${Service.Editor}.getDevices`,
 	editorGetActiveLocation = `${Service.Editor}.getActiveLocation`,
 	editorNavigateToCode = `${Service.Editor}.navigateToCode`,
+	editorGetDebugSessions = `${Service.Editor}.getDebugSessions`,
+	editorSelectDevice = `${Service.Editor}.selectDevice`,
+	editorEnablePlatformType = `${Service.Editor}.enablePlatformType`,
+	editorHotReload = `${Service.Editor}.hotReload`,
+	editorHotRestart = `${Service.Editor}.hotRestart`,
+	editorOpenDevToolsPage = `${Service.Editor}.openDevToolsPage`,
 }
 
 export interface RegisterServiceParams {

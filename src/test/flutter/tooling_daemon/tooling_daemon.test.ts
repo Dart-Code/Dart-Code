@@ -2,7 +2,7 @@ import { strict as assert } from "assert";
 import * as vs from "vscode";
 import { ExtensionRestartReason } from "../../../shared/constants";
 import * as f from "../../../shared/flutter/daemon_interfaces";
-import { EventKind, Stream } from "../../../shared/services/tooling_daemon_services";
+import { DtdErrorCode, EventKind, ServiceMethod, Stream } from "../../../shared/services/tooling_daemon_services";
 import { PromiseCompleter } from "../../../shared/utils";
 import { activateWithoutAnalysis, defer, delay, privateApi, sb, waitForResult } from "../../helpers";
 import { physicalAndroidMobile } from "../flutter_test_devices";
@@ -105,5 +105,88 @@ describe("dart tooling daemon editor events", () => {
 
 		assert.equal(getSupportedPlatforms.called, false);
 		assert.equal(sendEvent.called, false);
+	});
+});
+
+describe("dart tooling daemon flutter editor services", () => {
+	beforeEach("activate", () => activateWithoutAnalysis());
+
+	beforeEach("skip if not supported", function () {
+		if (!privateApi.dartCapabilities.supportsToolingDaemon)
+			this.skip();
+	});
+
+	async function assertDtdInvalidParams(promise: Promise<unknown>, pattern = /Invalid/) {
+		await assert.rejects(
+			promise,
+			(e: unknown) => {
+				const error = e as { code?: number; message?: string } | undefined;
+				return error?.code === DtdErrorCode.invalidParams && typeof error.message === "string" && pattern.test(error.message);
+			},
+		);
+	}
+
+	it("validates platformType in Editor.enablePlatformType", async () => {
+		const daemon = privateApi.toolingDaemon;
+		const deviceManager = privateApi.deviceManager;
+		assert.ok(daemon);
+		assert.ok(deviceManager);
+		await daemon.connected;
+		await waitForResult(
+			() => daemon.registeredServiceMethods.has(ServiceMethod.editorEnablePlatformType),
+			"Editor.enablePlatformType was not registered",
+		);
+
+		const enablePlatformStub = sb.stub(deviceManager, "enablePlatformType").resolves(true);
+		const executeCommandStub = sb.stub(vs.commands, "executeCommand").callThrough();
+		const flutterCreateStub = executeCommandStub.withArgs("_flutter.create").resolves();
+
+		for (const validPlatformType of ["macos", "fuchsia", "custom-embedder_1"]) {
+			assert.deepStrictEqual(
+				await daemon.callMethod(ServiceMethod.editorEnablePlatformType, { platformType: validPlatformType }),
+				{ type: "Success" },
+			);
+			assert.equal(enablePlatformStub.calledWithExactly(validPlatformType, undefined), true);
+		}
+
+		enablePlatformStub.resetHistory();
+		flutterCreateStub.resetHistory();
+
+		const invalidParamsList: unknown[] = [undefined, ["macos"], {}, { platformType: null }, { platformType: "" }, { platformType: "--enable-linux" }, { platformType: 123 }];
+
+		for (const invalidParams of invalidParamsList)
+			await assertDtdInvalidParams(daemon.callMethod(ServiceMethod.editorEnablePlatformType, invalidParams));
+
+		assert.equal(enablePlatformStub.called, false);
+		assert.equal(flutterCreateStub.called, false);
+	});
+
+	it("handles valid and invalid parameters in Editor.selectDevice", async () => {
+		const daemon = privateApi.toolingDaemon;
+		const deviceManager = privateApi.deviceManager;
+		assert.ok(daemon);
+		assert.ok(deviceManager);
+		await daemon.connected;
+		await waitForResult(
+			() => daemon.registeredServiceMethods.has(ServiceMethod.editorSelectDevice),
+			"Editor.selectDevice was not registered",
+		);
+
+		const selectDeviceStub = sb.stub(deviceManager, "selectDeviceById").resolves(true);
+
+		assert.deepStrictEqual(await daemon.callMethod(ServiceMethod.editorSelectDevice, { deviceId: "chrome" }), { type: "Success" });
+		assert.equal(selectDeviceStub.calledOnceWithExactly("chrome"), true);
+
+		for (const emptyDeviceParams of [undefined, {}, { deviceId: undefined }, { deviceId: null }]) {
+			selectDeviceStub.resetHistory();
+			assert.deepStrictEqual(await daemon.callMethod(ServiceMethod.editorSelectDevice, emptyDeviceParams), { type: "Success" });
+			assert.equal(selectDeviceStub.calledOnceWithExactly(undefined), true);
+		}
+
+		selectDeviceStub.resetHistory();
+		for (const invalidParams of [["chrome"], { deviceId: 123 }, { deviceId: {} }])
+			await assertDtdInvalidParams(daemon.callMethod(ServiceMethod.editorSelectDevice, invalidParams));
+
+		assert.equal(selectDeviceStub.called, false);
 	});
 });

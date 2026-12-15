@@ -221,6 +221,18 @@ export function isWebDevice(deviceId: string | undefined): boolean {
 	return !!deviceId?.startsWith("web") || deviceId === "chrome" || deviceId === "edge";
 }
 
+// Require an alphanumeric start so flags (leading "-") and internal prefixes (leading "_") are rejected,
+// while supporting hyphenated routes/platforms and underscored extension IDs.
+const validAlphanumericIdentifierRegex = /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/;
+
+/**
+ * Checks whether a value is a non-empty string starting with an ASCII alphanumeric character
+ * and containing only ASCII letters, digits, underscores, or hyphens.
+ */
+export function isValidAlphanumericIdentifier(value: unknown): value is string {
+	return typeof value === "string" && validAlphanumericIdentifierRegex.test(value);
+}
+
 /**
  * Calls dispose() on all of `disposables` which must all be synchronous disposables.
  */
