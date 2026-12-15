@@ -77,8 +77,8 @@ async function setUrls(urls) {
 	const separator = urls.viewUrl.includes('?') ? '&' : '?';
 	let url = \`\${urls.viewUrl}\${separator}theme=\${themeKind}&backgroundColor=\${encodeURIComponent(theme.backgroundColor?.replace('#', ''))}&foregroundColor=\${encodeURIComponent(theme.foregroundColor?.replace('#', ''))}\`;
 	const widgetPreviewFrame = document.getElementById('widgetPreviewFrame');
+	const requestId = ++frameRequestId;
 	if (widgetPreviewFrame.src !== url) {
-		const requestId = ++frameRequestId;
 		await handleUrlAuth(urls.authUrls);
 		if (requestId !== frameRequestId)
 			return;

@@ -66,8 +66,8 @@ window.addEventListener('message', async (event) => {
 				// Don't include # in colors
 				// https://github.com/flutter/flutter/issues/155992
 				let url = \`\${message.urls.viewUrl}\${qsSep}theme=\${themeKind}&backgroundColor=\${encodeURIComponent(theme.backgroundColor?.replace('#', ''))}&foregroundColor=\${encodeURIComponent(theme.foregroundColor?.replace('#', ''))}\`;
+				const requestId = ++frameRequestId;
 				if (devToolsFrame.src !== url) {
-					const requestId = ++frameRequestId;
 					await handleUrlAuth(message.urls.authUrls);
 					if (requestId !== frameRequestId)
 						return;

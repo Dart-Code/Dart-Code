@@ -65,6 +65,7 @@ This document explains how Dart-Code manages the Dart Tooling Daemon (DTD), shar
 - **Webview message validation**: Webviews distinguish messages from the extension host using a random per-webview token, and only accept iframe messages whose source and origin match the active embedded frame.
 
 > **Why extension-host messages use a token instead of an origin check:** A webview's `message` listener receives events from both the extension host and embedded iframes. The extension host's webview origin varies across Desktop, Web, and cloud IDEs, so attaching a per-webview token reliably identifies host commands across environments without hardcoding host origins, while source and origin checks restrict iframe messages to the active DevTools or Widget Preview frame.
+
 - **Cloud IDE authentication iframes**: In cloud IDEs requiring cookie-based port auth (currently Firebase Studio), [`extensions/dart/src/extension/views/shared.ts`](../extensions/dart/src/extension/views/shared.ts) maps WebSocket auth targets (DTD and VM Service URIs) to HTTP(S) origins and preloads them in temporary hidden iframes before setting the main iframe URL.
 
 > **Why cloud IDEs preload hidden HTTP(S) iframes for WebSocket URLs:** Browser WebSocket upgrades to forwarded cloud ports fail unless auth cookies exist for those origins. Preloading each target's HTTP(S) origin completes the proxy auth handshake before DevTools or Widget Preview connects.

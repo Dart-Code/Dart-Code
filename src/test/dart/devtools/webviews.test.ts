@@ -30,6 +30,9 @@ class MockClassList {
 	}
 }
 
+/**
+ * Creates a fake VS Code `Webview` recorder capturing rendered HTML, options, and posted messages.
+ */
 function createRecorder() {
 	const listeners: Array<(m: unknown) => unknown> = [];
 	const emitter = new vs.EventEmitter<unknown>();
@@ -58,6 +61,9 @@ function createRecorder() {
 	};
 }
 
+/**
+ * Stubs `vscode.window` webview panel and sidebar view provider APIs for unit tests.
+ */
 function stubWebviewApis() {
 	const panels: Array<ReturnType<typeof createRecorder>> = [];
 	const providers = new Map<string, vs.WebviewViewProvider>();
@@ -89,6 +95,9 @@ function fakeView(rec: ReturnType<typeof createRecorder>): vs.WebviewView {
 	};
 }
 
+/**
+ * Parses rendered webview HTML and asserts strict nonce-based CSP and inline style constraints.
+ */
 function parseAndAssertStrictHtml(html: string) {
 	const csp = /<meta\s+http-equiv="Content-Security-Policy"\s+content="([^"]*)">/i.exec(html);
 	const scripts = [...html.matchAll(/<script\s+nonce="([^"]*)">([\s\S]*?)<\/script>/gi)];
@@ -115,6 +124,9 @@ function parseAndAssertStrictHtml(html: string) {
 	return { bodyContent: body[1], cssNonce, scriptContent: scripts[0][2], scriptNonce };
 }
 
+/**
+ * Executes the webview script in an isolated VM context backed by mock DOM, storage, and theme APIs.
+ */
 function createHarness(html: string, frameId: "devToolsFrame" | "widgetPreviewFrame", options?: { initialState?: unknown; autoCompleteAuth?: boolean; onPost?: (m: unknown) => void }) {
 	const { bodyContent, scriptContent } = parseAndAssertStrictHtml(html);
 	let background = "#1e1e1e";
@@ -362,13 +374,11 @@ describe("DevTools and Widget Preview webviews", () => {
 
 		// IPv6 and non-Firebase WSL/SSH forwarding (authUrls dropped when MONOSPACE_ENV unset).
 		const asExternalUri = sb.stub(vs.env, "asExternalUri");
-		// eslint-disable-next-line @typescript-eslint/require-await
-		asExternalUri.callsFake(async (uri: vs.Uri) => uri);
+		asExternalUri.callsFake((uri: vs.Uri) => Promise.resolve(uri));
 		await sidebar.setUrls({ authUrls: undefined, viewUrl: "http://[::1]:9100/inspector?c=1" }, false);
 		await harness.dispatchMessage({ data: rec.postedMessages.at(-1), origin: "vscode-webview://host", source: null });
 		assert.ok(harness.frame.src.startsWith("http://[::1]:9100/inspector"));
-		// eslint-disable-next-line @typescript-eslint/require-await
-		asExternalUri.callsFake(async (uri: vs.Uri) => vs.Uri.parse(`http://localhost:19100${uri.path}?${uri.query}`));
+		asExternalUri.callsFake((uri: vs.Uri) => Promise.resolve(vs.Uri.parse(`http://localhost:19100${uri.path}?${uri.query}`)));
 		await sidebar.setUrls({ authUrls: ["ws://127.0.0.1:54321/ws"], viewUrl: "http://127.0.0.1:9100/inspector?c=wsl" }, false);
 		await harness.dispatchMessage({ data: rec.postedMessages.at(-1), origin: "vscode-webview://host", source: null });
 		assert.equal(harness.authFrames.length, 0);
@@ -376,10 +386,9 @@ describe("DevTools and Widget Preview webviews", () => {
 
 		// Firebase Studio HTTPS mapping + CSS-hidden auth iframe + async unload race.
 		setFirebaseEnv();
-		// eslint-disable-next-line @typescript-eslint/require-await
-		asExternalUri.callsFake(async (uri: vs.Uri) => {
+		asExternalUri.callsFake((uri: vs.Uri) => {
 			const port = uri.authority.split(":").pop() ?? "80";
-			return vs.Uri.parse(`https://${port}-firebase.cluster.cloudworkstations.dev${uri.path}?${uri.query}`);
+			return Promise.resolve(vs.Uri.parse(`https://${port}-firebase.cluster.cloudworkstations.dev${uri.path}?${uri.query}`));
 		});
 		const raceHarness = createHarness(rec.latestHtml, "devToolsFrame", { autoCompleteAuth: false, onPost: (m) => void rec.fireReceiveMessage(m) });
 		await sidebar.setUrls({ authUrls: ["wss://127.0.0.1:54321/ws"], viewUrl: "http://127.0.0.1:9100/inspector?c=fb" }, false);
@@ -397,6 +406,14 @@ describe("DevTools and Widget Preview webviews", () => {
 		// handleUrlAuth skips non-http(s) authUrls without creating an iframe.
 		await raceHarness.dispatchMessage({ data: { command: "_dart-code.setUrls", dartCodeHostToken: hostToken, urls: { authUrls: ["javascript:alert(1)"], viewUrl: "https://9100-firebase.cluster.cloudworkstations.dev/inspector?c=fb2" } }, origin: "vscode-webview://host", source: null });
 		assert.equal(raceHarness.authFrames.length, 1);
+		assert.ok(raceHarness.frame.src.startsWith("https://9100-firebase.cluster.cloudworkstations.dev/inspector?c=fb2"));
+
+		// Reverting to the currently loaded URL cancels any stale in-flight auth request.
+		const pendingSwitch = raceHarness.dispatchMessage({ data: { command: "_dart-code.setUrls", dartCodeHostToken: hostToken, urls: { authUrls: ["https://54321-firebase.cluster.cloudworkstations.dev/"], viewUrl: "https://9100-firebase.cluster.cloudworkstations.dev/inspector?c=fb3" } }, origin: "vscode-webview://host", source: null });
+		assert.equal(raceHarness.authFrames.length, 2);
+		await raceHarness.dispatchMessage({ data: { command: "_dart-code.setUrls", dartCodeHostToken: hostToken, urls: { authUrls: undefined, viewUrl: "https://9100-firebase.cluster.cloudworkstations.dev/inspector?c=fb2" } }, origin: "vscode-webview://host", source: null });
+		raceHarness.authFrames[1].onload?.();
+		await pendingSwitch;
 		assert.ok(raceHarness.frame.src.startsWith("https://9100-firebase.cluster.cloudworkstations.dev/inspector?c=fb2"));
 
 		// State restore on load validates http(s) origin.

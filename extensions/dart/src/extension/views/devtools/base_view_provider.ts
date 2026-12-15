@@ -161,21 +161,20 @@ export abstract class MyBaseWebViewProvider implements vs.WebviewViewProvider {
 		const isHostMessage = message.dartCodeHostToken === hostToken;
 
 		if (isHostMessage) {
-			const theme = document.body.classList.contains('vscode-light') ? 'light': 'dark';
-			const background = currentBackgroundColor = getComputedStyle(document.documentElement).getPropertyValue('--vscode-sideBar-background');
-			const foreground = getComputedStyle(document.documentElement).getPropertyValue('--vscode-sideBarTitle-foreground');
-
 			switch (message.command) {
 				case "_dart-code.setUrls": {
 					const frameOrigin = getValidFrameOrigin(message.urls?.viewUrl);
 					if (!frameOrigin)
 						return;
+					const theme = document.body.classList.contains('vscode-light') ? 'light': 'dark';
+					const background = currentBackgroundColor = getComputedStyle(document.documentElement).getPropertyValue('--vscode-sideBar-background');
+					const foreground = getComputedStyle(document.documentElement).getPropertyValue('--vscode-sideBarTitle-foreground');
 					const qsSep = message.urls.viewUrl.includes("?") ? "&" : "?";
 					// Don't include # in colors
 					// https://github.com/flutter/flutter/issues/155992
 					const url = \`\${message.urls.viewUrl}\${qsSep}${embedFlags}&theme=\${theme}&backgroundColor=\${encodeURIComponent(background?.replace('#', ''))}&foregroundColor=\${encodeURIComponent(foreground?.replace('#', ''))}\`;
+					const requestId = ++frameRequestId;
 					if (devToolsFrame.src !== url || !messageContainer?.classList.contains('hidden')) {
-						const requestId = ++frameRequestId;
 						await handleUrlAuth(message.urls.authUrls);
 						if (requestId !== frameRequestId)
 							return;
