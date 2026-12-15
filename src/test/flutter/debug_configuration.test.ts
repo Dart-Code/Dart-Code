@@ -114,6 +114,50 @@ describe(`flutter run debugger`, () => {
 			ensureArrayContainsArray(resolvedConfig.toolArgs!, ["--fake-attach-arg"]);
 		});
 
+		it("when attaching uses currentDevice if available without requiring a device", async () => {
+			const dm = privateApi.deviceManager;
+			assert.ok(dm);
+			const originalDevice = dm.currentDevice;
+			defer("Restore currentDevice", () => { dm.currentDevice = originalDevice; });
+
+			// Suppress background status bar / deviceAdded updates during spy assertions.
+			sb.stub(dm, "updateStatusBar").resolves();
+			sb.stub(dm, "getSupportedPlatformsForWorkspace").resolves(["android"]);
+			const tryGetSupportedPlatformTypes = sb.stub(dm, "tryGetSupportedPlatformTypes").resolves(["android"]);
+			const showDevicePicker = sb.stub(dm, "showDevicePicker").resolves(undefined);
+			const showInformationMessage = sb.stub(vs.window, "showInformationMessage").resolves(undefined);
+
+			// With a current device, attach passes its deviceId and appends its label without validating/prompting.
+			dm.currentDevice = emulatedAndroidMobile;
+			const withDeviceConfig = await getAttachConfiguration({
+				name: "Flutter Attach",
+				program: fsPath(flutterHelloWorldMainFile),
+			});
+			assert.ok(withDeviceConfig);
+			assert.equal(withDeviceConfig.debuggerType, DebuggerType.Flutter);
+			assert.equal(withDeviceConfig.name, `Flutter Attach (${emulatedAndroidMobile.name})`);
+			assert.equal(withDeviceConfig.deviceId, emulatedAndroidMobile.id);
+			assert.ok(withDeviceConfig.toolArgs);
+			ensureArrayContainsArray(withDeviceConfig.toolArgs, ["-d", emulatedAndroidMobile.id]);
+
+			// Without a current device, attach still resolves cleanly without prompting or failing.
+			dm.currentDevice = undefined;
+			const withoutDeviceConfig = await getAttachConfiguration({
+				name: "Flutter Attach",
+				program: fsPath(flutterHelloWorldMainFile),
+			});
+			assert.ok(withoutDeviceConfig);
+			assert.equal(withoutDeviceConfig.debuggerType, DebuggerType.Flutter);
+			assert.equal(withoutDeviceConfig.name, "Flutter Attach");
+			assert.equal(withoutDeviceConfig.deviceId, undefined);
+			assert.ok(withoutDeviceConfig.toolArgs);
+			assert.equal(withoutDeviceConfig.toolArgs.includes("-d"), false);
+
+			assert.ok(tryGetSupportedPlatformTypes.notCalled);
+			assert.ok(showDevicePicker.notCalled);
+			assert.ok(showInformationMessage.notCalled);
+		});
+
 		it("when emulatorId matches an already-running emulator device", async () => {
 			const dm = privateApi.deviceManager!;
 			sb.stub(dm, "findBestEmulatorDevice").withArgs(androidEmulator.id).returns(emulatedAndroidMobile);
