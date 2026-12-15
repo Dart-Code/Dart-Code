@@ -5,11 +5,12 @@ import { disposeAll } from "../../../../../../src/shared/utils";
 import { envUtils } from "../../../../../../src/shared/vscode/utils";
 import { perSessionWebviewStateKey } from "../../extension";
 import { DevToolsManager } from "../../sdk/dev_tools/manager";
-import { exposeWebViewUrls, handleUrlAuthFunction, WebViewUrls } from "../shared";
+import { exposeWebViewUrls, generateWebviewNonce, generateWebviewToken, getValidFrameOriginFunction, handleUrlAuthFunction, WebViewUrls } from "../shared";
 
 export abstract class MyBaseWebViewProvider implements vs.WebviewViewProvider {
 	protected readonly disposables: IAmDisposable[] = [];
 	public webviewView: vs.WebviewView | undefined;
+	private hostToken = generateWebviewToken();
 
 	constructor(
 		protected readonly devTools: DevToolsManager,
@@ -25,9 +26,10 @@ export abstract class MyBaseWebViewProvider implements vs.WebviewViewProvider {
 			this.webviewView = webviewView;
 			this.disposables.push(this.webviewView.webview.onDidReceiveMessage(
 				async (message: unknown) => {
-					if (message && typeof message === "object" && "command" in message && message.command === "launchUrl") {
-						const msg = message as { command: string; data: { url: string } };
-						await envUtils.openInBrowser(msg.data.url);
+					if (message && typeof message === "object" && "command" in message && message.command === "launchUrl" && "data" in message && message.data && typeof message.data === "object" && "url" in message.data) {
+						const url = message.data.url;
+						if (typeof url === "string")
+							await envUtils.openInBrowser(url);
 					}
 				},
 			));
@@ -44,7 +46,10 @@ export abstract class MyBaseWebViewProvider implements vs.WebviewViewProvider {
 			return;
 		}
 
-		const pageScript = this.getScript();
+		this.hostToken = generateWebviewToken();
+		const scriptNonce = generateWebviewNonce();
+		const cssNonce = generateWebviewNonce();
+		const pageScript = this.getScript(this.hostToken);
 
 		webviewView.webview.options = {
 			enableScripts: true,
@@ -54,10 +59,24 @@ export abstract class MyBaseWebViewProvider implements vs.WebviewViewProvider {
 		webviewView.webview.html = `
 			<html>
 			<head>
-			<meta http-equiv="Content-Security-Policy" content="default-src *; script-src 'unsafe-inline'; style-src 'unsafe-inline';">
-			<script>${pageScript}</script>
+			<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${scriptNonce}'; style-src 'nonce-${cssNonce}'; frame-src http: https:;">
+			<script nonce="${scriptNonce}">${pageScript}</script>
+			<style nonce="${cssNonce}">
+				#devToolsFrame { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
+				.hidden, #devToolsFrame.hidden { display: none; }
+				#messageContainer {
+					position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+					box-sizing: border-box; padding: 0 20px;
+					background-color: var(--vscode-sideBar-background);
+					color: var(--vscode-sideBarTitle-foreground);
+					font-family: var(--vscode-font-family);
+					font-size: var(--vscode-font-size);
+					text-align: center;
+				}
+				#messageContainer h1 { margin-top: 50px; font-size: 1.2em; }
+			</style>
 			</head>
-			<body><iframe id="devToolsFrame" src="about:blank" frameborder="0" allow="clipboard-read; clipboard-write; cross-origin-isolated" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%"></iframe></body>
+			<body><iframe id="devToolsFrame" src="about:blank" frameborder="0" allow="clipboard-read; clipboard-write; cross-origin-isolated"></iframe><div id="messageContainer" class="hidden"><h1 id="messageTitle"></h1><p id="messageBody"></p></div></body>
 			</html>
 			`;
 
@@ -69,32 +88,46 @@ export abstract class MyBaseWebViewProvider implements vs.WebviewViewProvider {
 			return;
 
 		urls = await exposeWebViewUrls(urls, this.logger);
-		void this.webviewView?.webview.postMessage({ command: "_dart-code.setUrls", urls });
+		void this.webviewView?.webview.postMessage({ command: "_dart-code.setUrls", dartCodeHostToken: this.hostToken, urls });
 	}
 
-	public setHtml(content: string | null) {
-		void this.webviewView?.webview.postMessage({ command: "_dart-code.setHtml", content });
+	/**
+	 * Clears the embedded iframe and displays a plain-text status message in its place.
+	 */
+	public showMessage(title: string, message: string) {
+		void this.webviewView?.webview.postMessage({ command: "_dart-code.showMessage", dartCodeHostToken: this.hostToken, message, title });
 	}
 
 	public reload() {
-		void this.webviewView?.webview.postMessage({ command: "refresh" });
+		void this.webviewView?.webview.postMessage({ command: "refresh", dartCodeHostToken: this.hostToken });
 	}
 
-	protected getScript() {
+	protected getScript(hostToken: string) {
 		const embedFlags = this.dartCapabilities.requiresDevToolsEmbedFlag ? "embed=true&embedMode=one" : "embedMode=one";
 
 		// TODO(dantup): Consolidate this script with the two others into a local
 		//  .js file that can be referenced, so we don't have to embed inside a string.
 		return `
+	const hostToken = ${JSON.stringify(hostToken)};
+	let expectedFrameOrigin;
+	let frameRequestId = 0;
+
 	const vscode = acquireVsCodeApi();
 	const originalState = vscode.getState()?.${perSessionWebviewStateKey};
 	const originalFrameUrl = originalState?.frameUrl;
 
+	${getValidFrameOriginFunction}
+
 	window.addEventListener('load', (event) => {
 		// Restore previous frame if we had one.
 		const devToolsFrame = document.getElementById('devToolsFrame');
-		if (originalFrameUrl && (devToolsFrame.src === "about:blank" || devToolsFrame.src === "")) {
+		const messageContainer = document.getElementById('messageContainer');
+		const restoredOrigin = getValidFrameOrigin(originalFrameUrl);
+		if (restoredOrigin && frameRequestId === 0 && (devToolsFrame.src === "about:blank" || devToolsFrame.src === "")) {
 			console.log(\`Restoring DevTools frame \${originalFrameUrl}\`);
+			expectedFrameOrigin = restoredOrigin;
+			messageContainer?.classList.add('hidden');
+			devToolsFrame.classList.remove('hidden');
 			devToolsFrame.src = originalFrameUrl;
 		}
 	});
@@ -118,81 +151,79 @@ export abstract class MyBaseWebViewProvider implements vs.WebviewViewProvider {
 
 	window.addEventListener('message', async (event) => {
 		const devToolsFrame = document.getElementById('devToolsFrame');
+		const messageContainer = document.getElementById('messageContainer');
+		const messageTitle = document.getElementById('messageTitle');
+		const messageBody = document.getElementById('messageBody');
 		const message = event.data;
+		if (!message || typeof message !== 'object')
+			return;
 
-		const theme = document.body.classList.contains('vscode-light') ? 'light': 'dark';
-		const background = currentBackgroundColor = getComputedStyle(document.documentElement).getPropertyValue('--vscode-sideBar-background');
-		const foreground = getComputedStyle(document.documentElement).getPropertyValue('--vscode-sideBarTitle-foreground');
-		const fontFamily = getComputedStyle(document.documentElement).getPropertyValue('--vscode-font-family');
-		const fontSize = getComputedStyle(document.documentElement).getPropertyValue('--vscode-font-size');
+		const isHostMessage = message.dartCodeHostToken === hostToken;
 
-		// Handle any special commands first.
-		switch (message.command) {
-			case "_dart-code.setUrls":
-				const qsSep = message.urls.viewUrl.includes("?") ? "&" : "?";
-				// Don't include # in colors
-				// https://github.com/flutter/flutter/issues/155992
-				let url = \`\${message.urls.viewUrl}\${qsSep}${embedFlags}&theme=\${theme}&backgroundColor=\${encodeURIComponent(background?.replace('#', ''))}&foregroundColor=\${encodeURIComponent(foreground?.replace('#', ''))}\`;
-				if (devToolsFrame.src !== url || devToolsFrame.srcdoc) {
-					await handleUrlAuth(message.urls.authUrls);
-					devToolsFrame.src = url;
-					devToolsFrame.removeAttribute('srcdoc');
-					vscode.setState({ ${perSessionWebviewStateKey}: { frameUrl: url } });
+		if (isHostMessage) {
+			switch (message.command) {
+				case "_dart-code.setUrls": {
+					const frameOrigin = getValidFrameOrigin(message.urls?.viewUrl);
+					if (!frameOrigin)
+						return;
+					const theme = document.body.classList.contains('vscode-light') ? 'light': 'dark';
+					const background = currentBackgroundColor = getComputedStyle(document.documentElement).getPropertyValue('--vscode-sideBar-background');
+					const foreground = getComputedStyle(document.documentElement).getPropertyValue('--vscode-sideBarTitle-foreground');
+					const qsSep = message.urls.viewUrl.includes("?") ? "&" : "?";
+					// Don't include # in colors
+					// https://github.com/flutter/flutter/issues/155992
+					const url = \`\${message.urls.viewUrl}\${qsSep}${embedFlags}&theme=\${theme}&backgroundColor=\${encodeURIComponent(background?.replace('#', ''))}&foregroundColor=\${encodeURIComponent(foreground?.replace('#', ''))}\`;
+					const requestId = ++frameRequestId;
+					if (devToolsFrame.src !== url || !messageContainer?.classList.contains('hidden')) {
+						await handleUrlAuth(message.urls.authUrls);
+						if (requestId !== frameRequestId)
+							return;
+						expectedFrameOrigin = frameOrigin;
+						messageContainer?.classList.add('hidden');
+						devToolsFrame.classList.remove('hidden');
+						devToolsFrame.src = url;
+						vscode.setState({ ${perSessionWebviewStateKey}: { frameUrl: url } });
+					}
+					return;
 				}
-				return;
-			case "_dart-code.setHtml":
-				const htmlContent = \`
-					<html>
-					<head>
-					<style>
-					body {
-						background-color: \${background};
-						color: \${foreground};
-						font-family: \${fontFamily};
-						font-size: \${fontSize};
-						text-align: center;
-						vertical-align: middle;
-					}
-					h1 {
-						margin-top: 50px;
-						font-size: 1.2em;
-					}
-					</style>
-					</head>
-					<body>\${message.content}</body>
-					</html>
-				\`;
-				devToolsFrame.srcdoc = htmlContent;
-				vscode.setState({ ${perSessionWebviewStateKey}: { frameUrl: undefined } });
-				return;
+				case "_dart-code.showMessage":
+					frameRequestId++;
+					expectedFrameOrigin = undefined;
+					devToolsFrame.src = "about:blank";
+					devToolsFrame.classList.add('hidden');
+					if (messageTitle)
+						messageTitle.textContent = typeof message.title === 'string' ? message.title : '';
+					if (messageBody)
+						messageBody.textContent = typeof message.message === 'string' ? message.message : '';
+					messageContainer?.classList.remove('hidden');
+					vscode.setState({ ${perSessionWebviewStateKey}: { frameUrl: undefined } });
+					return;
+				case "refresh":
+					if (expectedFrameOrigin && devToolsFrame.src && devToolsFrame.src !== "about:blank")
+						devToolsFrame.src += '';
+					return;
+			}
+			return;
 		}
 
-		try {
-			const frameOrigin = new URL(devToolsFrame.src).origin;
-			if (event.origin == frameOrigin) {
-				// Messages from the frame go up to VS Code.
-				// console.log(\`FRAME: Code <-- DevTools: \${JSON.stringify(message)}\`);
-				vscode.postMessage(message);
-			} else {
-				// Messages not from the frame go to the frame.
-				// console.log(\`FRAME: Code --> DevTools: \${JSON.stringify(message)}\`);
-				devToolsFrame.contentWindow.postMessage(message, frameOrigin);
-			}
-		} catch (e) {
-		 	console.log(\`Failed to proxy message: \${e}\`);
+		if (devToolsFrame?.contentWindow && event.source === devToolsFrame.contentWindow && expectedFrameOrigin && event.origin === expectedFrameOrigin) {
+			if (message.command === "launchUrl")
+				vscode.postMessage({ command: 'launchUrl', data: message.data });
 		}
 	});
 
 	function sendTheme() {
 		const devToolsFrame = document.getElementById('devToolsFrame');
 		const theme = getTheme();
+		if (!expectedFrameOrigin || !devToolsFrame?.contentWindow)
+			return;
 		devToolsFrame.contentWindow.postMessage({
 			method: 'editor.themeChanged',
 			params: {
 				kind: 'themeChanged',
 				theme: theme,
 			}
-		}, "*");
+		}, expectedFrameOrigin);
 	}
 
 	document.addEventListener('DOMContentLoaded', function () {

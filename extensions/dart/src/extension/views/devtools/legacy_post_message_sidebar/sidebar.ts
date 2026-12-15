@@ -1,5 +1,4 @@
 import * as vs from "vscode";
-import { URI } from "vscode-uri";
 import { DartCapabilities } from "../../../../../../../src/shared/capabilities/dart";
 import { CommandSource } from "../../../../../../../src/shared/constants";
 import { IAmDisposable, Logger } from "../../../../../../../src/shared/interfaces";
@@ -7,6 +6,7 @@ import { disposeAll } from "../../../../../../../src/shared/utils";
 import { FlutterDeviceManager } from "../../../../../../../src/shared/vscode/device_manager";
 import { envUtils } from "../../../../../../../src/shared/vscode/utils";
 import { DevToolsManager } from "../../../sdk/dev_tools/manager";
+import { generateWebviewNonce, generateWebviewToken, getValidFrameOriginFunction } from "../../shared";
 import { DartApi } from "./dart_tooling_api";
 
 export class FlutterPostMessageSidebar implements IAmDisposable {
@@ -61,18 +61,25 @@ class MyWebViewProvider implements vs.WebviewViewProvider, IAmDisposable {
 		}
 
 		sidebarUrl = await envUtils.exposeUrl(sidebarUrl, this.logger);
-		const sidebarUri = URI.parse(sidebarUrl);
-		const frameOrigin = `${sidebarUri.scheme}://${sidebarUri.authority}`;
+		const hostToken = generateWebviewToken();
+		const scriptNonce = generateWebviewNonce();
+		const cssNonce = generateWebviewNonce();
 		const embedFlags = this.dartCapabilities.requiresDevToolsEmbedFlag ? "embed=true&embedMode=one" : "embedMode=one";
 
 		// TODO(dantup): Consolidate this script with the two others into a local
 		//  .js file that can be referenced, so we don't have to embed inside a string.
 		const pageScript = `
+		const hostToken = ${JSON.stringify(hostToken)};
+		let expectedFrameOrigin;
 		let currentBackgroundColor;
 		let currentBaseUrl;
 
+		${getValidFrameOriginFunction}
+
 		function setIframeSrc() {
 			const devToolsFrame = document.getElementById('devToolsFrame');
+			if (!currentBaseUrl || !expectedFrameOrigin)
+				return;
 			const theme = document.body.classList.contains('vscode-light') ? 'light': 'dark';
 			const background = currentBackgroundColor = getComputedStyle(document.documentElement).getPropertyValue('--vscode-sideBar-background');
 			const foreground = getComputedStyle(document.documentElement).getPropertyValue('--vscode-sideBarTitle-foreground');
@@ -85,26 +92,36 @@ class MyWebViewProvider implements vs.WebviewViewProvider, IAmDisposable {
 		}
 
 		const vscode = acquireVsCodeApi();
-		window.addEventListener('message', async (event) => {
+		window.addEventListener('message', (event) => {
 			const devToolsFrame = document.getElementById('devToolsFrame');
 			const message = event.data;
+			if (!message || typeof message !== 'object')
+				return;
 
-			// Handle any special commands first.
-			switch (message.command) {
-				case "_dart-code.setUrl":
+			const isHostMessage = message.dartCodeHostToken === hostToken;
+
+			if (isHostMessage) {
+				if (message.command === "_dart-code.setUrl") {
+					const frameOrigin = getValidFrameOrigin(message.url);
+					if (!frameOrigin)
+						return;
+					expectedFrameOrigin = frameOrigin;
 					currentBaseUrl = message.url;
 					setIframeSrc();
 					return;
+				}
+				if (expectedFrameOrigin && devToolsFrame?.contentWindow) {
+					const forwardMessage = Object.assign({}, message);
+					delete forwardMessage.dartCodeHostToken;
+					devToolsFrame.contentWindow.postMessage(forwardMessage, expectedFrameOrigin);
+				}
+				return;
 			}
 
-			if (event.origin == ${JSON.stringify(frameOrigin)}) {
+			if (devToolsFrame?.contentWindow && event.source === devToolsFrame.contentWindow && expectedFrameOrigin && event.origin === expectedFrameOrigin) {
 				// Messages from the frame go up to VS Code.
 				// console.log(\`FRAME: Code <-- DevTools: \${JSON.stringify(message)}\`);
 				vscode.postMessage(message);
-			} else {
-				// Messages not from the frame go to the frame.
-				// console.log(\`FRAME: Code --> DevTools: \${JSON.stringify(message)}\`);
-				devToolsFrame.contentWindow.postMessage(message, ${JSON.stringify(frameOrigin)});
 			}
 		});
 
@@ -130,21 +147,25 @@ class MyWebViewProvider implements vs.WebviewViewProvider, IAmDisposable {
 		webviewView.webview.html = `
 			<html>
 			<head>
-			<meta http-equiv="Content-Security-Policy" content="default-src *; script-src 'unsafe-inline'; style-src 'unsafe-inline';">
-			<script>${pageScript}</script>
+			<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${scriptNonce}'; style-src 'nonce-${cssNonce}'; frame-src http: https:;">
+			<script nonce="${scriptNonce}">${pageScript}</script>
+			<style nonce="${cssNonce}">#devToolsFrame { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }</style>
 			</head>
-			<body><iframe id="devToolsFrame" src="about:blank" frameborder="0" allow="clipboard-read; clipboard-write; cross-origin-isolated" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%"></iframe></body>
+			<body><iframe id="devToolsFrame" src="about:blank" frameborder="0" allow="clipboard-read; clipboard-write; cross-origin-isolated"></iframe></body>
 			</html>
 			`;
 
 		this.api = new DartApi(
 			CommandSource.sidebarContent,
 			webviewView.webview.onDidReceiveMessage,
-			(message) => webviewView.webview.postMessage(message),
+			(message) => {
+				if (message && typeof message === "object")
+					void webviewView.webview.postMessage({ ...message, dartCodeHostToken: hostToken });
+			},
 			this.deviceManager,
 		);
 
-		void webviewView.webview.postMessage({ command: "_dart-code.setUrl", url: sidebarUrl });
+		void webviewView.webview.postMessage({ command: "_dart-code.setUrl", dartCodeHostToken: hostToken, url: sidebarUrl });
 	}
 
 }

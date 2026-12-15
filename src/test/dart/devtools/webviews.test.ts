@@ -1,0 +1,542 @@
+import { strict as assert } from "assert";
+import * as sinon from "sinon";
+import * as vm from "vm";
+import * as vs from "vscode";
+import { firebaseStudioEnvironmentVariableName, widgetInspectorPage } from "../../../shared/constants";
+import { startFakeDebugSession } from "../../debug_helpers";
+import { activate, defer, fakeCancellationToken, privateApi, sb } from "../../helpers";
+
+interface MockFrameElement {
+	id: string;
+	src: string;
+	classList: MockClassList;
+	contentWindow: { focus: sinon.SinonSpy<[], void>; postMessage: sinon.SinonSpy<[unknown, string], void> } | null;
+	onload: (() => void) | null;
+	onerror: (() => void) | null;
+	remove: sinon.SinonSpy<[], void>;
+}
+
+class MockClassList {
+	private readonly classes: Set<string>;
+	constructor(initial: string[] = []) { this.classes = new Set(initial); }
+	public add(...tokens: string[]) { for (const t of tokens) this.classes.add(t); }
+	public remove(...tokens: string[]) { for (const t of tokens) this.classes.delete(t); }
+	public contains(token: string) { return this.classes.has(token); }
+	public toggle(token: string, force?: boolean) {
+		const next = force ?? !this.classes.has(token);
+		if (next) this.classes.add(token);
+		else this.classes.delete(token);
+		return next;
+	}
+}
+
+/**
+ * Creates a fake VS Code `Webview` recorder capturing rendered HTML, options, and posted messages.
+ */
+function createRecorder() {
+	const listeners: Array<(m: unknown) => unknown> = [];
+	const emitter = new vs.EventEmitter<unknown>();
+	const postedMessages: unknown[] = [];
+	let html = "";
+	let options: vs.WebviewOptions = {};
+	const webview: vs.Webview = {
+		asWebviewUri: (uri: vs.Uri) => uri,
+		cspSource: "vscode-webview://test",
+		get html() { return html; },
+		set html(v: string) { html = v; },
+		onDidReceiveMessage: (fn: (e: unknown) => unknown) => {
+			listeners.push(fn);
+			const sub = emitter.event(fn);
+			return { dispose: () => { listeners.splice(listeners.indexOf(fn), 1); sub.dispose(); } };
+		},
+		get options() { return options; },
+		set options(v: vs.WebviewOptions) { options = v; },
+		postMessage: (m: unknown) => { postedMessages.push(m); return Promise.resolve(true); },
+	};
+	return {
+		fireReceiveMessage: async (m: unknown) => { for (const l of [...listeners]) await l(m); },
+		get latestHtml() { return html; },
+		postedMessages,
+		webview,
+	};
+}
+
+/**
+ * Stubs `vscode.window` webview panel and sidebar view provider APIs for unit tests.
+ */
+function stubWebviewApis() {
+	const panels: Array<ReturnType<typeof createRecorder>> = [];
+	const providers = new Map<string, vs.WebviewViewProvider>();
+	sb.stub(vs.window, "createWebviewPanel").callsFake(() => {
+		const rec = createRecorder();
+		panels.push(rec);
+		const onDispose = new vs.EventEmitter<void>();
+		const panel: vs.WebviewPanel = {
+			active: true, dispose: () => onDispose.fire(),
+			onDidChangeViewState: new vs.EventEmitter<vs.WebviewPanelOnDidChangeViewStateEvent>().event,
+			onDidDispose: onDispose.event, options: {}, reveal: () => undefined,
+			title: "", viewColumn: vs.ViewColumn.Beside, viewType: "test", visible: true, webview: rec.webview,
+		};
+		return panel;
+	});
+	sb.stub(vs.window, "registerWebviewViewProvider").callsFake((id: string, provider: vs.WebviewViewProvider) => {
+		providers.set(id, provider);
+		return { dispose: () => providers.delete(id) };
+	});
+	return { panels, providers };
+}
+
+function fakeView(rec: ReturnType<typeof createRecorder>): vs.WebviewView {
+	return {
+		badge: undefined, description: undefined,
+		onDidChangeVisibility: new vs.EventEmitter<void>().event,
+		onDidDispose: new vs.EventEmitter<void>().event,
+		show: () => undefined, title: undefined, viewType: "testView", visible: true, webview: rec.webview,
+	};
+}
+
+/**
+ * Parses rendered webview HTML and asserts strict nonce-based CSP and inline style constraints.
+ */
+function parseAndAssertStrictHtml(html: string) {
+	const csp = /<meta\s+http-equiv="Content-Security-Policy"\s+content="([^"]*)">/i.exec(html);
+	const scripts = [...html.matchAll(/<script\s+nonce="([^"]*)">([\s\S]*?)<\/script>/gi)];
+	const styles = [...html.matchAll(/<style\s+nonce="([^"]*)">([\s\S]*?)<\/style>/gi)];
+	const body = /<body>([\s\S]*?)<\/body>/i.exec(html);
+	assert.ok(csp && scripts.length === 1 && styles.length === 1 && body);
+	assert.ok(html.indexOf(csp[0]) < html.indexOf(scripts[0][0]) && html.indexOf(csp[0]) < html.indexOf(styles[0][0]));
+	assert.equal(html.includes("'unsafe-inline'") || html.includes("'unsafe-eval'") || html.includes("srcdoc"), false);
+	assert.equal(/\sstyle\s*=/i.test(body[1]), false);
+
+	const scriptNonce = scripts[0][1];
+	const cssNonce = styles[0][1];
+	assert.notEqual(scriptNonce, cssNonce);
+	assert.ok(Buffer.from(scriptNonce, "base64").length >= 16 && Buffer.from(cssNonce, "base64").length >= 16);
+
+	const directives = new Map(csp[1].split(";").map((d) => d.trim()).filter(Boolean).map((d) => {
+		const [k, ...v] = d.split(/\s+/);
+		return [k, v];
+	}));
+	assert.deepStrictEqual(directives.get("default-src"), ["'none'"]);
+	assert.deepStrictEqual(directives.get("script-src"), [`'nonce-${scriptNonce}'`]);
+	assert.deepStrictEqual(directives.get("style-src"), [`'nonce-${cssNonce}'`]);
+	assert.deepStrictEqual(directives.get("frame-src"), ["http:", "https:"]);
+	return { bodyContent: body[1], cssNonce, scriptContent: scripts[0][2], scriptNonce };
+}
+
+/**
+ * Executes the webview script in an isolated VM context backed by mock DOM, storage, and theme APIs.
+ */
+function createHarness(html: string, frameId: "devToolsFrame" | "widgetPreviewFrame", options?: { initialState?: unknown; autoCompleteAuth?: boolean; onPost?: (m: unknown) => void }) {
+	const { bodyContent, scriptContent } = parseAndAssertStrictHtml(html);
+	let background = "#1e1e1e";
+	const bodyClassList = new MockClassList(["vscode-dark"]);
+	const frame: MockFrameElement = {
+		classList: new MockClassList(),
+		contentWindow: { focus: sinon.spy(() => undefined), postMessage: sinon.spy((_m: unknown, _o: string) => undefined) },
+		id: frameId, onerror: null, onload: null, remove: sinon.spy(() => undefined), src: "about:blank",
+	};
+	const hasMsg = bodyContent.includes('id="messageContainer"');
+	const messageContainer = { classList: new MockClassList(hasMsg ? ["hidden"] : []) };
+	const messageTitle = { textContent: "" };
+	const messageBody = { textContent: "" };
+	const authFrames: MockFrameElement[] = [];
+	const sentToExtension: unknown[] = [];
+	const savedStates: unknown[] = [];
+	const clipboardWrites: string[] = [];
+	const keyboardEvents: unknown[] = [];
+	const winListeners = new Map<string, Array<(e: unknown) => unknown>>();
+	const docListeners = new Map<string, Array<(e: unknown) => unknown>>();
+	const observers: Array<(m: Array<{ type: string; attributeName: string }>) => void> = [];
+	const docBody = {
+		appendChild: (el: MockFrameElement) => {
+			authFrames.push(el);
+			if (options?.autoCompleteAuth ?? true) queueMicrotask(() => el.onload?.());
+		},
+		classList: bodyClassList,
+	};
+	const docObj = {
+		activeElement: null as unknown,
+		addEventListener: (ev: string, fn: (e: unknown) => unknown) => docListeners.set(ev, [...(docListeners.get(ev) ?? []), fn]),
+		body: docBody,
+		createElement: (): MockFrameElement => ({ classList: new MockClassList(), contentWindow: null, id: "", onerror: null, onload: null, remove: sinon.spy(() => undefined), src: "" }),
+		documentElement: {},
+		getElementById: (id: string) => id === frameId ? frame : (hasMsg && id === "messageContainer" ? messageContainer : (hasMsg && id === "messageTitle" ? messageTitle : (hasMsg && id === "messageBody" ? messageBody : null))),
+	};
+	const winObj: Record<string, unknown> = {
+		addEventListener: (ev: string, fn: (e: unknown) => unknown) => winListeners.set(ev, [...(winListeners.get(ev) ?? []), fn]),
+		dispatchEvent: (e: unknown) => { keyboardEvents.push(e); return true; },
+	};
+	winObj.window = winObj;
+
+	const ctx = vm.createContext({
+		KeyboardEvent: class { constructor(public readonly type: string, public readonly init: unknown) { } },
+		MutationObserver: class { constructor(cb: (m: Array<{ type: string; attributeName: string }>) => void) { observers.push(cb); } public observe() { } },
+		URL,
+		acquireVsCodeApi: () => ({
+			getState: () => options?.initialState,
+			postMessage: (m: unknown) => { sentToExtension.push(m); options?.onPost?.(m); },
+			setState: (s: unknown) => { savedStates.push(s); },
+		}),
+		clearTimeout,
+		console: { log: () => undefined, warn: () => undefined },
+		document: docObj,
+		encodeURIComponent,
+		getComputedStyle: () => ({ getPropertyValue: (p: string) => p.endsWith("-background") ? background : "#cccccc" }),
+		navigator: { clipboard: { writeText: (t: string) => { clipboardWrites.push(t); return Promise.resolve(); } } },
+		setTimeout,
+		window: winObj,
+	});
+	vm.runInContext(scriptContent, ctx);
+	for (const fn of docListeners.get("DOMContentLoaded") ?? []) fn({});
+
+	return {
+		authFrames, clipboardWrites, frame, keyboardEvents, messageBody, messageContainer, messageTitle, savedStates, sentToExtension,
+		dispatchMessage: async (event: { data: unknown; origin: string; source: unknown }) => { for (const fn of winListeners.get("message") ?? []) await fn(event); },
+		dispatchWindowKeydown: () => { docObj.activeElement = docBody; for (const fn of winListeners.get("keydown") ?? []) fn({}); },
+		simulateThemeChange: (isLight: boolean, bg: string) => {
+			background = bg;
+			bodyClassList.toggle("vscode-light", isLight);
+			bodyClassList.toggle("vscode-dark", !isLight);
+			for (const cb of observers) cb([{ attributeName: "class", type: "attributes" }]);
+		},
+		triggerLoad: async () => { for (const fn of winListeners.get("load") ?? []) await fn({}); },
+	};
+}
+
+function getStateKey(html: string): string {
+	const { scriptContent } = parseAndAssertStrictHtml(html);
+	const m = /vscode\.getState\(\)\?\.([^;\s]+);/.exec(scriptContent);
+	assert.ok(m);
+	return m[1];
+}
+
+function getHostToken(message: unknown): string {
+	assert.ok(message && typeof message === "object" && "dartCodeHostToken" in message);
+	const token = message.dartCodeHostToken;
+	if (typeof token !== "string") assert.fail("Expected string dartCodeHostToken");
+	return token;
+}
+
+function setFirebaseEnv(): void {
+	const prev = process.env[firebaseStudioEnvironmentVariableName];
+	defer("Restore Firebase env", () => {
+		if (prev === undefined) delete process.env[firebaseStudioEnvironmentVariableName];
+		else process.env[firebaseStudioEnvironmentVariableName] = prev;
+	});
+	process.env[firebaseStudioEnvironmentVariableName] = "1";
+}
+
+describe("DevTools and Widget Preview webviews", () => {
+	beforeEach("activate", () => activate());
+	beforeEach("stub DevTools URL", () => {
+		const orig = privateApi.devTools.devtoolsUrl;
+		defer("Restore devtoolsUrl", () => privateApi.devTools.devtoolsUrl = orig);
+		privateApi.devTools.devtoolsUrl = Promise.resolve("http://127.0.0.1:9100/");
+	});
+
+	it("renders fresh random CSP nonces across all webviews and escapes inline Widget Preview payloads", async () => {
+		const { panels, providers } = stubWebviewApis();
+		assert.ok(privateApi.webViewsForTest);
+
+		const sidebar = privateApi.webViewsForTest.createSidebarDevTools(widgetInspectorPage);
+		defer("Dispose SidebarDevTools", () => sidebar.dispose());
+		const sProvider = providers.get("sidebarDevToolsInspector");
+		assert.ok(sProvider);
+		const sRec1 = createRecorder();
+		const sRec2 = createRecorder();
+		await sProvider.resolveWebviewView(fakeView(sRec1), { state: undefined }, fakeCancellationToken);
+		await sProvider.resolveWebviewView(fakeView(sRec2), { state: undefined }, fakeCancellationToken);
+		const sParsed1 = parseAndAssertStrictHtml(sRec1.latestHtml);
+		const sParsed2 = parseAndAssertStrictHtml(sRec2.latestHtml);
+		assert.notEqual(sParsed1.scriptNonce, sParsed2.scriptNonce);
+		assert.notEqual(sParsed1.cssNonce, sParsed2.cssNonce);
+
+		await privateApi.devTools.spawn(undefined, { location: "beside", pageId: "logging" }, false);
+		await privateApi.devTools.spawn(undefined, { location: "beside", pageId: "memory" }, false);
+		defer("Dispose DevTools panels", () => {
+			for (const id of ["logging", "memory"]) for (const p of [...(privateApi.devTools.devToolsEmbeddedViews[id] ?? [])]) p.dispose();
+		});
+		const eParsed1 = parseAndAssertStrictHtml(panels[0].latestHtml);
+		const eParsed2 = parseAndAssertStrictHtml(panels[1].latestHtml);
+		assert.notEqual(eParsed1.scriptNonce, eParsed2.scriptNonce);
+		assert.notEqual(eParsed1.cssNonce, eParsed2.cssNonce);
+
+		const legacy = privateApi.webViewsForTest.createLegacyPostMessageSidebar();
+		defer("Dispose legacy sidebar", () => legacy.dispose());
+		const lProvider = providers.get("dartFlutterSidebar");
+		assert.ok(lProvider);
+		const lRec = createRecorder();
+		await lProvider.resolveWebviewView(fakeView(lRec), { state: undefined }, fakeCancellationToken);
+		parseAndAssertStrictHtml(lRec.latestHtml);
+
+		const wpUrls = Promise.resolve({ authUrls: undefined, viewUrl: "http://127.0.0.1:9200/?x=</script><script>alert(1)</script>" });
+		const wpEmb = privateApi.webViewsForTest.createWidgetPreviewEmbeddedView(wpUrls, "WP");
+		const wpSide = privateApi.webViewsForTest.createWidgetPreviewSidebarView(wpUrls);
+		defer("Dispose Widget Preview", () => { wpEmb.dispose(); wpSide.dispose(); });
+		await wpUrls;
+		const wpProvider = providers.get("sidebarWidgetPreview");
+		assert.ok(wpProvider);
+		const wpSideRec = createRecorder();
+		await wpProvider.resolveWebviewView(fakeView(wpSideRec), { state: undefined }, fakeCancellationToken);
+
+		const wpEmbParsed = parseAndAssertStrictHtml(panels[2].latestHtml);
+		const wpSideParsed = parseAndAssertStrictHtml(wpSideRec.latestHtml);
+		assert.equal(wpEmbParsed.scriptContent.includes("</script>"), false);
+		assert.notEqual(wpEmbParsed.scriptNonce, wpSideParsed.scriptNonce);
+	});
+
+	it("handles SidebarDevTools placeholder, host tokens, frame source/origin checks, remote/cloud URLs, races, and restore", async () => {
+		const { providers } = stubWebviewApis();
+		assert.ok(privateApi.webViewsForTest);
+		const sidebar = privateApi.webViewsForTest.createSidebarDevTools(widgetInspectorPage);
+		defer("Dispose SidebarDevTools", () => sidebar.dispose());
+		const provider = providers.get("sidebarDevToolsInspector");
+		assert.ok(provider);
+		const rec = createRecorder();
+		await provider.resolveWebviewView(fakeView(rec), { state: undefined }, fakeCancellationToken);
+		await Promise.resolve();
+
+		const openInBrowser = sb.stub(privateApi.envUtils, "openInBrowser").resolves(true);
+		const harness = createHarness(rec.latestHtml, "devToolsFrame", { onPost: (m) => void rec.fireReceiveMessage(m) });
+		const hostToken = getHostToken(rec.postedMessages[0]);
+
+		// Initial unload renders plain-text placeholder without srcdoc and skips sendTheme.
+		await harness.dispatchMessage({ data: rec.postedMessages[0], origin: "vscode-webview://host", source: null });
+		assert.equal(harness.frame.src, "about:blank");
+		assert.equal(harness.frame.classList.contains("hidden"), true);
+		assert.equal(harness.messageContainer.classList.contains("hidden"), false);
+		assert.equal(harness.messageTitle.textContent, "Not Connected");
+		assert.equal(harness.messageBody.textContent, "Run a new debug session to connect");
+		harness.simulateThemeChange(true, "#ffffff");
+		assert.equal(harness.frame.contentWindow?.postMessage.called, false);
+
+		// Rejects unauthenticated, non-object, and non-http(s) host commands.
+		for (const bad of [null, "str", { command: "_dart-code.setUrls", urls: { viewUrl: "https://evil.example/" } }, { command: "_dart-code.setUrls", dartCodeHostToken: "bad", urls: { viewUrl: "https://evil.example/" } }, { command: "_dart-code.setUrls", dartCodeHostToken: hostToken, urls: { viewUrl: "javascript:alert(1)" } }])
+			await harness.dispatchMessage({ data: bad, origin: "https://evil.example", source: null });
+		assert.equal(harness.frame.src, "about:blank");
+
+		// Literal textContent on custom message.
+		await harness.dispatchMessage({ data: { command: "_dart-code.showMessage", dartCodeHostToken: hostToken, message: "<b>msg</b>", title: "<img src=x>" }, origin: "vscode-webview://host", source: null });
+		assert.equal(harness.messageTitle.textContent, "<img src=x>");
+		assert.equal(harness.messageBody.textContent, "<b>msg</b>");
+
+		// Local load + unload + reconnect on identical URL.
+		const localUrl = "http://127.0.0.1:9100/inspector?cacheBust=1";
+		await sidebar.setUrls({ authUrls: undefined, viewUrl: localUrl }, false);
+		await harness.dispatchMessage({ data: rec.postedMessages.at(-1), origin: "vscode-webview://host", source: null });
+		const loadedSrc = harness.frame.src;
+		assert.ok(loadedSrc.startsWith(localUrl));
+		assert.equal(harness.frame.classList.contains("hidden"), false);
+		assert.equal(harness.messageContainer.classList.contains("hidden"), true);
+
+		// Frame source/origin checks and non-string launchUrl payload guard.
+		await harness.dispatchMessage({ data: { command: "launchUrl", data: { url: "https://flutter.dev" } }, origin: "http://127.0.0.1:9100", source: { postMessage: sinon.spy(() => undefined) } });
+		await harness.dispatchMessage({ data: { command: "launchUrl", data: { url: "http://evil.example" } }, origin: "http://evil.example", source: harness.frame.contentWindow });
+		await harness.dispatchMessage({ data: { command: "launchUrl", data: { url: "https://flutter.dev" } }, origin: "null", source: harness.frame.contentWindow });
+		await harness.dispatchMessage({ data: { command: "launchUrl", data: { url: 123 } }, origin: "http://127.0.0.1:9100", source: harness.frame.contentWindow });
+		assert.equal(openInBrowser.called, false);
+
+		await harness.dispatchMessage({ data: { command: "launchUrl", data: { url: "https://flutter.dev/docs" } }, origin: "http://127.0.0.1:9100", source: harness.frame.contentWindow });
+		assert.equal(openInBrowser.calledOnceWithExactly("https://flutter.dev/docs"), true);
+
+		// Theme sync targets expectedFrameOrigin (never "*").
+		harness.simulateThemeChange(false, "#222222");
+		assert.equal(harness.frame.contentWindow?.postMessage.calledOnce, true);
+		assert.equal(harness.frame.contentWindow?.postMessage.firstCall.args[1], "http://127.0.0.1:9100");
+
+		// Unload clears frameUrl state, resets to about:blank, and reconnects on identical URL.
+		sidebar.unload();
+		await harness.dispatchMessage({ data: rec.postedMessages.at(-1), origin: "vscode-webview://host", source: null });
+		assert.equal(harness.frame.src, "about:blank");
+		const lastState = harness.savedStates.at(-1) as Record<string, { frameUrl?: unknown }>;
+		assert.equal(lastState[getStateKey(rec.latestHtml)].frameUrl, undefined);
+
+		await sidebar.setUrls({ authUrls: undefined, viewUrl: localUrl }, false);
+		await harness.dispatchMessage({ data: rec.postedMessages.at(-1), origin: "vscode-webview://host", source: null });
+		assert.equal(harness.frame.src, loadedSrc.replace("theme=light&backgroundColor=ffffff", "theme=dark&backgroundColor=222222"));
+		assert.equal(harness.frame.classList.contains("hidden"), false);
+		assert.equal(harness.messageContainer.classList.contains("hidden"), true);
+
+		// Refresh reloads active frame and is a no-op when unloaded.
+		let reloads = 0;
+		let currentSrc = harness.frame.src;
+		Object.defineProperty(harness.frame, "src", { get: () => currentSrc, set: (v: string) => { reloads++; currentSrc = v; } });
+		sidebar.reload();
+		await harness.dispatchMessage({ data: rec.postedMessages.at(-1), origin: "vscode-webview://host", source: null });
+		assert.equal(reloads, 1);
+		sidebar.unload();
+		await harness.dispatchMessage({ data: rec.postedMessages.at(-1), origin: "vscode-webview://host", source: null });
+		reloads = 0;
+		sidebar.reload();
+		await harness.dispatchMessage({ data: rec.postedMessages.at(-1), origin: "vscode-webview://host", source: null });
+		assert.equal(reloads, 0);
+
+		// IPv6 and non-Firebase WSL/SSH forwarding (authUrls dropped when MONOSPACE_ENV unset).
+		const asExternalUri = sb.stub(vs.env, "asExternalUri");
+		asExternalUri.callsFake((uri: vs.Uri) => Promise.resolve(uri));
+		await sidebar.setUrls({ authUrls: undefined, viewUrl: "http://[::1]:9100/inspector?c=1" }, false);
+		await harness.dispatchMessage({ data: rec.postedMessages.at(-1), origin: "vscode-webview://host", source: null });
+		assert.ok(harness.frame.src.startsWith("http://[::1]:9100/inspector"));
+		asExternalUri.callsFake((uri: vs.Uri) => Promise.resolve(vs.Uri.parse(`http://localhost:19100${uri.path}?${uri.query}`)));
+		await sidebar.setUrls({ authUrls: ["ws://127.0.0.1:54321/ws"], viewUrl: "http://127.0.0.1:9100/inspector?c=wsl" }, false);
+		await harness.dispatchMessage({ data: rec.postedMessages.at(-1), origin: "vscode-webview://host", source: null });
+		assert.equal(harness.authFrames.length, 0);
+		assert.ok(harness.frame.src.startsWith("http://localhost:19100/inspector"));
+
+		// Firebase Studio HTTPS mapping + CSS-hidden auth iframe + async unload race.
+		setFirebaseEnv();
+		asExternalUri.callsFake((uri: vs.Uri) => {
+			const port = uri.authority.split(":").pop() ?? "80";
+			return Promise.resolve(vs.Uri.parse(`https://${port}-firebase.cluster.cloudworkstations.dev${uri.path}?${uri.query}`));
+		});
+		const raceHarness = createHarness(rec.latestHtml, "devToolsFrame", { autoCompleteAuth: false, onPost: (m) => void rec.fireReceiveMessage(m) });
+		await sidebar.setUrls({ authUrls: ["wss://127.0.0.1:54321/ws"], viewUrl: "http://127.0.0.1:9100/inspector?c=fb" }, false);
+		const pendingLoad = raceHarness.dispatchMessage({ data: rec.postedMessages.at(-1), origin: "vscode-webview://host", source: null });
+		assert.equal(raceHarness.authFrames.length, 1);
+		assert.equal(raceHarness.authFrames[0].src, "https://54321-firebase.cluster.cloudworkstations.dev/");
+		assert.equal(raceHarness.authFrames[0].classList.contains("hidden"), true);
+		sidebar.unload();
+		await raceHarness.dispatchMessage({ data: rec.postedMessages.at(-1), origin: "vscode-webview://host", source: null });
+		raceHarness.authFrames[0].onload?.();
+		await pendingLoad;
+		assert.equal(raceHarness.frame.src, "about:blank");
+		assert.equal(raceHarness.messageContainer.classList.contains("hidden"), false);
+
+		// handleUrlAuth skips non-http(s) authUrls without creating an iframe.
+		await raceHarness.dispatchMessage({ data: { command: "_dart-code.setUrls", dartCodeHostToken: hostToken, urls: { authUrls: ["javascript:alert(1)"], viewUrl: "https://9100-firebase.cluster.cloudworkstations.dev/inspector?c=fb2" } }, origin: "vscode-webview://host", source: null });
+		assert.equal(raceHarness.authFrames.length, 1);
+		assert.ok(raceHarness.frame.src.startsWith("https://9100-firebase.cluster.cloudworkstations.dev/inspector?c=fb2"));
+
+		// Reverting to the currently loaded URL cancels any stale in-flight auth request.
+		const pendingSwitch = raceHarness.dispatchMessage({ data: { command: "_dart-code.setUrls", dartCodeHostToken: hostToken, urls: { authUrls: ["https://54321-firebase.cluster.cloudworkstations.dev/"], viewUrl: "https://9100-firebase.cluster.cloudworkstations.dev/inspector?c=fb3" } }, origin: "vscode-webview://host", source: null });
+		assert.equal(raceHarness.authFrames.length, 2);
+		await raceHarness.dispatchMessage({ data: { command: "_dart-code.setUrls", dartCodeHostToken: hostToken, urls: { authUrls: undefined, viewUrl: "https://9100-firebase.cluster.cloudworkstations.dev/inspector?c=fb2" } }, origin: "vscode-webview://host", source: null });
+		raceHarness.authFrames[1].onload?.();
+		await pendingSwitch;
+		assert.ok(raceHarness.frame.src.startsWith("https://9100-firebase.cluster.cloudworkstations.dev/inspector?c=fb2"));
+
+		// State restore on load validates http(s) origin.
+		const stateKey = getStateKey(rec.latestHtml);
+		const restored = createHarness(rec.latestHtml, "devToolsFrame", { initialState: { [stateKey]: { frameUrl: "https://restored.example:8443/inspector" } }, onPost: (m) => void rec.fireReceiveMessage(m) });
+		await restored.triggerLoad();
+		assert.equal(restored.frame.src, "https://restored.example:8443/inspector");
+		openInBrowser.resetHistory();
+		await restored.dispatchMessage({ data: { command: "launchUrl", data: { url: "https://dart.dev" } }, origin: "https://restored.example:8443", source: restored.frame.contentWindow });
+		assert.equal(openInBrowser.calledOnceWithExactly("https://dart.dev"), true);
+
+		const badRestored = createHarness(rec.latestHtml, "devToolsFrame", { initialState: { [stateKey]: { frameUrl: "javascript:alert(1)" } } });
+		await badRestored.triggerLoad();
+		assert.equal(badRestored.frame.src, "about:blank");
+	});
+
+	it("validates DevToolsEmbeddedView host tokens, frame source/origin for keydown/launchUrl/clipboard, focus, and theme", async () => {
+		const { panels } = stubWebviewApis();
+		const openInBrowser = sb.stub(privateApi.envUtils, "openInBrowser").resolves(true);
+		const session = startFakeDebugSession({ id: "embedded-test" });
+		privateApi.debugCommands.handleDebugSessionCustomEvent({ body: { vmServiceUri: "ws://127.0.0.1:222/ws" }, event: "dart.debuggerUris", session });
+		const dartSession = privateApi.debugSessions.find((s) => s.session.id === session.id);
+		assert.ok(dartSession?.vmServiceUri);
+
+		await privateApi.devTools.spawn(dartSession as typeof dartSession & { vmServiceUri: string }, { location: "beside", pageId: "logging" }, false);
+		defer("Dispose logging view", () => { for (const p of [...(privateApi.devTools.devToolsEmbeddedViews.logging ?? [])]) p.dispose(); });
+
+		const rec = panels[0];
+		const harness = createHarness(rec.latestHtml, "devToolsFrame", { onPost: (m) => void rec.fireReceiveMessage(m) });
+
+		// Rejects unauthenticated host command and frame messages before setUrls.
+		await harness.dispatchMessage({ data: { command: "setUrls", urls: { viewUrl: "https://evil.example/" } }, origin: "https://evil.example", source: null });
+		await harness.dispatchMessage({ data: { command: "clipboard-write", data: "x" }, origin: "http://127.0.0.1:9100", source: harness.frame.contentWindow });
+		assert.equal(harness.frame.src, "about:blank");
+		assert.equal(harness.clipboardWrites.length, 0);
+
+		await harness.dispatchMessage({ data: rec.postedMessages[0], origin: "vscode-webview://host", source: null });
+		assert.ok(harness.frame.src.startsWith("http://127.0.0.1:9100/logging?"));
+
+		// Rejects wrong source, wrong origin, and "null" origin; accepts valid frame events.
+		await harness.dispatchMessage({ data: { command: "clipboard-write", data: "bad" }, origin: "http://127.0.0.1:9100", source: { postMessage: sinon.spy(() => undefined) } });
+		await harness.dispatchMessage({ data: { command: "keydown", data: { code: "KeyP", ctrlKey: true } }, origin: "http://127.0.0.1:9999", source: harness.frame.contentWindow });
+		await harness.dispatchMessage({ data: { command: "keydown", data: { code: "KeyA", ctrlKey: true } }, origin: "http://127.0.0.1:9100", source: harness.frame.contentWindow });
+		assert.equal(harness.clipboardWrites.length, 0);
+		assert.equal(harness.keyboardEvents.length, 0);
+
+		await harness.dispatchMessage({ data: { command: "keydown", data: { code: "KeyP", ctrlKey: true } }, origin: "http://127.0.0.1:9100", source: harness.frame.contentWindow });
+		await harness.dispatchMessage({ data: { command: "clipboard-write", data: "ok" }, origin: "http://127.0.0.1:9100", source: harness.frame.contentWindow });
+		await harness.dispatchMessage({ data: { command: "launchUrl", data: { url: "https://dart.dev/tools" } }, origin: "http://127.0.0.1:9100", source: harness.frame.contentWindow });
+		assert.equal(harness.keyboardEvents.length, 1);
+		assert.deepStrictEqual(harness.clipboardWrites, ["ok"]);
+		assert.equal(openInBrowser.calledOnceWithExactly("https://dart.dev/tools"), true);
+
+		harness.dispatchWindowKeydown();
+		assert.equal(harness.frame.contentWindow?.focus.calledOnce, true);
+		harness.simulateThemeChange(true, "#ffffff");
+		assert.equal(harness.frame.contentWindow?.postMessage.firstCall.args[1], "http://127.0.0.1:9100");
+	});
+
+	it("authenticates FlutterPostMessageSidebar commands, strips host token for iframe, and gates DartApi", async () => {
+		const { providers } = stubWebviewApis();
+		assert.ok(privateApi.webViewsForTest);
+		const sidebar = privateApi.webViewsForTest.createLegacyPostMessageSidebar();
+		defer("Dispose legacy sidebar", () => sidebar.dispose());
+		const provider = providers.get("dartFlutterSidebar");
+		assert.ok(provider);
+
+		const rec = createRecorder();
+		await provider.resolveWebviewView(fakeView(rec), { state: undefined }, fakeCancellationToken);
+		const harness = createHarness(rec.latestHtml, "devToolsFrame", { onPost: (m) => void rec.fireReceiveMessage(m) });
+
+		await harness.dispatchMessage({ data: { command: "_dart-code.setUrl", url: "https://evil.example/" }, origin: "https://evil.example", source: null });
+		assert.equal(harness.frame.src, "about:blank");
+
+		await harness.dispatchMessage({ data: rec.postedMessages[0], origin: "vscode-webview://host", source: null });
+		assert.ok(harness.frame.src.startsWith("http://127.0.0.1:9100/vsCodeFlutterPanel?"));
+
+		await harness.dispatchMessage({ data: { id: 1, jsonrpc: "2.0", method: "vsCode.getCapabilities" }, origin: "http://127.0.0.1:9100", source: { postMessage: sinon.spy(() => undefined) } });
+		await harness.dispatchMessage({ data: { id: 2, jsonrpc: "2.0", method: "vsCode.getCapabilities" }, origin: "null", source: harness.frame.contentWindow });
+		assert.equal(harness.sentToExtension.length, 0);
+
+		await harness.dispatchMessage({ data: { id: 3, jsonrpc: "2.0", method: "vsCode.getCapabilities" }, origin: "http://127.0.0.1:9100", source: harness.frame.contentWindow });
+		assert.equal(rec.postedMessages.length, 2);
+		await harness.dispatchMessage({ data: rec.postedMessages[1], origin: "vscode-webview://host", source: null });
+		assert.ok(harness.frame.contentWindow);
+		assert.equal(harness.frame.contentWindow.postMessage.calledOnce, true);
+		const [forwarded, targetOrigin] = harness.frame.contentWindow.postMessage.firstCall.args;
+		assert.equal(targetOrigin, "http://127.0.0.1:9100");
+		assert.ok(forwarded && typeof forwarded === "object" && !("dartCodeHostToken" in forwarded));
+	});
+
+	it("authenticates WidgetPreview setUrls, scopes sendTheme, and validates state restore", async () => {
+		const { panels, providers } = stubWebviewApis();
+		assert.ok(privateApi.webViewsForTest);
+		const wpUrls = Promise.resolve({ authUrls: undefined, viewUrl: "https://9200-firebase.cluster.cloudworkstations.dev/" });
+		const wpEmb = privateApi.webViewsForTest.createWidgetPreviewEmbeddedView(wpUrls, "WP");
+		const wpSide = privateApi.webViewsForTest.createWidgetPreviewSidebarView(Promise.resolve({ authUrls: undefined, viewUrl: "http://127.0.0.1:9200/" }));
+		defer("Dispose Widget Preview", () => { wpEmb.dispose(); wpSide.dispose(); });
+		await wpUrls;
+
+		const embHarness = createHarness(panels[0].latestHtml, "widgetPreviewFrame");
+		await embHarness.triggerLoad();
+		assert.ok(embHarness.frame.src.startsWith("https://9200-firebase.cluster.cloudworkstations.dev/?theme="));
+
+		await embHarness.dispatchMessage({ data: { command: "setUrls", urls: { viewUrl: "https://evil.example/" } }, origin: "https://evil.example", source: null });
+		assert.ok(embHarness.frame.src.startsWith("https://9200-firebase.cluster.cloudworkstations.dev/"));
+
+		embHarness.simulateThemeChange(true, "#ffffff");
+		assert.equal(embHarness.frame.contentWindow?.postMessage.firstCall.args[1], "https://9200-firebase.cluster.cloudworkstations.dev");
+
+		const stateKey = getStateKey(panels[0].latestHtml);
+		const restored = createHarness(panels[0].latestHtml, "widgetPreviewFrame", { initialState: { [stateKey]: { frameUrl: "https://9200-firebase.cluster.cloudworkstations.dev/?theme=dark" } } });
+		await restored.triggerLoad();
+		assert.ok(restored.frame.src.startsWith("https://9200-firebase.cluster.cloudworkstations.dev/?theme=dark"));
+
+		const wpProvider = providers.get("sidebarWidgetPreview");
+		assert.ok(wpProvider);
+		const sideRec = createRecorder();
+		await wpProvider.resolveWebviewView(fakeView(sideRec), { state: undefined }, fakeCancellationToken);
+		const sideHarness = createHarness(sideRec.latestHtml, "widgetPreviewFrame");
+		await sideHarness.triggerLoad();
+		assert.ok(sideHarness.frame.src.startsWith("http://127.0.0.1:9200/?theme="));
+		await sideHarness.dispatchMessage({ data: { command: "setUrls", urls: { viewUrl: "https://evil.example/" } }, origin: "https://evil.example", source: null });
+		assert.ok(sideHarness.frame.src.startsWith("http://127.0.0.1:9200/?theme="));
+	});
+});
