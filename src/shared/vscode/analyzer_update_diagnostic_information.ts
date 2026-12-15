@@ -50,19 +50,12 @@ export class AnalyzerUpdateDiagnosticInformationFeature implements IAmDisposable
 		if (!this.isSupported)
 			return;
 
-		let affected = false;
-
-		for (const section of Object.keys(interestingSettings)) {
-			affected ||= e.affectsConfiguration(section, { languageId: "dart" });
-		}
-		if (workspace.workspaceFolders) {
-			for (let i = 0; i < (workspace.workspaceFolders?.length ?? 0); i++) {
-				const folder = workspace.workspaceFolders[i];
-				for (const section of Object.keys(interestingSettings)) {
-					affected ||= e.affectsConfiguration(section, { uri: folder.uri, languageId: "dart" });
-				}
-			}
-		}
+		const sections = Object.keys(interestingSettings);
+		const folders = workspace.workspaceFolders ?? [];
+		const affected = sections.some((section) =>
+			e.affectsConfiguration(section, { languageId: "dart" })
+			|| folders.some((folder) => e.affectsConfiguration(section, { uri: folder.uri, languageId: "dart" })),
+		);
 
 		if (affected)
 			await this.updateDiagnosticInformationIfSupported();
@@ -83,12 +76,13 @@ export class AnalyzerUpdateDiagnosticInformationFeature implements IAmDisposable
 		}
 	}
 
-	private getInterestingSettings(): unknown {
+	private getInterestingSettings(): Record<string, Record<string, unknown>> {
 		const results: Record<string, Record<string, unknown>> = {};
+		const settingEntries = Object.entries(interestingSettings);
 
-		for (const section of Object.keys(interestingSettings)) {
+		for (const [section, settings] of settingEntries) {
 			const c = workspace.getConfiguration(section, { languageId: "dart" });
-			for (const setting of interestingSettings[section]) {
+			for (const setting of settings) {
 				const v = c.get(setting);
 				if (v !== undefined) {
 					results.global ??= {};
@@ -96,21 +90,20 @@ export class AnalyzerUpdateDiagnosticInformationFeature implements IAmDisposable
 				}
 			}
 		}
-		if (workspace.workspaceFolders) {
-			for (let i = 0; i < (workspace.workspaceFolders?.length ?? 0); i++) {
-				const folder = workspace.workspaceFolders[i];
-				for (const section of Object.keys(interestingSettings)) {
-					const c = workspace.getConfiguration(section, { uri: folder.uri, languageId: "dart" });
-					for (const setting of interestingSettings[section]) {
-						const vs = c.inspect(setting);
-						const v = vs?.workspaceFolderLanguageValue ?? vs?.workspaceFolderValue;
-						const thisValueJson = JSON.stringify(v);
-						const globalValueJson = JSON.stringify(results.global[`${section}.${setting}`]);
-						const isDifferentToGlobal = thisValueJson !== globalValueJson;
-						if (v !== undefined && isDifferentToGlobal) {
-							results[`folder_${i}`] ??= {};
-							results[`folder_${i}`][`${section}.${setting}`] = v;
-						}
+
+		for (const [i, folder] of (workspace.workspaceFolders ?? []).entries()) {
+			for (const [section, settings] of settingEntries) {
+				const c = workspace.getConfiguration(section, { uri: folder.uri, languageId: "dart" });
+				for (const setting of settings) {
+					const vs = c.inspect(setting);
+					const v = vs?.workspaceFolderLanguageValue ?? vs?.workspaceFolderValue;
+					if (v === undefined)
+						continue;
+
+					const key = `${section}.${setting}`;
+					if (JSON.stringify(v) !== JSON.stringify(results.global?.[key])) {
+						results[`folder_${i}`] ??= {};
+						results[`folder_${i}`][key] = v;
 					}
 				}
 			}
