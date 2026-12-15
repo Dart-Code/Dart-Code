@@ -7,8 +7,8 @@ import { Device } from "../../../../../src/shared/flutter/daemon_interfaces";
 import { DartSdks, IAmDisposable, Logger } from "../../../../../src/shared/interfaces";
 import { ProcessExitCodes } from "../../../../../src/shared/processes";
 import { DartToolingDaemon } from "../../../../../src/shared/services/tooling_daemon";
-import { ActiveLocation, DtdError, EditorDebugSession, EditorDevice, EnablePlatformTypeParams, EventKind, HotReloadParams, HotRestartParams, NavigateToCodeParams, OpenDevToolsPageParams, SelectDeviceParams, Service, ServiceMethod, Stream, SuccessResult } from "../../../../../src/shared/services/tooling_daemon_services";
-import { disposeAll, nullToUndefined, PromiseCompleter } from "../../../../../src/shared/utils";
+import { ActiveLocation, DtdError, DtdErrorCode, EditorDebugSession, EditorDevice, EventKind, Service, ServiceMethod, Stream, SuccessResult } from "../../../../../src/shared/services/tooling_daemon_services";
+import { disposeAll, isValidAlphanumericIdentifier, nullToUndefined, PromiseCompleter } from "../../../../../src/shared/utils";
 import { forceWindowsDriveLetterToUppercaseInUriString, uriComparisonString } from "../../../../../src/shared/utils/fs";
 import { ANALYSIS_FILTERS } from "../../../../../src/shared/vscode/constants";
 import { FlutterDeviceManager } from "../../../../../src/shared/vscode/device_manager";
@@ -369,54 +369,25 @@ class EditorServices implements IAmDisposable {
 				...this.activeLocation,
 				type: "ActiveLocation",
 			})),
-			this.daemon.registerService(Service.Editor, "navigateToCode", undefined, async (params: NavigateToCodeParams) => this.navigateToCode(params)),
+			this.daemon.registerService(Service.Editor, "navigateToCode", undefined, (params: unknown) => this.navigateToCode(params)),
 			this.daemon.registerService(Service.Editor, "getDebugSessions", undefined, () => ({
 				debugSessions: debugSessions.map((d) => this.asDtdEditorDebugSession(d)),
 				type: "GetDebugSessionsResult",
 			})),
 			this.deviceManager
-				? this.daemon.registerService(Service.Editor, "selectDevice", undefined, async (params: SelectDeviceParams) => {
-					await this.deviceManager?.selectDeviceById(params.deviceId);
-					return { type: "Success" };
-				})
+				? this.daemon.registerService(Service.Editor, "selectDevice", undefined, (params: unknown) => this.selectDevice(params))
 				: undefined,
 			this.deviceManager
-				? this.daemon.registerService(Service.Editor, "enablePlatformType", undefined, async (params: EnablePlatformTypeParams) => {
-					await this.deviceManager?.enablePlatformType(params.platformType, undefined);
-					return { type: "Success" };
-				})
+				? this.daemon.registerService(Service.Editor, "enablePlatformType", undefined, (params: unknown) => this.enablePlatformType(params))
 				: undefined,
-			this.daemon.registerService(Service.Editor, "hotReload", undefined, async (params: HotReloadParams) => {
-				const session = debugSessions.find((s) => s.session.id === params.debugSessionId);
-				if (session)
-					await session.session.customRequest("hotReload", { reason: restartReasonManual });
-				return { type: "Success" };
-			}),
-			this.daemon.registerService(Service.Editor, "hotRestart", undefined, async (params: HotRestartParams) => {
-				const session = debugSessions.find((s) => s.session.id === params.debugSessionId);
-				if (session)
-					await session.session.customRequest("hotRestart", { reason: restartReasonManual });
-				return { type: "Success" };
-			}),
+			this.daemon.registerService(Service.Editor, "hotReload", undefined, (params: unknown) => this.hotReloadOrRestart("hotReload", params)),
+			this.daemon.registerService(Service.Editor, "hotRestart", undefined, (params: unknown) => this.hotReloadOrRestart("hotRestart", params)),
 			this.daemon.registerService(
 				Service.Editor, "openDevToolsPage",
 				{
 					supportsForceExternal: true,
 				},
-				async (params: OpenDevToolsPageParams) => {
-					const location: DevToolsLocation | undefined = params.forceExternal ? "external" : undefined;
-					await commands.executeCommand(
-						"dart.openDevTools",
-						{
-							commandSource: CommandSource.dtdServiceRequest,
-							debugSessionId: params.debugSessionId,
-							location,
-							pageId: params.page,
-							prefersDebugSession: params.prefersDebugSession,
-							requiresDebugSession: params.requiresDebugSession,
-						});
-					return { type: "Success" };
-				},
+				(params: unknown) => this.openDevToolsPage(params),
 			),
 		]);
 	}
@@ -426,13 +397,127 @@ class EditorServices implements IAmDisposable {
 		disposeAll(this.disposables);
 	}
 
-	private async navigateToCode(params: NavigateToCodeParams): Promise<SuccessResult> {
-		const uri = Uri.parse(params.uri);
-		if (uri.scheme !== "file") {
-			throw new DtdError(144, `Unsupported URI scheme: ${uri.scheme}`);
-		}
+	/**
+	 * Validates that incoming JSON-RPC params are a non-null, non-array object.
+	 */
+	private asParamsObject(params: unknown, allowOmitted = false): object {
+		if (allowOmitted && (params === undefined || params === null))
+			return {};
+		if (!params || typeof params !== "object" || Array.isArray(params))
+			throw new DtdError(DtdErrorCode.invalidParams, "Invalid params: expected a parameter object.");
+		return params;
+	}
 
-		await commands.executeCommand("_dart.jumpToLineColInUri", uri, params.line, params.column);
+	/**
+	 * Reads an own property from a validated parameter object.
+	 */
+	private getParamValue(params: object, name: string): unknown {
+		return Object.hasOwn(params, name) ? Reflect.get(params, name) : undefined;
+	}
+
+	/**
+	 * Reads an optional typed parameter, normalizing `null` to `undefined`.
+	 */
+	private getOptionalValue<T>(params: object, name: string, isExpectedType: (value: unknown) => value is T, expectedDescription: string): T | undefined {
+		const value = this.getParamValue(params, name);
+		if (value === undefined || value === null)
+			return undefined;
+		if (!isExpectedType(value))
+			throw new DtdError(DtdErrorCode.invalidParams, `Invalid '${name}' parameter: ${expectedDescription}.`);
+		return value;
+	}
+
+	/**
+	 * Reads an optional identifier parameter, preserving `undefined` and `null` while rejecting invalid values.
+	 */
+	private getOptionalIdentifier(params: object, name: string): string | null | undefined {
+		const value = this.getParamValue(params, name);
+		if (value !== undefined && value !== null && !isValidAlphanumericIdentifier(value))
+			throw new DtdError(DtdErrorCode.invalidParams, `Invalid '${name}' parameter: must be a non-empty identifier starting with an alphanumeric character and containing only letters, digits, underscores, or hyphens.`);
+		return value;
+	}
+
+	/**
+	 * Reads a required identifier parameter.
+	 */
+	private getRequiredIdentifier(params: object, name: string): string {
+		const value = this.getOptionalIdentifier(params, name);
+		if (value === undefined || value === null)
+			throw new DtdError(DtdErrorCode.invalidParams, `Invalid '${name}' parameter: expected a non-empty identifier.`);
+		return value;
+	}
+
+	/**
+	 * Reads a required non-empty string parameter.
+	 */
+	private getRequiredNonEmptyString(params: object, name: string): string {
+		const value = this.getOptionalValue(params, name, isString, "expected a non-empty string");
+		if (!value)
+			throw new DtdError(DtdErrorCode.invalidParams, `Invalid '${name}' parameter: expected a non-empty string.`);
+		return value;
+	}
+
+	private async selectDevice(params: unknown): Promise<SuccessResult> {
+		const paramsObj = this.asParamsObject(params, true);
+		const deviceId = this.getOptionalValue(paramsObj, "deviceId", isString, "expected a string");
+		await this.deviceManager?.selectDeviceById(deviceId);
+		return { type: "Success" };
+	}
+
+	private async enablePlatformType(params: unknown): Promise<SuccessResult> {
+		const paramsObj = this.asParamsObject(params);
+		const platformType = this.getRequiredIdentifier(paramsObj, "platformType");
+		await this.deviceManager?.enablePlatformType(platformType, undefined);
+		return { type: "Success" };
+	}
+
+	private async hotReloadOrRestart(command: "hotReload" | "hotRestart", params: unknown): Promise<SuccessResult> {
+		const paramsObj = this.asParamsObject(params);
+		const debugSessionId = this.getRequiredNonEmptyString(paramsObj, "debugSessionId");
+		const session = debugSessions.find((s) => s.session.id === debugSessionId);
+		if (session)
+			await session.session.customRequest(command, { reason: restartReasonManual });
+		return { type: "Success" };
+	}
+
+	private async openDevToolsPage(params: unknown): Promise<SuccessResult> {
+		const paramsObj = this.asParamsObject(params, true);
+		const debugSessionId = this.getOptionalValue(paramsObj, "debugSessionId", isString, "expected a string");
+		const page = this.getOptionalIdentifier(paramsObj, "page");
+		const forceExternal = this.getOptionalValue(paramsObj, "forceExternal", isBoolean, "expected a boolean");
+		const requiresDebugSession = this.getOptionalValue(paramsObj, "requiresDebugSession", isBoolean, "expected a boolean");
+		const prefersDebugSession = this.getOptionalValue(paramsObj, "prefersDebugSession", isBoolean, "expected a boolean");
+
+		const location: DevToolsLocation | undefined = forceExternal ? "external" : undefined;
+		await commands.executeCommand(
+			"dart.openDevTools",
+			{
+				commandSource: CommandSource.dtdServiceRequest,
+				debugSessionId,
+				location,
+				pageId: page,
+				prefersDebugSession,
+				requiresDebugSession,
+			});
+		return { type: "Success" };
+	}
+
+	private async navigateToCode(params: unknown): Promise<SuccessResult> {
+		const paramsObj = this.asParamsObject(params);
+		const uriString = this.getRequiredNonEmptyString(paramsObj, "uri");
+		const line = this.getOptionalValue(paramsObj, "line", isNonNegativeInteger, "expected a non-negative integer");
+		const column = this.getOptionalValue(paramsObj, "column", isNonNegativeInteger, "expected a non-negative integer");
+
+		let uri: Uri;
+		try {
+			uri = Uri.parse(uriString, true);
+		} catch {
+			throw new DtdError(DtdErrorCode.invalidParams, "Invalid 'uri' parameter: expected a valid URI.");
+		}
+		if (uri.scheme !== "file")
+			throw new DtdError(DtdErrorCode.unsupportedUriScheme, `Unsupported URI scheme: ${uri.scheme}`);
+
+		await commands.executeCommand("_dart.jumpToLineColInUri", uri, line, column);
 
 		return { type: "Success" };
 	}
@@ -463,4 +548,16 @@ class EditorServices implements IAmDisposable {
 			vmServiceUri: session.vmServiceUri,
 		};
 	}
+}
+
+function isString(value: unknown): value is string {
+	return typeof value === "string";
+}
+
+function isBoolean(value: unknown): value is boolean {
+	return typeof value === "boolean";
+}
+
+function isNonNegativeInteger(value: unknown): value is number {
+	return typeof value === "number" && Number.isInteger(value) && value >= 0;
 }

@@ -4,7 +4,7 @@ import * as path from "path";
 import * as vs from "vscode";
 import { applyColor, faint } from "../../../extensions/dart/src/debug/colors";
 import { isLinux, isWin, isWSL } from "../../shared/constants";
-import { escapeDartString, generateTestNameFromFileName, isDartSdkFromFlutter, pubVersionIsAtLeast, versionIsAtLeast } from "../../shared/utils";
+import { escapeDartString, generateTestNameFromFileName, isDartSdkFromFlutter, isValidAlphanumericIdentifier, pubVersionIsAtLeast, versionIsAtLeast } from "../../shared/utils";
 import { arrayContainsArray } from "../../shared/utils/array";
 import { fsPath, homeRelativePath, isWithinPath, isWithinPathOrEqual } from "../../shared/utils/fs";
 import { hasTestFilter } from "../../shared/utils/test";
@@ -319,5 +319,17 @@ describe("hasTestFilter", () => {
 			["-n", "--"],
 		])
 			assert.equal(hasTestFilter(args), true, `Expected true for ${JSON.stringify(args)}`);
+	});
+});
+
+describe("isValidAlphanumericIdentifier", () => {
+	it("accepts valid identifiers", () => {
+		for (const valid of ["android", "macos", "fuchsia", "custom-embedder_1", "inspector", "cpu-profiler", "deep-links", "provider_ext", "home2", "MyPage_1-beta"])
+			assert.equal(isValidAlphanumericIdentifier(valid), true, `Expected true for ${JSON.stringify(valid)}`);
+	});
+
+	it("rejects invalid values", () => {
+		for (const invalid of ["", "-h", "--version", "_internal", "a b", "a\tb", "a\n", "a\r\n", "a;id", "a&echo", "a|cat", "a\"b", "a'b", "../a", "a/b", "a\\b", "a.b", "a?x=1", "a#frag", undefined, null, 123, true, {}, []])
+			assert.equal(isValidAlphanumericIdentifier(invalid), false, `Expected false for ${JSON.stringify(invalid)}`);
 	});
 });

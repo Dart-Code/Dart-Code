@@ -5,7 +5,7 @@ import * as f from "../flutter/daemon_interfaces";
 import { CustomEmulator, CustomEmulatorDefinition, Emulator, EmulatorCreator, FlutterCreateCommandArgs, IAmDisposable, IFlutterDaemon, Logger, PlatformEnabler } from "../interfaces";
 import { logProcess } from "../logging";
 import { safeSpawn } from "../processes";
-import { disposeAll, flatMap, notNullOrUndefined, uniq, withTimeout } from "../utils";
+import { disposeAll, flatMap, isValidAlphanumericIdentifier, notNullOrUndefined, uniq, withTimeout } from "../utils";
 import { unique } from "../utils/array";
 import { resolveTildePaths } from "../utils/fs";
 import { getAllProjectFolders } from "../vscode/utils";
@@ -285,7 +285,13 @@ export class FlutterDeviceManager implements IAmDisposable {
 		return true;
 	}
 
+	/**
+	 * Enables the specified platform globally if needed and scaffolds support in the workspace or package.
+	 */
 	public async enablePlatformType(platformType: string, packageRoot: string | undefined): Promise<boolean> {
+		if (!isValidAlphanumericIdentifier(platformType))
+			throw new Error("Invalid 'platformType' parameter: must be a non-empty identifier starting with an alphanumeric character and containing only letters, digits, underscores, or hyphens.");
+
 		const platformNeedsGloballyEnabling = await this.daemon.checkIfPlatformGloballyDisabled(platformType);
 		if (platformNeedsGloballyEnabling)
 			await this.daemon.enablePlatformGlobally(platformType);

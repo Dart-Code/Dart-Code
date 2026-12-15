@@ -1,15 +1,18 @@
 import { strict as assert } from "assert";
 import * as net from "net";
+import * as sinon from "sinon";
 import * as vs from "vscode";
 import * as ws from "ws";
-import { ExtensionRestartReason, isWin } from "../../../shared/constants";
+import { CommandSource, ExtensionRestartReason, isWin, restartReasonManual } from "../../../shared/constants";
+import { DebuggerType } from "../../../shared/enums";
 import { LogMessage } from "../../../shared/interfaces";
 import { DartToolingDaemon } from "../../../shared/services/tooling_daemon";
-import { ActiveLocation, ActiveLocationChangedEvent, DtdResult, EventKind, Service, ServiceMethod, Stream } from "../../../shared/services/tooling_daemon_services";
+import { ActiveLocation, ActiveLocationChangedEvent, DtdErrorCode, DtdResult, EventKind, Service, ServiceMethod, Stream } from "../../../shared/services/tooling_daemon_services";
 import { PromiseCompleter } from "../../../shared/utils";
 import { fsPath } from "../../../shared/utils/fs";
 import { waitFor } from "../../../shared/utils/promises";
 import { getActiveRealFileEditor } from "../../../shared/vscode/editors";
+import { startFakeDebugSession } from "../../debug_helpers";
 import { activate, closeAllOpenFiles, defer, delay, flutterHelloWorldMainFile, helloWorldMainFile, openFile, privateApi, sb, setConfigForTest, waitForResult } from "../../helpers";
 
 // These are basic tests for DTD. There are also some tests in `../dart_debug`.
@@ -114,14 +117,205 @@ describe("dart tooling daemon", () => {
 		const daemon = privateApi.toolingDaemon;
 		assert.ok(daemon);
 		await daemon.connected;
-
-		await assert.rejects(
-			daemon.callMethod(ServiceMethod.editorNavigateToCode, { uri: "https://dart.dev" }),
-			(e: unknown) => {
-				const error = e as { code?: number } | undefined;
-				return error?.code === 144;
-			},
+		await waitForResult(
+			() => daemon.registeredServiceMethods.has(ServiceMethod.editorNavigateToCode),
+			"Editor.navigateToCode was not registered",
 		);
+
+		for (const uri of ["https://dart.dev", "package:foo/bar.dart", "vscode-remote://ssh-remote+host/workspace/main.dart", "C:\\Users\\test\\main.dart"]) {
+			await assert.rejects(
+				daemon.callMethod(ServiceMethod.editorNavigateToCode, { uri }),
+				(e: unknown) => {
+					const error = e as { code?: number } | undefined;
+					return error?.code === DtdErrorCode.unsupportedUriScheme;
+				},
+			);
+		}
+	});
+
+	it("should validate parameters in Editor.navigateToCode and support Windows/WSL file URIs", async () => {
+		const daemon = privateApi.toolingDaemon;
+		assert.ok(daemon);
+		await daemon.connected;
+		await waitForResult(
+			() => daemon.registeredServiceMethods.has(ServiceMethod.editorNavigateToCode),
+			"Editor.navigateToCode was not registered",
+		);
+
+		const executeCommandStub = sb.stub(vs.commands, "executeCommand").callThrough();
+		const jumpStub = executeCommandStub.withArgs("_dart.jumpToLineColInUri").resolves();
+
+		for (const uri of [
+			"file:///C:/Users/test/app/lib/main.dart",
+			"file:///c%3A/Users/test/app/lib/main.dart",
+			"file://wsl%24/Ubuntu/home/user/app/lib/main.dart",
+			"file://wsl.localhost/Ubuntu/home/user/app/lib/main.dart",
+		]) {
+			jumpStub.resetHistory();
+			assert.deepStrictEqual(
+				await daemon.callMethod(ServiceMethod.editorNavigateToCode, { column: null, line: null, uri }),
+				{ type: "Success" },
+			);
+			assert.equal(jumpStub.calledOnce, true);
+			const passedUri = jumpStub.firstCall.args[1] as vs.Uri;
+			assert.equal(passedUri.scheme, "file");
+			assert.equal(jumpStub.firstCall.args[2], undefined);
+			assert.equal(jumpStub.firstCall.args[3], undefined);
+		}
+
+		// Explicit 0 values for line/column are accepted as non-negative integers.
+		jumpStub.resetHistory();
+		assert.deepStrictEqual(
+			await daemon.callMethod(ServiceMethod.editorNavigateToCode, { column: 0, line: 0, uri: helloWorldMainFile.toString() }),
+			{ type: "Success" },
+		);
+		assert.equal(jumpStub.calledOnce, true);
+
+		jumpStub.resetHistory();
+		for (const invalidParams of [
+			undefined,
+			["file:///foo/bar.dart"],
+			{},
+			{ uri: undefined },
+			{ uri: null },
+			{ uri: "" },
+			{ uri: 123 },
+			{ uri: "/home/user/main.dart" },
+			{ uri: "://bad" },
+			{ line: "5", uri: helloWorldMainFile.toString() },
+			{ line: -1, uri: helloWorldMainFile.toString() },
+			{ line: 1.5, uri: helloWorldMainFile.toString() },
+			{ column: "1", uri: helloWorldMainFile.toString() },
+			{ column: -1, uri: helloWorldMainFile.toString() },
+			{ column: 2.5, uri: helloWorldMainFile.toString() },
+		]) {
+			await assertDtdInvalidParams(daemon.callMethod(ServiceMethod.editorNavigateToCode, invalidParams));
+		}
+
+		assert.equal(jumpStub.called, false);
+	});
+
+	it("should validate page and optional parameters in Editor.openDevToolsPage", async () => {
+		const daemon = privateApi.toolingDaemon;
+		assert.ok(daemon);
+		await daemon.connected;
+		await waitForResult(
+			() => daemon.registeredServiceMethods.has(ServiceMethod.editorOpenDevToolsPage),
+			"Editor.openDevToolsPage was not registered",
+		);
+
+		const executeCommandStub = sb.stub(vs.commands, "executeCommand").callThrough();
+		const openDevToolsStub = executeCommandStub.withArgs("dart.openDevTools").resolves();
+
+		for (const validPage of ["inspector", "cpu-profiler", "provider_ext"]) {
+			openDevToolsStub.resetHistory();
+			assert.deepStrictEqual(
+				await daemon.callMethod(ServiceMethod.editorOpenDevToolsPage, { page: validPage }),
+				{ type: "Success" },
+			);
+			assert.equal(openDevToolsStub.calledOnceWithExactly("dart.openDevTools", {
+				commandSource: CommandSource.dtdServiceRequest,
+				debugSessionId: undefined,
+				location: undefined,
+				pageId: validPage,
+				prefersDebugSession: undefined,
+				requiresDebugSession: undefined,
+			}), true);
+		}
+
+		// Omitted params, omitted page, and null page should keep working.
+		for (const [params, expectedPageId] of [
+			[undefined, undefined],
+			[{}, undefined],
+			[{ page: undefined }, undefined],
+			[{ page: null }, null],
+		] as Array<[unknown, string | null | undefined]>) {
+			openDevToolsStub.resetHistory();
+			assert.deepStrictEqual(
+				await daemon.callMethod(ServiceMethod.editorOpenDevToolsPage, params),
+				{ type: "Success" },
+			);
+			assert.equal(openDevToolsStub.calledOnceWithExactly("dart.openDevTools", {
+				commandSource: CommandSource.dtdServiceRequest,
+				debugSessionId: undefined,
+				location: undefined,
+				pageId: expectedPageId,
+				prefersDebugSession: undefined,
+				requiresDebugSession: undefined,
+			}), true);
+		}
+
+		// Nullable optional flags/session IDs normalize null to undefined, while forceExternal maps to "external".
+		openDevToolsStub.resetHistory();
+		assert.deepStrictEqual(
+			await daemon.callMethod(ServiceMethod.editorOpenDevToolsPage, {
+				debugSessionId: null,
+				forceExternal: true,
+				page: "provider_ext",
+				prefersDebugSession: null,
+				requiresDebugSession: null,
+			}),
+			{ type: "Success" },
+		);
+		assert.equal(openDevToolsStub.calledOnceWithExactly("dart.openDevTools", {
+			commandSource: CommandSource.dtdServiceRequest,
+			debugSessionId: undefined,
+			location: "external",
+			pageId: "provider_ext",
+			prefersDebugSession: undefined,
+			requiresDebugSession: undefined,
+		}), true);
+
+		openDevToolsStub.resetHistory();
+		const invalidParamsList: unknown[] = [["inspector"], { page: "" }, { page: "../inspector" }, { page: "inspector?foo=bar" }, { page: 123 }, { debugSessionId: 123 }, { forceExternal: "true" }, { requiresDebugSession: "false" }, { prefersDebugSession: 1 }];
+
+		for (const invalidParams of invalidParamsList)
+			await assertDtdInvalidParams(daemon.callMethod(ServiceMethod.editorOpenDevToolsPage, invalidParams));
+
+		assert.equal(openDevToolsStub.called, false);
+	});
+
+	it("should validate parameters in Editor.hotReload and Editor.hotRestart", async () => {
+		const daemon = privateApi.toolingDaemon;
+		assert.ok(daemon);
+		await daemon.connected;
+		await waitForResult(
+			() => daemon.registeredServiceMethods.has(ServiceMethod.editorHotReload)
+				&& daemon.registeredServiceMethods.has(ServiceMethod.editorHotRestart),
+			"Editor.hotReload/hotRestart were not registered",
+		);
+
+		const session = startFakeDebugSession({ debuggerType: DebuggerType.Dart, id: "dtd-hot-reload-session" });
+		const customRequestSpy = sb.spy(session, "customRequest");
+
+		assert.deepStrictEqual(
+			await daemon.callMethod(ServiceMethod.editorHotReload, { debugSessionId: session.id }),
+			{ type: "Success" },
+		);
+		assert.equal(customRequestSpy.calledOnceWithExactly("hotReload", sinon.match({ reason: restartReasonManual })), true);
+
+		customRequestSpy.resetHistory();
+		assert.deepStrictEqual(
+			await daemon.callMethod(ServiceMethod.editorHotRestart, { debugSessionId: session.id }),
+			{ type: "Success" },
+		);
+		assert.equal(customRequestSpy.calledOnceWithExactly("hotRestart", sinon.match({ reason: restartReasonManual })), true);
+
+		// A valid string ID that does not match an active session still succeeds safely.
+		customRequestSpy.resetHistory();
+		assert.deepStrictEqual(
+			await daemon.callMethod(ServiceMethod.editorHotReload, { debugSessionId: "non-existent-session" }),
+			{ type: "Success" },
+		);
+		assert.equal(customRequestSpy.called, false);
+
+		for (const method of [ServiceMethod.editorHotReload, ServiceMethod.editorHotRestart]) {
+			for (const invalidParams of [undefined, ["session-id"], {}, { debugSessionId: "" }, { debugSessionId: 123 }]) {
+				await assertDtdInvalidParams(daemon.callMethod(method, invalidParams));
+			}
+		}
+
+		assert.equal(customRequestSpy.called, false);
 	});
 
 	it("should expose LSP methods via the analyzer", async function () {
@@ -564,6 +758,16 @@ function simplify(e: ActiveLocation) {
 		filePath: fsPath(vs.Uri.parse(e.textDocument!.uri)),
 		selections: e.selections
 	};
+}
+
+async function assertDtdInvalidParams(promise: Promise<unknown>, pattern = /Invalid/) {
+	await assert.rejects(
+		promise,
+		(e: unknown) => {
+			const error = e as { code?: number; message?: string } | undefined;
+			return error?.code === DtdErrorCode.invalidParams && typeof error.message === "string" && pattern.test(error.message);
+		},
+	);
 }
 
 class TestDartToolingDaemon extends DartToolingDaemon {
