@@ -1,10 +1,11 @@
 import { DebugProtocol } from "@vscode/debugprotocol";
 import { Test } from "mocha";
-import { DebuggerType } from "../shared/enums";
+import { DebuggerType, LogCategory } from "../shared/enums";
+import { withTimeout } from "../shared/utils";
 import { DartDebugClient } from "./dart_debug_client";
 import { IPartialLocation } from "./debug_client_ms";
 import { createDebugClient, startDebugger, terminateAndCleanupDebugClient, waitAllThrowIfTerminates } from "./debug_helpers";
-import { delay } from "./helpers";
+import { delay, logger } from "./helpers";
 
 /**
  * Configuration options for {@link SharedDebugSession}.
@@ -62,9 +63,11 @@ export interface SharedDebugSessionOptions {
  *
  * The session launches lazily on the first shared test, resets state between passing tests by
  * removing test-added listeners, clearing breakpoints, and resuming (plus awaiting any pending
- * reload), and discards the session (running `dc.stop()` and `afterTerminate`) whenever a test
- * fails, hits an intermediate Mocha retry (`state === undefined`), terminates unexpectedly, or
- * errors during cleanup.
+ * reload, bounded by {@link cleanupTimeoutSeconds}), skips resetting and terminates cleanly after
+ * the final runnable test in the suite, and discards the session (running `dc.stop()` and
+ * `afterTerminate`) whenever a test fails, hits an intermediate Mocha retry (`state === undefined`),
+ * terminates unexpectedly, or times out/errors during cleanup (logging a warning so subsequent
+ * tests start from a fresh session instead of failing in `afterEach`).
  */
 export class SharedDebugSession {
 	/**
@@ -103,6 +106,7 @@ export class SharedDebugSession {
 		"terminateRequest",
 	]);
 
+	private static readonly cleanupTimeoutSeconds = 30;
 	private static readonly reloadDelayMs = 500;
 
 	/** Nested `"shared session"` Mocha suite holding all tests registered via {@link it}. */
@@ -128,10 +132,10 @@ export class SharedDebugSession {
 	 * @param options Session launch, readiness, and teardown configuration.
 	 */
 	constructor(private readonly options: SharedDebugSessionOptions) {
-		const cleanup = (testState?: Mocha.Test["state"]) => this.cleanupAfterTest(testState);
+		const cleanup = (currentTest?: Test) => this.cleanupAfterTest(currentTest);
 		this.suite = describe("shared session", () => {
 			afterEach("clean up shared debug session", function () {
-				return cleanup(this.currentTest?.state);
+				return cleanup(this.currentTest);
 			});
 			after("terminate shared debug session", () => this.discard("passed"));
 		});
@@ -514,54 +518,98 @@ export class SharedDebugSession {
 	}
 
 	/**
-	 * Restores the shared session to a clean unpaused state after a passing/skipped test (removing
-	 * leftover test listeners, clearing breakpoints, resuming, and awaiting pending reloads), or discards
-	 * the session on failure, intermediate Mocha retries, or cleanup errors.
+	 * Returns whether any runnable (non-pending) tests remain in {@link suite} after `currentTest`.
 	 *
-	 * @param testState Mocha's `this.currentTest?.state` in `afterEach`.
+	 * @param currentTest Completed Mocha test from `afterEach`.
+	 * @returns `true` if another non-pending test follows (or `currentTest` cannot be located).
 	 */
-	private async cleanupAfterTest(testState?: Mocha.Test["state"]): Promise<void> {
+	private hasRemainingTests(currentTest?: Test): boolean {
+		if (!currentTest)
+			return true;
+		let index = this.suite.tests.indexOf(currentTest);
+		if (index === -1) {
+			// Mocha clones Test on retries and links back to the original suite test via retriedTest().
+			const retriedTest = (currentTest as Test & { retriedTest?: () => Test | undefined }).retriedTest?.();
+			if (retriedTest)
+				index = this.suite.tests.indexOf(retriedTest);
+		}
+		if (index === -1)
+			return true;
+		return this.suite.tests.slice(index + 1).some((test) => !test.isPending());
+	}
+
+	/**
+	 * Clears tracked breakpoints, resumes if paused, and awaits any in-flight reload so the shared
+	 * session is clean for the next test.
+	 *
+	 * @param client Raw shared debug client to reset.
+	 */
+	private async resetForNextTest(client: DartDebugClient): Promise<void> {
+		if (this.breakpointFiles.size > 0) {
+			const paths = [...this.breakpointFiles];
+			this.breakpointFiles.clear();
+			await waitAllThrowIfTerminates(
+				client,
+				...paths.map((filePath) => client.setBreakpointsRequest({ breakpoints: [], source: { path: filePath } })),
+			);
+			// Bail out if cleanup timed out and discarded/replaced this client while waiting.
+			if (this.client !== client)
+				return;
+		}
+
+		const reload = this.pendingReload;
+		this.pendingReload = undefined;
+		const wasPaused = this.isPaused;
+		this.isPaused = false;
+		if (wasPaused || reload) {
+			await waitAllThrowIfTerminates(
+				client,
+				...(wasPaused ? [client.resume()] : []),
+				...(reload ? [reload] : []),
+			);
+		}
+	}
+
+	/**
+	 * Restores the shared session to a clean unpaused state between passing/skipped tests (removing
+	 * leftover test listeners, clearing breakpoints, resuming, and awaiting pending reloads within
+	 * {@link cleanupTimeoutSeconds}), skips resetting and terminates cleanly after the final runnable test,
+	 * and discards the session with a warning if resetting times out or errors so subsequent tests
+	 * start with a fresh session instead of failing in `afterEach`.
+	 *
+	 * @param currentTest Mocha's `this.currentTest` in `afterEach`.
+	 */
+	private async cleanupAfterTest(currentTest?: Test): Promise<void> {
 		if (!this.client)
 			return;
 
 		const client = this.client;
 		this.removeTestListeners(client);
 
+		const testState = currentTest?.state;
 		// Treat anything other than passed/pending (including undefined on Mocha retries) as a failure.
 		if (testState !== "passed" && testState !== "pending") {
 			await this.discard("failed");
 			return;
 		}
 
-		if (client.hasTerminated) {
+		if (client.hasTerminated || !this.hasRemainingTests(currentTest)) {
 			await this.discard("passed");
 			return;
 		}
 
 		try {
-			if (this.breakpointFiles.size > 0) {
-				const paths = [...this.breakpointFiles];
-				this.breakpointFiles.clear();
-				await waitAllThrowIfTerminates(
-					client,
-					...paths.map((filePath) => client.setBreakpointsRequest({ breakpoints: [], source: { path: filePath } })),
-				);
-			}
-
-			const reload = this.pendingReload;
-			this.pendingReload = undefined;
-			const wasPaused = this.isPaused;
-			this.isPaused = false;
-			if (wasPaused || reload) {
-				await waitAllThrowIfTerminates(
-					client,
-					...(wasPaused ? [client.resume()] : []),
-					...(reload ? [reload] : []),
-				);
-			}
+			await withTimeout(
+				this.resetForNextTest(client),
+				"Timed out resetting shared debug session",
+				SharedDebugSession.cleanupTimeoutSeconds,
+			);
 		} catch (error) {
+			logger.warn(
+				`Failed to reset shared debug session after "${currentTest?.title ?? "test"}"; discarding session: ${String(error)}`,
+				LogCategory.CI,
+			);
 			await this.discard("failed");
-			throw error;
 		}
 	}
 }
