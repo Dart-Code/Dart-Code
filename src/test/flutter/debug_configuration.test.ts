@@ -1,4 +1,5 @@
 import { strict as assert } from "assert";
+import * as fs from "fs";
 import * as path from "path";
 import * as sinon from "sinon";
 import * as vs from "vscode";
@@ -6,7 +7,7 @@ import { DebuggerType, VmServiceExtension } from "../../shared/enums";
 import { TestSource } from "../../shared/test/test_model";
 import { fsPath } from "../../shared/utils/fs";
 import { flutterTestDeviceId, startFakeDebugSession } from "../debug_helpers";
-import { activate, clearTestTree, defer, ensureArrayContainsArray, flutterHelloWorldFolder, flutterHelloWorldMainFile, flutterIntegrationTestFile, flutterTestDriverTestFile, flutterTestMainFile, flutterTestSelective1File, flutterTestSelective2File, getAttachConfiguration, getResolvedDebugConfiguration, privateApi, sb, setConfigForTest } from "../helpers";
+import { activate, clearTestTree, defer, ensureArrayContainsArray, flutterHelloWorldFolder, flutterHelloWorldMainFile, flutterIntegrationTestFile, flutterTestDriverTestFile, flutterTestMainFile, flutterTestSelective1File, flutterTestSelective2File, getAttachConfiguration, getResolvedDebugConfiguration, privateApi, sb, setConfigForTest, tryDelete } from "../helpers";
 import { androidEmulator, emulatedAndroidMobile, emulatediOSMobile } from "./flutter_test_devices";
 
 describe(`flutter run debugger`, () => {
@@ -389,6 +390,62 @@ describe("flutter test debugger", () => {
 			assert.ok(validAppConfig);
 			assert.ok(customRequest.calledOnceWithExactly("hotRestart"));
 			assert.equal(validAppConfig.env?.VM_SERVICE_URL, "ws://127.0.0.1:8181/ws");
+		});
+
+		it("does not require a Flutter device for non-Flutter integration_test runs or attach requests", async () => {
+			const dm = privateApi.deviceManager!;
+			const originalDevice = dm.currentDevice;
+			defer("Restore currentDevice", () => { dm.currentDevice = originalDevice; });
+			dm.currentDevice = undefined;
+			const tryGetSupportedPlatformTypes = sb.stub(dm, "tryGetSupportedPlatformTypes").resolves([]);
+			const showDevicePicker = sb.stub(dm, "showDevicePicker").resolves(undefined);
+			const showInformationMessage = sb.stub(vs.window, "showInformationMessage").resolves(undefined);
+
+			// Create the temp package inside flutterHelloWorldFolder rather than os.tmpdir() because
+			// isInsideFolderNamed requires paths inside a workspace folder.
+			const dartPackageFolder = path.join(fsPath(flutterHelloWorldFolder), "temp_dart_pkg");
+			defer("delete temp package", () => tryDelete(dartPackageFolder));
+			const dartIntegrationFolder = path.join(dartPackageFolder, "integration_test");
+			fs.mkdirSync(dartIntegrationFolder, { recursive: true });
+			fs.writeFileSync(path.join(dartPackageFolder, "pubspec.yaml"), "name: dart_pkg\n");
+			const dartIntegrationTestFile = path.join(dartIntegrationFolder, "app_test.dart");
+			const dartIntegrationHelperFile = path.join(dartIntegrationFolder, "helper.dart");
+			fs.writeFileSync(dartIntegrationTestFile, "void main() {}\n");
+			fs.writeFileSync(dartIntegrationHelperFile, "void main() {}\n");
+
+			// Pure Dart test in integration_test/.
+			const dartTestConfig = await getResolvedDebugConfiguration({
+				cwd: dartPackageFolder,
+				program: dartIntegrationTestFile,
+			});
+			assert.ok(dartTestConfig);
+			assert.equal(dartTestConfig.debuggerType, DebuggerType.DartTest);
+			assert.equal(dartTestConfig.deviceId, undefined);
+			assert.ok(tryGetSupportedPlatformTypes.notCalled);
+			assert.ok(showDevicePicker.notCalled);
+			assert.ok(showInformationMessage.notCalled);
+
+			// Pure Dart script (non-_test.dart) in integration_test/.
+			const dartScriptConfig = await getResolvedDebugConfiguration({
+				cwd: dartPackageFolder,
+				program: dartIntegrationHelperFile,
+			});
+			assert.ok(dartScriptConfig);
+			assert.equal(dartScriptConfig.debuggerType, DebuggerType.Dart);
+			assert.equal(dartScriptConfig.deviceId, undefined);
+			assert.ok(tryGetSupportedPlatformTypes.notCalled);
+			assert.ok(showDevicePicker.notCalled);
+			assert.ok(showInformationMessage.notCalled);
+
+			// Flutter attach request with an integration_test program.
+			const attachConfig = await getAttachConfiguration({
+				program: fsPath(flutterIntegrationTestFile),
+			});
+			assert.ok(attachConfig);
+			assert.equal(attachConfig.debuggerType, DebuggerType.FlutterTest);
+			assert.ok(tryGetSupportedPlatformTypes.notCalled);
+			assert.ok(showDevicePicker.notCalled);
+			assert.ok(showInformationMessage.notCalled);
 		});
 	});
 
