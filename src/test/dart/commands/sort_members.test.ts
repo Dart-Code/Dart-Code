@@ -1,5 +1,5 @@
 import * as vs from "vscode";
-import { activate, ensureTestContent, executeSortMembersCodeAction, setTestContent, waitForEditorChange } from "../../helpers";
+import { activate, currentDoc, ensureTestContent, executeSortMembersCodeAction, getExpectedOutline, privateApi, setTestContent, waitForEditorChange, waitForNextAnalysis } from "../../helpers";
 
 describe("sort members", () => {
 	beforeEach("activate", () => activate());
@@ -37,9 +37,16 @@ class Person {
 	});
 
 	it("sorts members using command", async () => {
-		await setTestContent("int b;\nint a;\n");
+		await waitForNextAnalysis(() => setTestContent("int b;\nint a;\n"));
+		await getExpectedOutline();
+		await privateApi.currentAnalysis();
 
-		await waitForEditorChange(() => vs.commands.executeCommand("dart.sortMembers"));
+		// VS Code's CodeActionOracle debounces cursor/diagnostic changes by 250ms and can cancel
+		// an in-flight `editor.action.codeAction` request if the cursor is on an empty line
+		// (`editor.lightbulb.enabled` defaults to `"onCode"`), so retry if cancelled.
+		const startVersion = currentDoc().version;
+		for (let attempt = 0; attempt < 3 && currentDoc().version === startVersion; attempt++)
+			await waitForEditorChange(() => vs.commands.executeCommand("dart.sortMembers"));
 
 		await ensureTestContent("int a;\nint b;\n");
 	});
