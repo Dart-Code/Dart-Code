@@ -6,23 +6,59 @@ import { CancellationToken, Logger, SpawnedProcess } from "./interfaces";
 import { logProcess } from "./logging";
 import { nullToUndefined } from "./utils";
 
-export const simpleCommandRegex = new RegExp("^[\\w\\-.]+$");
+const simpleCommandRegex = new RegExp("^[\\w\\-.]+$");
+const windowsBatExtensionRegex = /\.bat$/i;
+// CR, LF, and NUL terminate or truncate cmd.exe command lines even inside double quotes.
+const unsupportedWinBatControlCharsRegex = /[\r\n\0]/;
+// Executable paths wrapped in double quotes cannot contain `"` or cmd.exe control characters.
+const unsupportedWinBatBinPathCharsRegex = /[\r\n\0"]/;
+// Matches any `%...%` sequence that cmd.exe could treat as an environment variable reference.
+const pairedPercentRegex = /%[^%]+%/;
 
+export interface PreparedSpawnCommand {
+	binPath: string;
+	args: string[];
+	shell: boolean;
+}
+
+/**
+ * Spawns a child process, using `cmd.exe` (`shell: true`) only for `.bat` files on Windows.
+ */
 export function safeSpawn(workingDirectory: string | undefined, binPath: string, args: string[], env: Record<string, string | undefined> | undefined): SpawnedProcess {
 	const customEnv = Object.assign({}, process.env, env);
+	const command = prepareSpawnCommand(binPath, args);
+	const options = command.shell
+		? { cwd: workingDirectory, env: customEnv, shell: true }
+		: { cwd: workingDirectory, env: customEnv };
+	return child_process.spawn(command.binPath, command.args, options) satisfies SpawnedProcess;
+}
 
+/**
+ * Resolves the executable path, arguments, and shell mode for spawning a child process.
+ *
+ * On Windows, `.bat` files must be executed via `cmd.exe` (`shell: true`), with validated
+ * paths and `cmd.exe`-safe argument quoting. All other binaries and non-Windows platforms
+ * spawn directly without a shell.
+ */
+export function prepareSpawnCommand(binPath: string, args: string[], options?: { isWin?: boolean }): PreparedSpawnCommand {
+	const platformIsWin = options?.isWin ?? isWin;
 	// On Windows we need to use shell-execute for running `.bat` files.
 	// Try to limit when we use this, because terminating a shell might not terminate
 	// the spawned process, so not using shell-execute may improve reliability of
 	// terminating processes.
-	if (isWin && binPath.endsWith(".bat")) {
-		const quotedArgs = args.map(quoteAndEscapeArg);
-		// Putting quotes around something like "git" will cause it to fail, so don't do it if binPath is just a single identifier.
-		binPath = simpleCommandRegex.test(binPath) ? binPath : `"${binPath}"`;
-		return child_process.spawn(binPath, quotedArgs, { cwd: workingDirectory, env: customEnv, shell: true }) satisfies SpawnedProcess;
+	if (platformIsWin && windowsBatExtensionRegex.test(binPath)) {
+		return {
+			args: args.map(quoteWindowsBatArg),
+			binPath: quoteWindowsBatBinPath(binPath),
+			shell: true,
+		};
 	}
 
-	return child_process.spawn(binPath, args, { cwd: workingDirectory, env: customEnv }) satisfies SpawnedProcess;
+	return {
+		args,
+		binPath,
+		shell: false,
+	};
 }
 
 /**
@@ -51,17 +87,62 @@ export function safeKill(proc: Pick<child_process.ChildProcess, "pid" | "kill"> 
 	return signal === undefined ? proc.kill() : proc.kill(signal);
 }
 
-export function quoteAndEscapeArg(arg: string) {
-	// Spawning processes on Windows with funny symbols in the path requires quoting. However if you quote an
-	// executable with a space in its path and an argument also has a space, you have to then quote _all_ of the
-	// arguments!
-	// https://github.com/nodejs/node/issues/7367
-	let escaped = arg.replace(/"/g, `\\"`).replace(/`/g, "\\`");
-	// Additionally, on Windows escape redirection symbols with ^ if they come
-	// directly after quotes (?).
-	// https://ss64.com/nt/syntax-esc.html
-	if (isWin)
-		escaped = escaped.replace(/"([<>])/g, "\"^$1");
+/**
+ * Validates and quotes a `.bat` executable path for Windows `cmd.exe` execution.
+ */
+function quoteWindowsBatBinPath(binPath: string): string {
+	if (unsupportedWinBatBinPathCharsRegex.test(binPath))
+		throw new Error("Executable path contains unsupported characters (quotes, CR, LF, or NUL) for Windows batch execution.");
+
+	// Putting quotes around something like "git" will cause it to fail, so don't do it if binPath is just a single identifier.
+	if (simpleCommandRegex.test(binPath))
+		return binPath;
+
+	return quoteForWindowsBatCmd(binPath, (segment) => `"${segment}"`);
+}
+
+/**
+ * Unconditionally validates and quotes a single argument for spawning a `.bat` file via
+ * `cmd.exe` on Windows, regardless of the current host platform.
+ *
+ * Used by {@link prepareSpawnCommand} (including cross-platform tests passing
+ * `{ isWin: true }`).
+ */
+export function quoteWindowsBatArg(arg: string): string {
+	if (unsupportedWinBatControlCharsRegex.test(arg))
+		throw new Error("Process argument contains unsupported control characters (CR, LF, or NUL) for Windows batch execution.");
+
+	return quoteForWindowsBatCmd(arg, quoteWindowsBatSegment);
+}
+
+/**
+ * Wraps `value` in double quotes for `cmd.exe`, escaping `%` outside quotes with `^%` when
+ * paired `%...%` sequences appear so environment variables are not expanded inside quotes.
+ */
+function quoteForWindowsBatCmd(value: string, quoteSegment: (segment: string) => string): string {
+	if (!value.length)
+		return `""`;
+
+	if (!pairedPercentRegex.test(value))
+		return quoteSegment(value);
+
+	return value
+		.split("%")
+		.map((part) => (part.length ? quoteSegment(part) : ""))
+		.join("^%");
+}
+
+/**
+ * Quotes an argument segment containing no paired `%...%` sequences for `cmd.exe` and downstream Windows CRT / `CommandLineToArgvW` parsers.
+ */
+function quoteWindowsBatSegment(segment: string): string {
+	// In cmd.exe, backslashes do not escape `"` (they close quotes), while downstream Windows CRT
+	// parses `""` inside quotes as a literal `"` and treats `\` before `"` as an escape. Doubling
+	// backslashes preceding `"` or the end of the segment and doubling `"` keeps every character
+	// quoted in cmd.exe while preserving backslashes and quotes in downstream executables.
+	const escaped = segment
+		.replace(/(\\+)(?="|$)/g, "$1$1")
+		.replace(/"/g, `""`);
 	return `"${escaped}"`;
 }
 
