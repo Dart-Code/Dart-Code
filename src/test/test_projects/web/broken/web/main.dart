@@ -1,4 +1,4 @@
-import 'dart:html';
+import 'package:web/web.dart';
 
 Future<void> main() async {
   // TODO: Remove this delay when breakpoints in startup code work
@@ -6,7 +6,7 @@ Future<void> main() async {
   await Future.delayed(const Duration(seconds: 1));
 
   methodThatThrows();
-  querySelector('#output')!.text = 'Your Dart app is running.';
+  document.querySelector('#output')?.textContent = 'Your Dart app is running.';
 }
 
 void methodThatThrows() {
