@@ -1,11 +1,13 @@
 import { strict as assert } from "assert";
 import * as sinon from "sinon";
 import * as vs from "vscode";
-import { doNotAskAgainAction, flutterSurveyDataUrl, installFlutterExtensionPromptKey, longRepeatPromptThreshold, noAction, noRepeatPromptThreshold, openAction, skipThisSurveyAction, takeSurveyAction, twoHoursInMs, useRecommendedSettingsPromptKey, wantToTryDevToolsPrompt } from "../../shared/constants";
-import { Analytics } from "../../shared/interfaces";
+import { DartCapabilities } from "../../shared/capabilities/dart";
+import { CommandSource, alwaysOpenAction, doNotAskAgainAction, flutterSurveyDataUrl, iUnderstandAction, installFlutterExtensionPromptKey, longRepeatPromptThreshold, moreInfoAction, noAction, noRepeatPromptThreshold, notTodayAction, openAction, sdkDeprecationInformationUrl, skipThisSurveyAction, takeSurveyAction, twoHoursInMs, useRecommendedSettingsPromptKey, wantToTryDevToolsPrompt } from "../../shared/constants";
+import { Analytics, Logger } from "../../shared/interfaces";
 import { nullLogger } from "../../shared/logging";
 import { waitFor } from "../../shared/utils/promises";
 import { showDevToolsNotificationIfAppropriate, showFlutterSurveyNotificationIfAppropriate, showSdkDeprecationNoticeIfAppropriate } from "../../shared/vscode/user_prompts";
+import * as vsUtils from "../../shared/vscode/utils";
 import { activateWithoutAnalysis, clearAllContext, flutterTestSurveyID, logger, privateApi, sb } from "../helpers";
 
 describe("DevTools notification", () => {
@@ -110,6 +112,70 @@ describe("DevTools notification", () => {
 		assert.equal(openDevToolsCommand.called, false);
 		assert.equal(res.didOpen, false);
 	});
+
+	it("does not show when DevTools is not supported", async () => {
+		sb.stub(vs.env, "appName").value("Cloud Shell");
+		const showInformationMessage = sb.stub(vs.window, "showInformationMessage");
+		const wantToTryPrompt = showInformationMessage.withArgs(wantToTryDevToolsPrompt, sinon.match.any).resolves(openAction);
+
+		const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
+		const openDevToolsCommand = executeCommand.withArgs("dart.openDevTools").resolves();
+
+		const res = await showDevToolsNotificationIfAppropriate(privateApi.context);
+
+		assert.equal(wantToTryPrompt.called, false);
+		assert.equal(openDevToolsCommand.called, false);
+		assert.deepStrictEqual(res, { didOpen: false });
+		assert.equal(privateApi.context.profileState.devToolsNotificationLastShown, undefined);
+	});
+
+	it("does not show in remote workspaces", async () => {
+		sb.stub(vsUtils, "isRunningLocally").value(false);
+		const showInformationMessage = sb.stub(vs.window, "showInformationMessage");
+		const wantToTryPrompt = showInformationMessage.withArgs(wantToTryDevToolsPrompt, sinon.match.any).resolves(openAction);
+
+		const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
+		const openDevToolsCommand = executeCommand.withArgs("dart.openDevTools").resolves();
+
+		const res = await showDevToolsNotificationIfAppropriate(privateApi.context);
+
+		assert.equal(wantToTryPrompt.called, false);
+		assert.equal(openDevToolsCommand.called, false);
+		assert.deepStrictEqual(res, { didOpen: false });
+		assert.equal(privateApi.context.profileState.devToolsNotificationLastShown, undefined);
+	});
+
+	it("opens DevTools and sets shouldAlwaysOpen when Always Open is selected", async () => {
+		const showInformationMessage = sb.stub(vs.window, "showInformationMessage");
+		const wantToTryPrompt = showInformationMessage.withArgs(wantToTryDevToolsPrompt, sinon.match.any).resolves(alwaysOpenAction);
+
+		const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
+		const openDevToolsCommand = executeCommand.withArgs("dart.openDevTools", { commandSource: CommandSource.onDebugPrompt }).resolves();
+
+		const res = await showDevToolsNotificationIfAppropriate(privateApi.context);
+
+		assert.equal(wantToTryPrompt.calledOnce, true);
+		assert.equal(openDevToolsCommand.calledOnce, true);
+		assert.deepStrictEqual(res, { didOpen: true, shouldAlwaysOpen: true });
+		assert.equal(privateApi.context.profileState.devToolsNotificationDoNotShow, false);
+	});
+
+	it("does not open DevTools or set do-not-show flag when Not Today is selected", async () => {
+		const showInformationMessage = sb.stub(vs.window, "showInformationMessage");
+		const wantToTryPrompt = showInformationMessage.withArgs(wantToTryDevToolsPrompt, sinon.match.any).resolves(notTodayAction);
+
+		const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
+		const openDevToolsCommand = executeCommand.withArgs("dart.openDevTools").resolves();
+
+		const res = await showDevToolsNotificationIfAppropriate(privateApi.context);
+
+		assert.equal(wantToTryPrompt.calledOnce, true);
+		assert.equal(openDevToolsCommand.called, false);
+		assert.deepStrictEqual(res, { didOpen: false });
+		const context = privateApi.context;
+		assert.equal(context.profileState.devToolsNotificationDoNotShow, false);
+		assert.equal(context.profileState.devToolsNotificationLastShown && context.profileState.devToolsNotificationLastShown > Date.now() - 10000 && context.profileState.devToolsNotificationLastShown <= Date.now(), true);
+	});
 });
 
 describe("Survey notification", () => {
@@ -117,8 +183,9 @@ describe("Survey notification", () => {
 	beforeEach("clearExtensionContext", () => clearAllContext(privateApi.context));
 	afterEach("clearExtensionContext", () => clearAllContext(privateApi.context));
 
+	let fetch: sinon.SinonStub;
 	beforeEach("setUpSurveyJsonMock", () => {
-		const fetch = sb.stub(privateApi.webClient, "fetch").callThrough();
+		fetch = sb.stub(privateApi.webClient, "fetch").callThrough();
 		fetch.withArgs(flutterSurveyDataUrl).resolves(`
 			{
 				"_comments": [
@@ -296,6 +363,87 @@ describe("Survey notification", () => {
 		assert.equal(await showFlutterSurveyNotificationIfAppropriate(privateApi.context, privateApi.webClient, mockAnalytics, privateApi.workspaceContext, (url) => privateApi.envUtils.openInBrowser(url), immediatelyAfterSurveyClosesDate, logger), false);
 		assert.equal(surveyShown.called, false);
 	});
+
+	it("does not show and logs an error when fetching survey data fails", async () => {
+		fetch.withArgs(flutterSurveyDataUrl).rejects(new Error("Network error"));
+		const showInformationMessage = sb.stub(vs.window, "showInformationMessage").resolves(undefined);
+		const errorSpy = sb.spy(logger, "error");
+
+		const res = await showFlutterSurveyNotificationIfAppropriate(privateApi.context, privateApi.webClient, mockAnalytics, privateApi.workspaceContext, (url) => privateApi.envUtils.openInBrowser(url), surveyIsOpenDate, logger);
+
+		assert.equal(res, false);
+		assert.equal(errorSpy.calledOnce, true);
+		assert.equal(showInformationMessage.called, false);
+		assert.equal(surveyShown.called, false);
+	});
+
+	it("does not show and logs an error when survey data is missing required fields", async () => {
+		const showInformationMessage = sb.stub(vs.window, "showInformationMessage").resolves(undefined);
+		const errorSpy = sb.spy(logger, "error");
+
+		const payloads = [
+			{ title: "Test Survey", url: "https://example.org/", startDate: "2001-01-01T09:00:00-08:00", endDate: "2001-01-20T09:00:00-08:00" },
+			{ uniqueId: flutterTestSurveyID, url: "https://example.org/", startDate: "2001-01-01T09:00:00-08:00", endDate: "2001-01-20T09:00:00-08:00" },
+			{ uniqueId: flutterTestSurveyID, title: "Test Survey", startDate: "2001-01-01T09:00:00-08:00", endDate: "2001-01-20T09:00:00-08:00" },
+		];
+		for (const payload of payloads) {
+			errorSpy.resetHistory();
+			fetch.withArgs(flutterSurveyDataUrl).resolves(JSON.stringify(payload));
+
+			const res = await showFlutterSurveyNotificationIfAppropriate(privateApi.context, privateApi.webClient, mockAnalytics, privateApi.workspaceContext, (url) => privateApi.envUtils.openInBrowser(url), surveyIsOpenDate, logger);
+
+			assert.equal(res, false);
+			assert.equal(errorSpy.calledOnce, true);
+			assert.ok(errorSpy.firstCall.args[0] instanceof Error);
+			assert.ok(errorSpy.firstCall.args[0].message.includes("Survey data did not include ID, Title or URL"));
+		}
+		assert.equal(showInformationMessage.called, false);
+		assert.equal(surveyShown.called, false);
+	});
+
+	it("appends query parameters with '&' when survey URL already contains a query string", async () => {
+		fetch.withArgs(flutterSurveyDataUrl).resolves(JSON.stringify({
+			endDate: "2001-01-20T09:00:00-08:00",
+			startDate: "2001-01-01T09:00:00-08:00",
+			title: "Help improve Flutter! Take our test survey.",
+			uniqueId: flutterTestSurveyID,
+			url: "https://example.org/survey?existing=1",
+		}));
+		const showInformationMessage = sb.stub(vs.window, "showInformationMessage");
+		showInformationMessage.withArgs(matchPrompt, sinon.match.any).resolves(takeSurveyAction);
+
+		sb.stub(vs.env, "appName").value("VS Code");
+		sb.stub(privateApi.workspaceContext.sdks, "dartVersion").get(() => "3.4.0");
+		sb.stub(privateApi.workspaceContext.sdks, "flutterVersion").get(() => "3.22.0");
+
+		const openBrowserCommand = sb.stub(privateApi.envUtils, "openInBrowser").resolves();
+
+		const res = await showFlutterSurveyNotificationIfAppropriate(privateApi.context, privateApi.webClient, mockAnalytics, privateApi.workspaceContext, (url) => privateApi.envUtils.openInBrowser(url), surveyIsOpenDate, logger);
+
+		assert.equal(res, true);
+		await waitFor(() => openBrowserCommand.calledOnce);
+		assert.equal(openBrowserCommand.firstCall.args[0], "https://example.org/survey?existing=1&Source=VS%20Code&DartVersion=3.4.0&FlutterVersion=3.22.0");
+	});
+
+	it("does not set do-not-show flag or open browser when notification is dismissed", async () => {
+		const showInformationMessage = sb.stub(vs.window, "showInformationMessage");
+		showInformationMessage.withArgs(matchPrompt, sinon.match.any).resolves(undefined);
+
+		const openBrowserCommand = sb.stub(privateApi.envUtils, "openInBrowser").resolves();
+
+		const res = await showFlutterSurveyNotificationIfAppropriate(privateApi.context, privateApi.webClient, mockAnalytics, privateApi.workspaceContext, (url) => privateApi.envUtils.openInBrowser(url), surveyIsOpenDate, logger);
+
+		await new Promise((resolve) => setImmediate(resolve));
+
+		assert.equal(res, true);
+		assert.equal(surveyShown.calledOnce, true);
+		assert.equal(surveyClicked.called, false);
+		assert.equal(surveyDismissed.called, false);
+		assert.equal(openBrowserCommand.called, false);
+		assert.equal(privateApi.context.globalState.getFlutterSurveyNotificationDoNotShow(flutterTestSurveyID), false);
+		const lastShown = privateApi.context.globalState.getFlutterSurveyNotificationLastShown(flutterTestSurveyID);
+		assert.equal(lastShown && lastShown > Date.now() - 10000 && lastShown <= Date.now(), true);
+	});
 });
 
 describe("SDK deprecation notice", () => {
@@ -316,15 +464,15 @@ describe("SDK deprecation notice", () => {
 		isUnsupported: boolean,
 		isUnsupportedSoon: boolean,
 	}) {
-		sb.stub(privateApi.workspaceContext.sdks, "dartVersion").get(() => options.dartVersion ?? "1.1.1");
-		sb.stub(privateApi.workspaceContext.sdks, "flutterVersion").get(() => options.flutterVersion ?? "2.2.2");
+		sb.stub(privateApi.workspaceContext.sdks, "dartVersion").get(() => "dartVersion" in options ? options.dartVersion : "1.1.1");
+		sb.stub(privateApi.workspaceContext.sdks, "flutterVersion").get(() => "flutterVersion" in options ? options.flutterVersion : "2.2.2");
 		sb.stub(privateApi.workspaceContext.sdks, "dartSdkIsFromFlutter").get(() => options.dartIsFromFlutter ?? false);
 		sb.stub(privateApi.dartCapabilities, "isUnsupportedNow").get(() => options.isUnsupported);
 		sb.stub(privateApi.dartCapabilities, "isUnsupportedSoon").get(() => options.isUnsupportedSoon);
 	}
 
-	async function testNotification() {
-		await showSdkDeprecationNoticeIfAppropriate(nullLogger, privateApi.context, privateApi.workspaceContext, privateApi.dartCapabilities);
+	async function testNotification(log: Logger = nullLogger, capabilities: DartCapabilities = privateApi.dartCapabilities): Promise<boolean> {
+		return showSdkDeprecationNoticeIfAppropriate(log, privateApi.context, privateApi.workspaceContext, capabilities);
 	}
 
 	it("is not shown if the current SDK is supported", async () => {
@@ -428,6 +576,65 @@ describe("SDK deprecation notice", () => {
 
 		// Expect only two, because the first two are same major+minor
 		assert.equal(showWarningMessage.calledTwice, true);
+	});
+
+	it("is not shown when Dart capabilities version is empty", async () => {
+		configure({
+			isUnsupported: true,
+			isUnsupportedSoon: false,
+		});
+		const res = await testNotification(nullLogger, DartCapabilities.empty);
+
+		assert.equal(res, false);
+		assert.equal(showWarningMessage.called, false);
+	});
+
+	it("is not shown when SDK version is missing", async () => {
+		const cases = [
+			{ dartIsFromFlutter: false, dartVersion: undefined, flutterVersion: "2.2.2", isUnsupported: true, isUnsupportedSoon: false },
+			{ dartIsFromFlutter: true, dartVersion: "1.1.1", flutterVersion: undefined, isUnsupported: true, isUnsupportedSoon: false },
+			{ dartIsFromFlutter: true, dartVersion: undefined, flutterVersion: "2.2.2", isUnsupported: true, isUnsupportedSoon: false },
+		];
+		for (const options of cases) {
+			configure(options);
+			const res = await testNotification();
+			assert.equal(res, false);
+		}
+		assert.equal(showWarningMessage.called, false);
+	});
+
+	it("opens deprecation information URL when More Info is selected", async () => {
+		configure({
+			isUnsupported: false,
+			isUnsupportedSoon: true,
+		});
+		showWarningMessage.resolves(moreInfoAction);
+		const openInBrowser = sb.stub(vsUtils.envUtils, "openInBrowser").resolves(true);
+
+		const res = await testNotification();
+
+		assert.equal(res, true);
+		assert.ok(showWarningMessage.calledOnceWithExactly(
+			"Support for v1.1 of the Dart SDK will be removed in an upcoming release of the Dart extension. Consider updating to a more recent Dart SDK.",
+			moreInfoAction,
+			iUnderstandAction,
+		));
+		assert.ok(openInBrowser.calledOnceWithExactly(sdkDeprecationInformationUrl));
+		assert.equal(privateApi.context.globalState.getSdkDeprecationNoticeDoNotShow("1.1"), true);
+	});
+
+	it("logs an error and returns false if showing the warning fails", async () => {
+		configure({
+			isUnsupported: true,
+			isUnsupportedSoon: false,
+		});
+		showWarningMessage.rejects(new Error("Warning prompt failed"));
+		const errorSpy = sb.spy(logger, "error");
+
+		const res = await testNotification(logger);
+
+		assert.equal(res, false);
+		assert.equal(errorSpy.calledOnce, true);
 	});
 });
 
