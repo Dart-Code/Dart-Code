@@ -13,11 +13,6 @@ import { delay, logger } from "./helpers";
 export interface SharedDebugSessionOptions {
 	/** Optional cleanup callback invoked after terminating/discarding a debug session (e.g., killing `flutter_tester`). */
 	afterTerminate?: () => Promise<unknown>;
-	/**
-	 * Optional timeout in seconds for resetting session state (`setBreakpointsRequest`, `resume`,
-	 * and `pendingReload`) between shared tests. Defaults to 30 seconds.
-	 */
-	cleanupTimeoutSeconds?: number;
 	/** Debugger type passed to {@link createDebugClient} and {@link terminateAndCleanupDebugClient}. */
 	debuggerType: DebuggerType;
 	/** Optional launch configuration overrides forwarded to {@link startDebugger}. */
@@ -68,8 +63,8 @@ export interface SharedDebugSessionOptions {
  *
  * The session launches lazily on the first shared test, resets state between passing tests by
  * removing test-added listeners, clearing breakpoints, and resuming (plus awaiting any pending
- * reload, bounded by `cleanupTimeoutSeconds`), skips resetting and terminates cleanly after the
- * final runnable test in the suite, and discards the session (running `dc.stop()` and
+ * reload, bounded by {@link cleanupTimeoutSeconds}), skips resetting and terminates cleanly after
+ * the final runnable test in the suite, and discards the session (running `dc.stop()` and
  * `afterTerminate`) whenever a test fails, hits an intermediate Mocha retry (`state === undefined`),
  * terminates unexpectedly, or times out/errors during cleanup (logging a warning so subsequent
  * tests start from a fresh session instead of failing in `afterEach`).
@@ -111,7 +106,7 @@ export class SharedDebugSession {
 		"terminateRequest",
 	]);
 
-	private static readonly defaultCleanupTimeoutSeconds = 30;
+	private static readonly cleanupTimeoutSeconds = 30;
 	private static readonly reloadDelayMs = 500;
 
 	/** Nested `"shared session"` Mocha suite holding all tests registered via {@link it}. */
@@ -578,7 +573,7 @@ export class SharedDebugSession {
 	/**
 	 * Restores the shared session to a clean unpaused state between passing/skipped tests (removing
 	 * leftover test listeners, clearing breakpoints, resuming, and awaiting pending reloads within
-	 * `cleanupTimeoutSeconds`), skips resetting and terminates cleanly after the final runnable test,
+	 * {@link cleanupTimeoutSeconds}), skips resetting and terminates cleanly after the final runnable test,
 	 * and discards the session with a warning if resetting times out or errors so subsequent tests
 	 * start with a fresh session instead of failing in `afterEach`.
 	 *
@@ -603,12 +598,11 @@ export class SharedDebugSession {
 			return;
 		}
 
-		const timeoutSeconds = this.options.cleanupTimeoutSeconds ?? SharedDebugSession.defaultCleanupTimeoutSeconds;
 		try {
 			await withTimeout(
 				this.resetForNextTest(client),
 				"Timed out resetting shared debug session",
-				timeoutSeconds,
+				SharedDebugSession.cleanupTimeoutSeconds,
 			);
 		} catch (error) {
 			logger.warn(
