@@ -7,7 +7,7 @@ import { dartVMPath, flutterPath, isWin } from "../../../shared/constants";
 import { EventEmitter as SharedEventEmitter } from "../../../shared/events";
 import { CancellationToken, SpawnedProcess } from "../../../shared/interfaces";
 import { nullLogger } from "../../../shared/logging";
-import { prepareSpawnCommand, quoteAndEscapeArg, quoteWindowsBatArg, runProcess, safeKill, safeSpawn } from "../../../shared/processes";
+import { prepareSpawnCommand, quoteWindowsBatArg, runProcess, safeKill, safeSpawn } from "../../../shared/processes";
 import { mkDirRecursive } from "../../../shared/utils/fs";
 import { customScriptExt, defer, fixPath, getRandomTempFolder, sb, tryDelete } from "../../helpers";
 import { ChildProcessSpawnStub } from "../../mocks/child_process_spawn_stub";
@@ -345,16 +345,6 @@ describe("quoteWindowsBatArg", () => {
 	it("rejects CR, LF, and NUL characters", () => {
 		for (const badArg of ["foo\rbar", "foo\nbar", "foo\r\nbar", "foo\0bar"])
 			assert.throws(() => quoteWindowsBatArg(badArg), /unsupported control characters/i);
-	});
-});
-
-describe("quoteAndEscapeArg", () => {
-	it("delegates to Windows .bat quoting on Windows and preserves legacy POSIX quoting elsewhere, including Array.prototype.map", () => {
-		const inputs = [`a"b`, "a`b", `a"<b`, "C:\\dir\\"];
-		const expected = isWin
-			? inputs.map(quoteWindowsBatArg)
-			: [`"a\\"b"`, `"a\\\`b"`, `"a\\"<b"`, `"C:\\dir\\"`];
-		assert.deepStrictEqual(inputs.map(quoteAndEscapeArg), expected);
 	});
 });
 

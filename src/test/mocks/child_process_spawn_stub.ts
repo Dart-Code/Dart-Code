@@ -3,8 +3,8 @@ import { ChildProcess, SpawnOptions } from "child_process";
 import { EventEmitter } from "events";
 import * as path from "path";
 import { PassThrough } from "stream";
-import { androidStudioPaths, dartVMPath, executableNames, flutterPath, isWin } from "../../shared/constants";
-import { quoteAndEscapeArg, simpleCommandRegex } from "../../shared/processes";
+import { androidStudioPaths, dartVMPath, executableNames, flutterPath } from "../../shared/constants";
+import { prepareSpawnCommand } from "../../shared/processes";
 import { privateApi, sb } from "../helpers";
 
 // Use require() so we get a mutable object that sinon can stub.
@@ -292,14 +292,12 @@ export class ChildProcessSpawnStub {
 
 	public assertCalls(expected: SpawnedProcessCall[]): void {
 		expected = expected.map((e) => {
-			const cwd = e.cwd;
-			let bin = e.bin;
-			let args = e.args;
-			if (isWin && e.bin.endsWith(".bat")) {
-				bin = simpleCommandRegex.test(bin) ? bin : `"${bin}"`;
-				args = args?.map(quoteAndEscapeArg);
-			}
-			return { cwd, bin, args };
+			const prepared = prepareSpawnCommand(e.bin, e.args ?? []);
+			return {
+				args: e.args ? prepared.args : undefined,
+				bin: prepared.binPath,
+				cwd: e.cwd,
+			};
 		});
 		assert.deepStrictEqual(this.calls, expected);
 	}

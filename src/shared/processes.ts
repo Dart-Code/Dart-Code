@@ -6,7 +6,7 @@ import { CancellationToken, Logger, SpawnedProcess } from "./interfaces";
 import { logProcess } from "./logging";
 import { nullToUndefined } from "./utils";
 
-export const simpleCommandRegex = new RegExp("^[\\w\\-.]+$");
+const simpleCommandRegex = new RegExp("^[\\w\\-.]+$");
 const windowsBatExtensionRegex = /\.bat$/i;
 // CR, LF, and NUL terminate or truncate cmd.exe command lines even inside double quotes.
 const unsupportedWinBatControlCharsRegex = /[\r\n\0]/;
@@ -88,26 +88,6 @@ export function safeKill(proc: Pick<child_process.ChildProcess, "pid" | "kill"> 
 }
 
 /**
- * Quotes and escapes a process argument for the current host platform (`isWin`), delegating
- * to {@link quoteWindowsBatArg} on Windows and preserving legacy POSIX-style shell quoting
- * elsewhere.
- *
- * Keeps a single-parameter signature so callers (such as `ChildProcessSpawnStub.assertCalls`)
- * can pass it directly to `Array.prototype.map` without a map index being passed as an option.
- */
-export function quoteAndEscapeArg(arg: string): string {
-	// Spawning processes on Windows with funny symbols in the path requires quoting. However if you quote an
-	// executable with a space in its path and an argument also has a space, you have to then quote _all_ of the
-	// arguments!
-	// https://github.com/nodejs/node/issues/7367
-	if (isWin)
-		return quoteWindowsBatArg(arg);
-
-	const escaped = arg.replace(/"/g, `\\"`).replace(/`/g, "\\`");
-	return `"${escaped}"`;
-}
-
-/**
  * Validates and quotes a `.bat` executable path for Windows `cmd.exe` execution.
  */
 function quoteWindowsBatBinPath(binPath: string): string {
@@ -125,8 +105,8 @@ function quoteWindowsBatBinPath(binPath: string): string {
  * Unconditionally validates and quotes a single argument for spawning a `.bat` file via
  * `cmd.exe` on Windows, regardless of the current host platform.
  *
- * Used directly by {@link prepareSpawnCommand} (including cross-platform tests passing
- * `{ isWin: true }`) and by {@link quoteAndEscapeArg} when running on Windows.
+ * Used by {@link prepareSpawnCommand} (including cross-platform tests passing
+ * `{ isWin: true }`).
  */
 export function quoteWindowsBatArg(arg: string): string {
 	if (unsupportedWinBatControlCharsRegex.test(arg))
@@ -153,7 +133,7 @@ function quoteForWindowsBatCmd(value: string, quoteSegment: (segment: string) =>
 }
 
 /**
- * Quotes a `%`-free argument segment for `cmd.exe` and downstream Windows CRT / `CommandLineToArgvW` parsers.
+ * Quotes an argument segment containing no paired `%...%` sequences for `cmd.exe` and downstream Windows CRT / `CommandLineToArgvW` parsers.
  */
 function quoteWindowsBatSegment(segment: string): string {
 	// In cmd.exe, backslashes do not escape `"` (they close quotes), while downstream Windows CRT
