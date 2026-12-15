@@ -52,13 +52,17 @@ describe("helpers", () => {
 	});
 
 	it("openFile skips showTextDocument when the target file is already the active editor unless a different column is requested", async () => {
-		defer("close open files", closeAllOpenFiles);
 		const tempFolder = getRandomTempFolder();
 		fs.mkdirSync(tempFolder, { recursive: true });
 		defer("cleanup temp folder", () => tryDelete(tempFolder));
+		defer("close open files", closeAllOpenFiles);
+		// Use explicit LF and CRLF temp files because repo fixtures are empty or checked out with CRLF on Windows.
+		const lfFile = vs.Uri.file(path.join(tempFolder, "lf.dart"));
 		const crlfFile = vs.Uri.file(path.join(tempFolder, "crlf.dart"));
+		fs.writeFileSync(fsPath(lfFile), "void main() {}\n");
 		fs.writeFileSync(fsPath(crlfFile), "void main() {}\r\n");
 
+		await openFile(lfFile);
 		assert.equal(documentEol, "\n");
 		const doc = await vs.workspace.openTextDocument(crlfFile);
 		const crlfEditor = await vs.window.showTextDocument(doc, { preview: false });
@@ -71,19 +75,19 @@ describe("helpers", () => {
 		assert.equal(showTextDocumentSpy.callCount, 0);
 		assert.equal(documentEol, "\r\n");
 
-		const firstEditor = await openFile(helloWorldMainFile);
+		const firstEditor = await openFile(lfFile);
 		assert.equal(showTextDocumentSpy.callCount, 1);
 		assert.equal(documentEol, "\n");
 
-		const reusedEditor = await openFile(helloWorldMainFile);
+		const reusedEditor = await openFile(lfFile);
 		assert.equal(reusedEditor, firstEditor);
 		assert.equal(showTextDocumentSpy.callCount, 1);
 
-		const sameColumnEditor = await openFile(helloWorldMainFile, firstEditor.viewColumn);
+		const sameColumnEditor = await openFile(lfFile, firstEditor.viewColumn);
 		assert.equal(sameColumnEditor, firstEditor);
 		assert.equal(showTextDocumentSpy.callCount, 1);
 
-		const secondColumnEditor = await openFile(helloWorldMainFile, vs.ViewColumn.Two);
+		const secondColumnEditor = await openFile(lfFile, vs.ViewColumn.Two);
 		assert.equal(showTextDocumentSpy.callCount, 2);
 		assert.equal(secondColumnEditor.viewColumn, vs.ViewColumn.Two);
 	});
