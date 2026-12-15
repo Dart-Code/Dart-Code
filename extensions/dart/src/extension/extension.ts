@@ -67,6 +67,7 @@ import { FlutterDaemon } from "./flutter/flutter_daemon";
 import { FlutterProjectWatcher } from "./flutter/flutter_project_watcher";
 import { FlutterTaskProvider } from "./flutter/flutter_task_provider";
 import { GenerateLocalizationsOnSaveHandler } from "./flutter/generate_localizations_on_save_handler";
+import { WidgetPreviewEmbeddedView, WidgetPreviewSidebarView } from "./flutter/widget_preview/webviews";
 import { FlutterWidgetPreviewManager } from "./flutter/widget_preview/widget_preview_manager";
 import { LspClosingLabelsDecorations } from "./lsp/closing_labels_decorations";
 import { LspGoToAugmentationCommand, LspGoToAugmentedCommand, LspGoToImportsCommand, LspGoToLocationCommand, LspGoToSuperCommand } from "./lsp/go_to";
@@ -100,6 +101,7 @@ import { getFolderToRunCommandIn } from "./utils/vscode/projects";
 import { FlutterPostMessageSidebar } from "./views/devtools/legacy_post_message_sidebar/sidebar";
 import { PropertyEditor } from "./views/devtools/property_editor";
 import { FlutterDtdSidebar } from "./views/devtools/sidebar";
+import { SidebarDevTools } from "./views/devtools/sidebar_devtools";
 import { DartPackagesProvider } from "./views/packages_view";
 
 let maybeAnalyzer: LspAnalyzer | undefined;
@@ -810,6 +812,12 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 			toolingDaemon: dartToolingDaemon,
 			trackerFactories,
 			webClient,
+			webViewsForTest: {
+				createLegacyPostMessageSidebar: () => new FlutterPostMessageSidebar(devTools, deviceManager, dartCapabilities, logger),
+				createSidebarDevTools: (page) => new SidebarDevTools(page, devTools, dartCapabilities, logger),
+				createWidgetPreviewEmbeddedView: (previewUrls, pageTitle) => new WidgetPreviewEmbeddedView(logger, previewUrls, pageTitle),
+				createWidgetPreviewSidebarView: (previewUrls) => new WidgetPreviewSidebarView(() => { }, previewUrls),
+			},
 			workspaceContext,
 		};
 		// Copy all fields and getters from privateApi into the existing object so that it works

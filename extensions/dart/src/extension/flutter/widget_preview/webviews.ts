@@ -5,19 +5,23 @@ import { IAmDisposable, Logger } from "../../../../../../src/shared/interfaces";
 import { disposeAll } from "../../../../../../src/shared/utils";
 import { firstNonEditorColumn } from "../../../../../../src/shared/vscode/utils";
 import { perSessionWebviewStateKey } from "../../extension";
-import { handleUrlAuthFunction, WebViewUrls } from "../../views/shared";
+import { generateWebviewNonce, generateWebviewToken, getValidFrameOriginFunction, handleUrlAuthFunction, WebViewUrls } from "../../views/shared";
 
 // TODO(dantup): Consider if we need to handle keydown/launchUrl/clipboard-write as in DevTools?
 //  They would first need implementing in the widget preview to pass up via postMessage.
 
 type WebViewLocation = "editor" | "sideBar";
 
-function getPageScript({ location }: { location: WebViewLocation }) {
+function getPageScript({ hostToken, location }: { hostToken: string; location: WebViewLocation }) {
 	const backgroundPropertyName = `--vscode-${location}-background`;
 	const foregroundPropertyName = `--vscode-${location}-foreground`;
 	const backgroundColorExpression = `getComputedStyle(document.documentElement).getPropertyValue('${backgroundPropertyName}')`;
 	const foregroundColorExpression = `getComputedStyle(document.documentElement).getPropertyValue('${foregroundPropertyName}')`;
 	return `
+const hostToken = ${JSON.stringify(hostToken)};
+let expectedFrameOrigin;
+let frameRequestId = 0;
+
 const vscode = acquireVsCodeApi();
 const originalState = vscode.getState()?.${perSessionWebviewStateKey};
 const originalFrameUrl = originalState?.frameUrl;
@@ -37,20 +41,24 @@ function getTheme() {
 	};
 }
 
+${getValidFrameOriginFunction}
 ${handleUrlAuthFunction}
 
 window.addEventListener('load', (event) => {
 	// Restore previous frame if we had one.
 	const widgetPreviewFrame = document.getElementById('widgetPreviewFrame');
-	if (originalFrameUrl && (widgetPreviewFrame.src === "about:blank" || widgetPreviewFrame.src === "")) {
+	const restoredOrigin = getValidFrameOrigin(originalFrameUrl);
+	if (restoredOrigin && frameRequestId === 0 && (widgetPreviewFrame.src === "about:blank" || widgetPreviewFrame.src === "")) {
 		console.log(\`Restoring Widget Preview frame \${originalFrameUrl}\`);
+		expectedFrameOrigin = restoredOrigin;
 		widgetPreviewFrame.src = originalFrameUrl;
 	}
 });
 
 window.addEventListener('message', async (event) => {
 	const message = event.data;
-	const widgetPreviewFrame = document.getElementById('widgetPreviewFrame');
+	if (!message || typeof message !== 'object' || message.dartCodeHostToken !== hostToken)
+		return;
 	switch (message.command) {
 		case "setUrls":
 			await setUrls(message.urls);
@@ -59,6 +67,9 @@ window.addEventListener('message', async (event) => {
 });
 
 async function setUrls(urls) {
+	const frameOrigin = getValidFrameOrigin(urls?.viewUrl);
+	if (!frameOrigin)
+		return;
 	const theme = getTheme();
 	const themeKind = theme.isDarkMode ? 'dark' : 'light';
 	// Don't include # in colors
@@ -67,7 +78,11 @@ async function setUrls(urls) {
 	let url = \`\${urls.viewUrl}\${separator}theme=\${themeKind}&backgroundColor=\${encodeURIComponent(theme.backgroundColor?.replace('#', ''))}&foregroundColor=\${encodeURIComponent(theme.foregroundColor?.replace('#', ''))}\`;
 	const widgetPreviewFrame = document.getElementById('widgetPreviewFrame');
 	if (widgetPreviewFrame.src !== url) {
+		const requestId = ++frameRequestId;
 		await handleUrlAuth(urls.authUrls);
+		if (requestId !== frameRequestId)
+			return;
+		expectedFrameOrigin = frameOrigin;
 		widgetPreviewFrame.src = url;
 		vscode.setState({ ${perSessionWebviewStateKey}: { frameUrl: url } });
 	}
@@ -76,13 +91,15 @@ async function setUrls(urls) {
 function sendTheme() {
 	const widgetPreviewFrame = document.getElementById('widgetPreviewFrame');
 	const theme = getTheme();
+	if (!expectedFrameOrigin || !widgetPreviewFrame?.contentWindow)
+		return;
 	widgetPreviewFrame.contentWindow.postMessage({
 		method: 'editor.themeChanged',
 		params: {
 			kind: 'themeChanged',
 			theme: theme,
 		}
-	}, "*");
+	}, expectedFrameOrigin);
 }
 
 document.addEventListener('DOMContentLoaded', function () {
@@ -102,20 +119,21 @@ document.addEventListener('DOMContentLoaded', function () {
 }
 
 const frameCss = "position: absolute; top: 0; left: 0; width: 100%; height: 100%";
-const cssNonce = Buffer.from(frameCss).toString("base64");
 
 function getPageHtmlSource(widgetPreviewUris: WebViewUrls, { location }: { location: WebViewLocation }): string {
+	const hostToken = generateWebviewToken();
+	const scriptNonce = generateWebviewNonce();
+	const cssNonce = generateWebviewNonce();
 	const fullPageScript = `
-	${getPageScript({ location })}
-	window.addEventListener('load', (event) => setUrls(${JSON.stringify(widgetPreviewUris)}));
+	${getPageScript({ hostToken, location })}
+	window.addEventListener('load', (event) => setUrls(${JSON.stringify(widgetPreviewUris).replace(/</g, "\\u003c")}));
 	`;
-	const scriptNonce = Buffer.from(fullPageScript).toString("base64");
 	return `
 		<html>
 		<head>
-		<meta http-equiv="Content-Security-Policy" content="default-src 'self' 'nonce-${scriptNonce}' 'nonce-${cssNonce}' http://${vs.Uri.parse(widgetPreviewUris.viewUrl).authority}; frame-src *;">
+		<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${scriptNonce}'; style-src 'nonce-${cssNonce}'; frame-src http: https:;">
 		<script nonce="${scriptNonce}">${fullPageScript}</script>
-		<style nonce="${cssNonce}">#widgetPreviewFrame { ${frameCss} }</style>
+		<style nonce="${cssNonce}">#widgetPreviewFrame { ${frameCss} } .hidden { display: none; }</style>
 		</head>
 		<body><iframe id="widgetPreviewFrame" src="about:blank" frameborder="0" allow="clipboard-read; clipboard-write; cross-origin-isolated"></iframe></body>
 		</html>

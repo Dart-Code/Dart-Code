@@ -7,7 +7,7 @@ import { DartVsCodeLaunchArgs } from "../debugging/interfaces";
 import { DebuggerType, DebugOption, VersionStatus, VmService, VmServiceExtension } from "../enums";
 import { WebClient } from "../fetch";
 import { SdkTypeString } from "../constants";
-import { CustomScript, DartWorkspaceContext, DevToolsPage, FlutterCreateSettingsDraft, FlutterProjectNamePromptResult, FlutterProjectTemplate, GetSDKCommandConfig, GetSDKCommandResult, IFlutterDaemon, Logger, SdkSearchResults, SpawnedProcess } from "../interfaces";
+import { CustomScript, DartWorkspaceContext, DevToolsPage, FlutterCreateSettingsDraft, FlutterProjectNamePromptResult, FlutterProjectTemplate, GetSDKCommandConfig, GetSDKCommandResult, IAmDisposable, IFlutterDaemon, Logger, SdkSearchResults, SpawnedProcess } from "../interfaces";
 import { EmittingLogger } from "../logging";
 import { RunProcessResult } from "../processes";
 import { PubDeps } from "../pub/deps";
@@ -266,6 +266,16 @@ export interface InternalExtensionApi {
 			commandToReRun?: string,
 		): Promise<void>;
 	},
+	webViewsForTest?: {
+		createLegacyPostMessageSidebar(): IAmDisposable;
+		createSidebarDevTools(page: DevToolsPage): IAmDisposable & {
+			setUrls(urls: { viewUrl: string; authUrls: string[] | undefined }, forceShow: boolean): Promise<void>;
+			unload(): void;
+			reload(): void;
+		};
+		createWidgetPreviewEmbeddedView(previewUrls: Promise<{ viewUrl: string; authUrls: string[] | undefined }>, pageTitle: string): IAmDisposable & { show(): void };
+		createWidgetPreviewSidebarView(previewUrls: Promise<{ viewUrl: string; authUrls: string[] | undefined }>): IAmDisposable & { show(): void };
+	};
 }
 
 export interface FlutterSampleSnippet {

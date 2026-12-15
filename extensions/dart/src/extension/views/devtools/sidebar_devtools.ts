@@ -13,21 +13,20 @@ export class SidebarDevTools extends DevToolsEmbeddedViewOrSidebarView {
 	protected readonly disposables: IAmDisposable[] = [];
 	protected readonly webViewProvider: MyWebViewProvider;
 
-	/// Whether the frame has ever been loaded.
-	///
-	/// We never unload, so once an iframe is shown, it will remain
-	/// live. However, we may use the iframe srcdoc to unload DevTools
-	/// for non-static tools when there is no debug session.
-	///
-	/// TODO(dantup): Consider if we need to ever support unloading static tools.
+	/**
+	 * Whether the frame has ever been loaded.
+	 *
+	 * Once shown, non-static views keep the webview alive and reset the iframe
+	 * to `about:blank` with a status message when no debug session is active.
+	 *
+	 * TODO(dantup): Consider if we need to ever support unloading static tools.
+	 */
 	private isLoaded = false;
 
 	private targetUrls: WebViewUrls | undefined;
 
-	private readonly notConnectedHtml = `
-	<h1>Not Connected</h1>
-	<p>Run a new debug session to connect</p>
-	`;
+	private readonly notConnectedTitle = "Not Connected";
+	private readonly notConnectedMessage = "Run a new debug session to connect";
 
 	constructor(
 		readonly page: DevToolsPage,
@@ -69,7 +68,8 @@ export class SidebarDevTools extends DevToolsEmbeddedViewOrSidebarView {
 		if (this.page.isStaticTool)
 			return;
 
-		this.webViewProvider.setHtml(this.notConnectedHtml);
+		this.targetUrls = undefined;
+		this.webViewProvider.showMessage(this.notConnectedTitle, this.notConnectedMessage);
 	}
 
 	public async setUrls(urls: WebViewUrls, forceShow: boolean): Promise<void> {
