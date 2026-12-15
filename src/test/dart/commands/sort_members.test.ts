@@ -1,5 +1,5 @@
 import * as vs from "vscode";
-import { activate, currentDoc, ensureTestContent, executeSortMembersCodeAction, getExpectedOutline, privateApi, select, setTestContent, waitForEditorChange, waitForNextAnalysis } from "../../helpers";
+import { activate, ensureTestContent, executeSortMembersCodeAction, setTestContent, waitForEditorChange, waitForNextAnalysis } from "../../helpers";
 
 describe("sort members", () => {
 	beforeEach("activate", () => activate());
@@ -37,22 +37,9 @@ class Person {
 	});
 
 	it("sorts members using command", async () => {
-		await waitForNextAnalysis(async () => {
-			await setTestContent("int b;\nint a;\n");
-			// Place the cursor on code rather than the trailing empty line so VS Code's
-			// CodeActionOracle does not emit `undefined` at 250ms and immediately cancel an
-			// in-flight `editor.action.codeAction` request when `editor.lightbulb.enabled` is `"onCode"`.
-			select(new vs.Range(0, 0, 0, 0));
-		});
-		// Guard against `waitForNextAnalysis` resolving on the previous test's revert analysis:
-		// wait until the server has published the outline for the updated content and finished analyzing.
-		await getExpectedOutline();
-		await privateApi.currentAnalysis();
+		await waitForNextAnalysis(() => setTestContent("int b;\nint a;\n"));
 
-		// Retry if VS Code's CodeActionOracle auto-trigger still cancels an in-flight request.
-		const startVersion = currentDoc().version;
-		for (let attempt = 0; attempt < 3 && currentDoc().version === startVersion; attempt++)
-			await waitForEditorChange(() => vs.commands.executeCommand("dart.sortMembers"));
+		await waitForEditorChange(() => vs.commands.executeCommand("dart.sortMembers"));
 
 		await ensureTestContent("int a;\nint b;\n");
 	});
