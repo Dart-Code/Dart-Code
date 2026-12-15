@@ -6,7 +6,7 @@ import * as vs from "vscode";
 import { DartVsCodeLaunchArgs } from "../../shared/debugging/interfaces";
 import { DebuggerType } from "../../shared/enums";
 import { DartDebugClient } from "../dart_debug_client";
-import { createDebugClient, flutterTestDeviceId, flutterTestDeviceIsWeb, killFlutterTester, spawnFlutterProcess, waitAllThrowIfTerminates } from "../debug_helpers";
+import { createDebugClient, flutterTestDeviceId, flutterTestDeviceIsWeb, killFlutterTester, spawnFlutterProcess, waitAllThrowIfTerminates, waitForFlutterTestDevice } from "../debug_helpers";
 import { activateWithoutAnalysis, deferUntilLast, delay, fileSafeCurrentTestName, flutterHelloWorldMainFile, getAttachConfiguration, getPackages, logger, watchPromise } from "../helpers";
 
 describe("flutter run debugger (attach)", () => {
@@ -17,6 +17,7 @@ describe("flutter run debugger (attach)", () => {
 
 	before("get packages", () => getPackages());
 	beforeEach("activate flutterHelloWorldMainFile", () => activateWithoutAnalysis(flutterHelloWorldMainFile));
+	beforeEach("wait for device to be available", () => waitForFlutterTestDevice());
 
 	beforeEach(() => {
 		deferUntilLast("Kill flutter_tester", () => watchPromise("Killing flutter_tester processes", killFlutterTester()));

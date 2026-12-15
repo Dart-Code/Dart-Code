@@ -169,8 +169,8 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 		if (token?.isCancellationRequested)
 			return;
 
-		// Ensure we have a device if required.
-		let deviceToLaunchOn = await this.prepareLaunchDevice(debugConfig);
+		// Ensure we have a device if required for Flutter launches/attaches.
+		let deviceToLaunchOn = isFlutter ? await this.prepareLaunchDevice(debugConfig) : undefined;
 		if (deviceToLaunchOn === "UNABLE_TO_LAUNCH")
 			return undefined;
 

@@ -2,7 +2,7 @@ import { isWin } from "../../../shared/constants";
 import { DebuggerType } from "../../../shared/enums";
 import { fsPath } from "../../../shared/utils/fs";
 import { DartDebugClient } from "../../dart_debug_client";
-import { createDebugClient, killFlutterTester, startDebugger, waitAllThrowIfTerminates } from "../../debug_helpers";
+import { createDebugClient, killFlutterTester, startDebugger, waitAllThrowIfTerminates, waitForFlutterTestDevice } from "../../debug_helpers";
 import { activate, ensureHasRunRecently, flutterBazelRoot, flutterBazelTestMainFile, prepareHasRunFile } from "../../helpers";
 
 describe("flutter test debugger", () => {
@@ -12,6 +12,7 @@ describe("flutter test debugger", () => {
 	});
 
 	beforeEach("activate flutterTestMainFile", () => activate(flutterBazelTestMainFile));
+	beforeEach("wait for device to be available", () => waitForFlutterTestDevice());
 
 	let dc: DartDebugClient;
 	beforeEach("create debug client", () => {

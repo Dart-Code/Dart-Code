@@ -14,11 +14,28 @@ import { escapeRegExp, withTimeout } from "../shared/utils";
 import { fsPath } from "../shared/utils/fs";
 import { TestOutlineInfo, TestOutlineVisitor } from "../shared/utils/outline";
 import { DartDebugClient } from "./dart_debug_client";
-import { currentTestName, defer, delay, fakeCancellationToken, findSuiteNode, getExpectedOutline, getLaunchConfiguration, logger, openFile, privateApi, sb, testProjectsFolder, watchPromise } from "./helpers";
+import { currentTestName, defer, delay, fakeCancellationToken, findSuiteNode, getExpectedOutline, getLaunchConfiguration, logger, openFile, privateApi, sb, testProjectsFolder, waitForResult, watchPromise } from "./helpers";
 
 // Use || so an empty FLUTTER_TEST_DEVICE_ID environment variable still falls back to "flutter-tester".
 export const flutterTestDeviceId = process.env.FLUTTER_TEST_DEVICE_ID || "flutter-tester"; // eslint-disable-line @typescript-eslint/prefer-nullish-coalescing
 export const flutterTestDeviceIsWeb = flutterTestDeviceId === "chrome" || flutterTestDeviceId === "web-server";
+
+/**
+ * Waits for {@link deviceId} (defaulting to {@link flutterTestDeviceId}) to be reported by the Flutter daemon.
+ */
+export async function waitForFlutterTestDevice(deviceId = flutterTestDeviceId, timeoutMilliseconds = 90000): Promise<void> {
+	const deviceManager = privateApi.deviceManager;
+	if (!deviceManager)
+		throw new Error("Cannot wait for Flutter test device because deviceManager is not initialized");
+	if (deviceManager.getDevice(deviceId))
+		return;
+	logger.info(`Waiting for Flutter test device "${deviceId}"...`, LogCategory.CI);
+	await waitForResult(
+		() => !!deviceManager.getDevice(deviceId),
+		`Flutter test device "${deviceId}" did not become available`,
+		timeoutMilliseconds,
+	);
+}
 
 export async function startDebugger(dc: DartDebugClient, script?: Uri | string, extraConfiguration?: Record<string, unknown>): Promise<DebugConfiguration & DartVsCodeLaunchArgs & DebugProtocol.LaunchRequestArguments> {
 	if (dc.debuggerType === DebuggerType.Flutter || dc.debuggerType === DebuggerType.FlutterTest) {
