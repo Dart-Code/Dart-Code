@@ -52,11 +52,11 @@ describe("helpers", () => {
 	});
 
 	it("openFile skips showTextDocument when the target file is already the active editor unless a different column is requested", async () => {
-		defer("close open files", closeAllOpenFiles);
 		const tempFolder = getRandomTempFolder();
 		fs.mkdirSync(tempFolder, { recursive: true });
 		defer("cleanup temp folder", () => tryDelete(tempFolder));
-		// Use explicit LF and CRLF temp files because repo fixtures are checked out with CRLF on Windows.
+		defer("close open files", closeAllOpenFiles);
+		// Use explicit LF and CRLF temp files because repo fixtures are empty or checked out with CRLF on Windows.
 		const lfFile = vs.Uri.file(path.join(tempFolder, "lf.dart"));
 		const crlfFile = vs.Uri.file(path.join(tempFolder, "crlf.dart"));
 		fs.writeFileSync(fsPath(lfFile), "void main() {}\n");
