@@ -531,7 +531,13 @@ export class SharedDebugSession {
 	private hasRemainingTests(currentTest?: Test): boolean {
 		if (!currentTest)
 			return true;
-		const index = this.suite.tests.indexOf(currentTest);
+		let index = this.suite.tests.indexOf(currentTest);
+		if (index === -1) {
+			// Mocha clones Test on retries and links back to the original suite test via retriedTest().
+			const retriedTest = (currentTest as Test & { retriedTest?: () => Test | undefined }).retriedTest?.();
+			if (retriedTest)
+				index = this.suite.tests.indexOf(retriedTest);
+		}
 		if (index === -1)
 			return true;
 		return this.suite.tests.slice(index + 1).some((test) => !test.isPending());
@@ -551,6 +557,9 @@ export class SharedDebugSession {
 				client,
 				...paths.map((filePath) => client.setBreakpointsRequest({ breakpoints: [], source: { path: filePath } })),
 			);
+			// Bail out if cleanup timed out and discarded/replaced this client while waiting.
+			if (this.client !== client)
+				return;
 		}
 
 		const reload = this.pendingReload;

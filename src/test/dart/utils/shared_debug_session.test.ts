@@ -182,6 +182,7 @@ async function triggerStartReload(dc: DartDebugClient): Promise<void> {
 	const reloadPromise = dc.startReload();
 	await clock.tickAsync(500);
 	await reloadPromise;
+	// Restore before returning so SharedDebugSession's afterEach (which runs before defer hooks) uses real timers.
 	clock.restore();
 }
 
@@ -276,16 +277,20 @@ describe("SharedDebugSession", () => {
 	describe("when cleanup times out on setBreakpointsRequest", () => {
 		const harness = setupSharedSessionHarness({ cleanupTimeoutSeconds: 0.02 });
 		let test1Ran = false;
+		let resolveStaleSetBreakpoints: ((response: DebugProtocol.SetBreakpointsResponse) => void) | undefined;
 
 		harness.shared.it("passes first test before setBreakpointsRequest hangs in cleanup", async () => {
 			test1Ran = true;
 			const fake = harness.createdClients[0];
 			const dc = harness.getDc();
 			await dc.setBreakpointsRequest({ breakpoints: [{ line: 10 }], source: { path: "main.dart" } });
-			fake.setBreakpointsHandler = () => new Promise<DebugProtocol.SetBreakpointsResponse>(() => undefined);
+			fake.emitStopped("breakpoint");
+			fake.setBreakpointsHandler = () => new Promise<DebugProtocol.SetBreakpointsResponse>((resolve) => {
+				resolveStaleSetBreakpoints = resolve;
+			});
 		});
 
-		harness.shared.it("discards hung session and starts fresh for the next test", () => {
+		harness.shared.it("discards hung session and starts fresh for the next test", async () => {
 			if (!test1Ran)
 				return;
 			assert.equal(harness.createdClients.length, 2);
@@ -293,6 +298,12 @@ describe("SharedDebugSession", () => {
 			assert.equal(harness.terminateCalls[0].testResult, "failed");
 			assert.equal(harness.warnMessages.length, 1);
 			assert.match(harness.warnMessages[0], /Timed out resetting shared debug session/);
+
+			// Late resolution of the timed-out setBreakpointsRequest must not resume the discarded client.
+			resolveStaleSetBreakpoints?.(fakeSetBreakpointsResponse());
+			await Promise.resolve();
+			await Promise.resolve();
+			assert.equal(harness.createdClients[0].resumeCalls, 0);
 		});
 	});
 
@@ -382,7 +393,7 @@ describe("SharedDebugSession", () => {
 		const harness = setupSharedSessionHarness({ cleanupTimeoutSeconds: 0.02 });
 		let attempt = 0;
 
-		harness.shared.it("discards failed attempt and discards cleanly after final passing retry", function () {
+		harness.shared.it("discards failed attempt and skips reset after final passing retry", async function () {
 			this.retries(1);
 			if (attempt === 0) {
 				attempt++;
@@ -392,13 +403,25 @@ describe("SharedDebugSession", () => {
 			assert.equal(harness.terminateCalls.length, 1);
 			assert.equal(harness.terminateCalls[0].client, harness.createdClients[0].client);
 			assert.equal(harness.terminateCalls[0].testResult, "failed");
+
+			// Leave a breakpoint, paused state, and unresolved reload on the final passing retry.
+			const fake = harness.createdClients[1];
+			fake.hotReloadHandler = () => new Promise<void>(() => undefined);
+			const dc = harness.getDc();
+			await dc.setBreakpointsRequest({ breakpoints: [{ line: 10 }], source: { path: "main.dart" } });
+			await triggerStartReload(dc);
+			fake.emitStopped("breakpoint");
 		});
 
 		after("verify passing retry skipped reset and discarded as passed", () => {
 			if (attempt === 0)
 				return;
+			const fake = harness.createdClients[1];
+			assert.equal(fake.resumeCalls, 0);
+			assert.equal(fake.setBreakpointsCalls.length, 1);
+			assert.equal(harness.withTimeoutCalls.length, 0);
 			assert.equal(harness.terminateCalls.length, 2);
-			assert.equal(harness.terminateCalls[1].client, harness.createdClients[1].client);
+			assert.equal(harness.terminateCalls[1].client, fake.client);
 			assert.equal(harness.terminateCalls[1].testResult, "passed");
 			assert.equal(harness.warnMessages.length, 0);
 		});
