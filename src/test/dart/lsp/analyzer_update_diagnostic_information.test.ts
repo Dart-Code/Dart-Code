@@ -166,22 +166,22 @@ describe("AnalyzerUpdateDiagnosticInformationFeature", () => {
 		configEmitter.fire({
 			affectsConfiguration: () => false,
 		});
-		await feature.updateDiagnosticInformationIfSupported();
-		assert.equal(sendRequest.callCount, 2);
+		await Promise.resolve();
+		assert.equal(sendRequest.callCount, 1);
 
 		// Global Dart section change triggers a request.
 		configEmitter.fire({
 			affectsConfiguration: (section, scope) =>
 				section === "dart" && scope !== undefined && typeof scope === "object" && !("uri" in scope) && "languageId" in scope && scope.languageId === "dart",
 		});
-		await waitForResult(() => sendRequest.callCount === 3);
+		await waitForResult(() => sendRequest.callCount === 2);
 
 		// Workspace folder editor section change triggers a request.
 		configEmitter.fire({
 			affectsConfiguration: (section, scope) =>
 				section === "editor" && scope !== undefined && typeof scope === "object" && "uri" in scope && scope.uri?.toString() === folder0.uri.toString() && "languageId" in scope && scope.languageId === "dart",
 		});
-		await waitForResult(() => sendRequest.callCount === 4);
+		await waitForResult(() => sendRequest.callCount === 3);
 
 		// After clear(), config changes and direct calls must no longer send requests.
 		lspFeature.clear();
@@ -189,7 +189,7 @@ describe("AnalyzerUpdateDiagnosticInformationFeature", () => {
 			affectsConfiguration: () => true,
 		});
 		await feature.updateDiagnosticInformationIfSupported();
-		assert.equal(sendRequest.callCount, 4);
+		assert.equal(sendRequest.callCount, 3);
 	});
 
 	it("logs a warning without throwing when sendRequest rejects", async () => {
