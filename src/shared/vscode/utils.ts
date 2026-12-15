@@ -420,11 +420,7 @@ function parseAllowedBrowserUri(url: unknown, logger: Logger): Uri | undefined {
 	}
 
 	try {
-		const parsedUrl = new URL(url);
-		if (!parsedUrl.hostname || parsedUrl.protocol !== `${scheme}:`) {
-			logger.warn(`Unable to open invalid external URL: ${url}`);
-			return undefined;
-		}
+		new URL(url);
 	} catch {
 		logger.warn(`Unable to open malformed external URL: ${url}`);
 		return undefined;
