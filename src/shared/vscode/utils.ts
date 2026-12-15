@@ -383,10 +383,69 @@ export function warnIfPathCaseMismatch(logger: Logger, p: string, pathDescriptio
 	return false;
 }
 
+const allowedBrowserSchemes = new Set(["http", "https"]);
+
+/**
+ * Parses and validates that `url` is a well-formed `http:` or `https:` URL.
+ *
+ * Validates syntax with both `Uri.parse(..., true)` and `URL`, returning the `Uri` for `openExternal`
+ * so characters such as `$`, `[`, and encoded query parameters retain their VS Code URI form.
+ */
+function parseAllowedBrowserUri(url: unknown, logger: Logger): Uri | undefined {
+	if (typeof url !== "string" || !url) {
+		logger.warn(`Unable to open invalid external URL: ${String(url)}`);
+		return undefined;
+	}
+
+	let uri: Uri;
+	try {
+		// Parse in strict mode so empty or schemeless inputs fail instead of defaulting to `file:`.
+		uri = Uri.parse(url, true);
+	} catch {
+		logger.warn(`Unable to open malformed external URL: ${url}`);
+		return undefined;
+	}
+
+	const scheme = uri.scheme.toLowerCase();
+	if (!allowedBrowserSchemes.has(scheme)) {
+		logger.warn(`Unable to open external URL with unsupported scheme "${uri.scheme}": ${url}`);
+		return undefined;
+	}
+
+	// Require a non-empty authority (rejecting inputs like `http://`, `http:foo`, or `http:///foo`)
+	// and verify host/port syntax via `URL`.
+	if (!uri.authority) {
+		logger.warn(`Unable to open invalid external URL: ${url}`);
+		return undefined;
+	}
+
+	try {
+		const parsedUrl = new URL(url);
+		if (!parsedUrl.hostname || parsedUrl.protocol !== `${scheme}:`) {
+			logger.warn(`Unable to open invalid external URL: ${url}`);
+			return undefined;
+		}
+	} catch {
+		logger.warn(`Unable to open malformed external URL: ${url}`);
+		return undefined;
+	}
+
+	return uri.scheme === scheme ? uri : uri.with({ scheme });
+}
+
 class EnvUtils {
+	/**
+	 * Opens an HTTP or HTTPS URL in the external browser.
+	 *
+	 * Returns `false` without calling `openExternal` if the URL is invalid or uses another scheme.
+	 */
 	public async openInBrowser(url: string, logger: Logger = nullLogger): Promise<boolean> {
+		const uri = parseAllowedBrowserUri(url, logger);
+		if (!uri)
+			return false;
+
 		logger.info(`Opening external URL: ${url}`);
-		return vsEnv.openExternal(Uri.parse(url));
+		return vsEnv.openExternal(uri);
 	}
 
 	public async exposeUrl(urlString: string, logger: Logger): Promise<string> {
