@@ -12,7 +12,7 @@ import { androidEmulator, emulatedAndroidMobile, emulatediOSMobile } from "./flu
 
 describe(`flutter run debugger`, () => {
 	before("activate", () => activate(null));
-	before("wait for devices to be available", () => Promise.all([waitForFlutterTestDevice(), waitForFlutterTestDevice("web-server")]));
+	beforeEach("wait for devices to be available", () => Promise.all([waitForFlutterTestDevice(), waitForFlutterTestDevice("web-server")]));
 
 	describe("resolves the correct debug config", () => {
 		it("for a simple script", async () => {
@@ -86,6 +86,7 @@ describe(`flutter run debugger`, () => {
 		it("when flutterRunAdditionalArgs is set", async () => {
 			await setConfigForTest("dart", "flutterRunAdditionalArgs", ["--no-sound-null-safety"]);
 			const resolvedConfig = await getResolvedDebugConfiguration({
+				deviceId: flutterTestDeviceId,
 				program: fsPath(flutterHelloWorldMainFile),
 			});
 
@@ -261,7 +262,7 @@ describe(`flutter run debugger`, () => {
 
 describe("flutter test debugger", () => {
 	before("activate", () => activate(null));
-	before("wait for device to be available", () => waitForFlutterTestDevice());
+	beforeEach("wait for device to be available", () => waitForFlutterTestDevice());
 
 	describe("resolves the correct debug config", () => {
 		it("for a simple script", async () => {
@@ -333,6 +334,8 @@ describe("flutter test debugger", () => {
 			// Integration tests always use FlutterTest debugger even when runTestsOnDevice is set,
 			// and require selecting a valid device when none is active.
 			const dm = privateApi.deviceManager!;
+			const originalDevice = dm.currentDevice;
+			defer("Restore currentDevice", () => { dm.currentDevice = originalDevice; });
 			dm.currentDevice = undefined;
 			sb.stub(dm, "tryGetSupportedPlatformTypes").resolves(["android"]);
 			const showDevicePicker = sb.stub(dm, "showDevicePicker").resolves(emulatedAndroidMobile);

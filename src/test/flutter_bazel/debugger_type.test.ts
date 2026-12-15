@@ -4,7 +4,7 @@ import { Uri } from "vscode";
 import { isWin } from "../../shared/constants";
 import { DebuggerType } from "../../shared/enums";
 import { fsPath } from "../../shared/utils/fs";
-import { waitForFlutterTestDevice } from "../debug_helpers";
+import { flutterTestDeviceId, waitForFlutterTestDevice } from "../debug_helpers";
 import { activate, flutterHelloWorldFolder, getResolvedDebugConfiguration } from "../helpers";
 
 describe(`flutter debugger type`, () => {
@@ -47,7 +47,9 @@ export function runDebuggerTypeTests(tests: Array<{ program: string; cwd?: strin
 			it(`${program} (cwd: ${absoluteCwd})`, async () => {
 				const resolvedConfig = await getResolvedDebugConfiguration({
 					cwd: absoluteCwd,
+					deviceId: flutterTestDeviceId,
 					program,
+					suppressPrompts: true,
 				});
 				assert.equal(DebuggerType[resolvedConfig.debuggerType], DebuggerType[expectedDebuggerType]);
 			});
@@ -56,7 +58,9 @@ export function runDebuggerTypeTests(tests: Array<{ program: string; cwd?: strin
 				it(`${program} (cwd: ${absoluteCwd})`, async () => {
 					const resolvedConfig = await getResolvedDebugConfiguration({
 						cwd: absoluteCwd,
+						deviceId: flutterTestDeviceId,
 						program,
+						suppressPrompts: true,
 					});
 					assert.equal(DebuggerType[resolvedConfig.debuggerType], DebuggerType[expectedDebuggerType]);
 				});
