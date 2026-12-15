@@ -7,9 +7,9 @@ import { dartVMPath, flutterPath, isWin } from "../../../shared/constants";
 import { EventEmitter as SharedEventEmitter } from "../../../shared/events";
 import { CancellationToken, SpawnedProcess } from "../../../shared/interfaces";
 import { nullLogger } from "../../../shared/logging";
-import { prepareSpawnCommand, quoteWindowsBatArg, runProcess, safeKill, safeSpawn } from "../../../shared/processes";
+import { prepareSpawnCommand, quoteWindowsBatArg, runProcess, RunProcessResult, safeKill, safeSpawn } from "../../../shared/processes";
 import { mkDirRecursive } from "../../../shared/utils/fs";
-import { customScriptExt, defer, fixPath, getRandomTempFolder, sb, tryDelete } from "../../helpers";
+import { activateWithoutAnalysis, customScriptExt, defer, fixPath, getRandomTempFolder, privateApi, sb, tryDelete } from "../../helpers";
 import { ChildProcessSpawnStub } from "../../mocks/child_process_spawn_stub";
 
 const tempFolder = getRandomTempFolder();
@@ -21,33 +21,16 @@ describe("safeSpawn", () => {
 	testExecution("a 'b' c");
 	testExecution("a !$%()_+ -= []{} @~;'# ,. c");
 
-	it("forwards special characters, quotes, and paths cleanly through wrapper scripts", async () => {
-		const scriptDir = getRandomTempFolder();
-		defer("Delete forwarder script directory", () => tryDelete(scriptDir));
-		const scriptPath = path.join(scriptDir, `forwarder.${customScriptExt}`);
-		const contents = isWin
-			? `@ECHO OFF\r\n@"${process.execPath}" -e "process.stdout.write(JSON.stringify(process.argv.slice(1)))" %*\r\n`
-			: `#!/usr/bin/env bash\nexec "${process.execPath}" -e 'process.stdout.write(JSON.stringify(process.argv.slice(1)))' "$@"\n`;
-		fs.writeFileSync(scriptPath, contents);
-		fs.chmodSync(scriptPath, "775");
+	describe("forwarding arguments to Dart", () => {
+		beforeEach("activate", () => activateWithoutAnalysis(null));
 
-		const testArgs = [
+		const commonForwardingTestArgs = [
 			"abc",
 			"a b c",
-			"a \"b\" c",
-			"a\" & echo extra",
-			"a\" && echo extra",
-			"a\" | echo extra",
-			"a\" || echo extra",
-			"a\"<in>out",
-			"a\"^&echo extra",
-			"a\\\" & echo extra",
 			"C:\\path with spaces\\",
 			"\\\\wsl.localhost\\Ubuntu-24.04\\home\\user\\",
 			"%PATH%",
 			"%OS%&echo extra",
-			`"%OS%"`,
-			`a\\"%OS%\\"`,
 			"%%OS%%",
 			"%OS%%PATH%",
 			"--git-url=https://example.com/a%20b/c%20d?x=1&y=2",
@@ -57,16 +40,89 @@ describe("safeSpawn", () => {
 			"",
 		];
 
-		const procResult = await runProcess(
-			nullLogger,
-			scriptPath,
-			testArgs,
-			undefined,
-			{ ELECTRON_RUN_AS_NODE: "1" },
-			safeSpawn,
-		);
-		assert.equal(procResult.exitCode, 0, `Wrong exit code: ${JSON.stringify(procResult)}`);
-		assert.deepStrictEqual(JSON.parse(procResult.stdout), testArgs);
+		const forwardingTestArgs = [
+			...commonForwardingTestArgs,
+			"a \"b\" c",
+			"a\" & echo extra",
+			"a\" && echo extra",
+			"a\" | echo extra",
+			"a\" || echo extra",
+			"a\"<in>out",
+			"a\"^&echo extra",
+			"a\\\" & echo extra",
+			`"%OS%"`,
+			`a\\"%OS%\\"`,
+		];
+
+		const nonQuoteForwardingTestArgs = [
+			...commonForwardingTestArgs,
+			"a & echo extra",
+			"a && echo extra",
+			"a | echo extra",
+			"a || echo extra",
+			"a<in>out",
+			"a^&echo extra",
+			"a\\ & echo extra",
+		];
+
+		/** Creates a temporary directory with a Dart script that prints its received arguments as JSON. */
+		function createEchoArgsScript(): { scriptDir: string; echoScriptPath: string } {
+			const scriptDir = getRandomTempFolder();
+			defer("Delete echo args script directory", () => tryDelete(scriptDir));
+			const echoScriptPath = path.join(scriptDir, "echo_args.dart");
+			fs.writeFileSync(
+				echoScriptPath,
+				`import "dart:convert";\nimport "dart:io";\n\nvoid main(List<String> args) => stdout.write(jsonEncode(args));\n`,
+			);
+			return { scriptDir, echoScriptPath };
+		}
+
+		/** Creates a temporary wrapper script forwarding arguments to `dart` and returns the process result. */
+		function runThroughDartWrapper(args: string[]): Promise<RunProcessResult> {
+			const dartBinPath = path.join(privateApi.workspaceContext.sdks.dart, dartVMPath);
+			const { scriptDir, echoScriptPath } = createEchoArgsScript();
+			const scriptPath = path.join(scriptDir, `forwarder.${customScriptExt}`);
+			const contents = isWin
+				? `@ECHO OFF\r\n@"${dartBinPath}" "${echoScriptPath}" %*\r\n`
+				: `#!/usr/bin/env bash\nexec "${dartBinPath}" "${echoScriptPath}" "$@"\n`;
+			fs.writeFileSync(scriptPath, contents);
+			fs.chmodSync(scriptPath, "775");
+			return runProcess(nullLogger, scriptPath, args, undefined, undefined, safeSpawn);
+		}
+
+		it("forwards special characters and paths cleanly through wrapper scripts", async () => {
+			const procResult = await runThroughDartWrapper(nonQuoteForwardingTestArgs);
+			assert.equal(procResult.exitCode, 0, `Wrong exit code: ${JSON.stringify(procResult)}`);
+			assert.deepStrictEqual(JSON.parse(procResult.stdout), nonQuoteForwardingTestArgs);
+		});
+
+		it("forwards embedded quotes cleanly through wrapper scripts", async function () {
+			if (isWin && privateApi.dartCapabilities.hasWindowsBatQuoteIssue)
+				// Older Dart SDKs re-parse Windows argv via CommandLineToArgvW (fixed in https://github.com/flutter/flutter/issues/197991),
+				// which toggles out of quoted mode on `""` when invoked through `.bat` `%*` forwarding.
+				this.skip();
+
+			const procResult = await runThroughDartWrapper(forwardingTestArgs);
+			assert.equal(procResult.exitCode, 0, `Wrong exit code: ${JSON.stringify(procResult)}`);
+			assert.deepStrictEqual(JSON.parse(procResult.stdout), forwardingTestArgs);
+		});
+
+		it("forwards special characters, quotes, newlines, and paths cleanly when spawning executables directly", async () => {
+			const dartBinPath = path.join(privateApi.workspaceContext.sdks.dart, dartVMPath);
+			const { echoScriptPath } = createEchoArgsScript();
+			const directArgs = [...forwardingTestArgs, "line1\nline2", "line1\r\nline2"];
+
+			const procResult = await runProcess(
+				nullLogger,
+				dartBinPath,
+				[echoScriptPath, ...directArgs],
+				undefined,
+				undefined,
+				safeSpawn,
+			);
+			assert.equal(procResult.exitCode, 0, `Wrong exit code: ${JSON.stringify(procResult)}`);
+			assert.deepStrictEqual(JSON.parse(procResult.stdout), directArgs);
+		});
 	});
 });
 

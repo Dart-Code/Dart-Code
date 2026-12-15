@@ -54,4 +54,8 @@ export class DartCapabilities {
 
 	// https://github.com/Dart-Code/Dart-Code/issues/5652
 	get hasOverrideCompletionIssue() { return !versionIsAtLeast(this.version, "3.10.0-205"); }
+
+	// Dart SDKs prior to 3.15.0-247.0.dev re-parsed Windows argv via CommandLineToArgvW (fixed in https://github.com/flutter/flutter/issues/197991),
+	// which exits quoted mode on `""` when invoked through `.bat` `%*` forwarding.
+	get hasWindowsBatQuoteIssue() { return !versionIsAtLeast(this.version, "3.15.0-247.0.dev"); }
 }
