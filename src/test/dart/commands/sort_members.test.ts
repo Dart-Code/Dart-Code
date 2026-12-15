@@ -1,5 +1,5 @@
 import * as vs from "vscode";
-import { activate, ensureTestContent, executeSortMembersCodeAction, setTestContent, waitForEditorChange } from "../../helpers";
+import { activate, ensureTestContent, executeSortMembersCodeAction, setTestContent, waitForEditorChange, waitForNextAnalysis } from "../../helpers";
 
 describe("sort members", () => {
 	beforeEach("activate", () => activate());
@@ -37,7 +37,7 @@ class Person {
 	});
 
 	it("sorts members using command", async () => {
-		await setTestContent("int b;\nint a;\n");
+		await waitForNextAnalysis(() => setTestContent("int b;\nint a;\n"));
 
 		await waitForEditorChange(() => vs.commands.executeCommand("dart.sortMembers"));
 
