@@ -2,7 +2,7 @@ import { DebugProtocol } from "@vscode/debugprotocol";
 import { strict as assert } from "assert";
 import * as fs from "fs";
 import * as path from "path";
-import { CancellationToken, commands, debug, DebugAdapterExecutable, DebugAdapterTrackerFactory, DebugConfiguration, DebugSession, TestItem, TestRunRequest, Uri } from "vscode";
+import { CancellationToken, commands, debug, DebugAdapterExecutable, DebugAdapterTrackerFactory, DebugConfiguration, DebugSession, TestItem, TestRunRequest, Uri, window, workspace } from "vscode";
 import { vmServiceListeningBannerPattern } from "../../extensions/dart/src/debug/constants";
 import { dartVMPath, flutterPath, isWin } from "../shared/constants";
 import { DartVsCodeLaunchArgs } from "../shared/debugging/interfaces";
@@ -13,6 +13,8 @@ import { safeKill } from "../shared/processes";
 import { escapeRegExp, withTimeout } from "../shared/utils";
 import { fsPath } from "../shared/utils/fs";
 import { TestOutlineInfo, TestOutlineVisitor } from "../shared/utils/outline";
+import { getProgramPath } from "../shared/utils/test";
+import { isInsideFolderNamed } from "../shared/vscode/utils";
 import { DartDebugClient } from "./dart_debug_client";
 import { currentTestName, defer, delay, fakeCancellationToken, findSuiteNode, getExpectedOutline, getLaunchConfiguration, logger, openFile, privateApi, sb, testProjectsFolder, waitForResult, watchPromise } from "./helpers";
 
@@ -37,8 +39,39 @@ export async function waitForFlutterTestDevice(deviceId = flutterTestDeviceId, t
 	);
 }
 
+/**
+ * Returns whether the target script or program for a test launch is inside an `integration_test` folder.
+ */
+function isIntegrationTestTarget(script?: Uri | string, extraConfiguration?: Record<string, unknown>): boolean {
+	const program = typeof extraConfiguration?.program === "string" && extraConfiguration.program
+		? extraConfiguration.program
+		: undefined;
+	const target = program ?? script ?? window.activeTextEditor?.document.uri;
+	if (!target)
+		return false;
+	if (typeof target !== "string")
+		return isInsideFolderNamed(target, "integration_test");
+
+	const targetPath = getProgramPath(target);
+	const workspaceFolder = workspace.workspaceFolders?.[0]
+		? fsPath(workspace.workspaceFolders[0].uri)
+		: undefined;
+	const rawCwd = typeof extraConfiguration?.cwd === "string" && extraConfiguration.cwd
+		? extraConfiguration.cwd
+		: undefined;
+	let baseFolder = workspaceFolder;
+	if (rawCwd)
+		baseFolder = path.isAbsolute(rawCwd) || !workspaceFolder ? rawCwd : path.join(workspaceFolder, rawCwd);
+	const resolvedPath = !path.isAbsolute(targetPath) && baseFolder
+		? path.join(baseFolder, targetPath)
+		: targetPath;
+	return isInsideFolderNamed(resolvedPath, "integration_test");
+}
+
 export async function startDebugger(dc: DartDebugClient, script?: Uri | string, extraConfiguration?: Record<string, unknown>): Promise<DebugConfiguration & DartVsCodeLaunchArgs & DebugProtocol.LaunchRequestArguments> {
-	if (dc.debuggerType === DebuggerType.Flutter || dc.debuggerType === DebuggerType.FlutterTest) {
+	const needsFlutterDevice = dc.debuggerType === DebuggerType.Flutter
+		|| (dc.debuggerType === DebuggerType.FlutterTest && (isIntegrationTestTarget(script, extraConfiguration) || !!extraConfiguration?.runTestsOnDevice));
+	if (needsFlutterDevice) {
 		extraConfiguration = Object.assign(
 			{ deviceId: flutterTestDeviceId },
 			extraConfiguration,
