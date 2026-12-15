@@ -133,13 +133,17 @@ function quoteForWindowsBatCmd(value: string, quoteSegment: (segment: string) =>
 }
 
 /**
- * Quotes an argument segment containing no paired `%...%` sequences for `cmd.exe` and downstream Windows CRT / `CommandLineToArgvW` parsers.
+ * Quotes an argument segment containing no paired `%...%` sequences for `cmd.exe` and downstream Microsoft UCRT (`parse_command_line`) parsers.
  */
 function quoteWindowsBatSegment(segment: string): string {
-	// In cmd.exe, backslashes do not escape `"` (they close quotes), while downstream Windows CRT
-	// parses `""` inside quotes as a literal `"` and treats `\` before `"` as an escape. Doubling
-	// backslashes preceding `"` or the end of the segment and doubling `"` keeps every character
-	// quoted in cmd.exe while preserving backslashes and quotes in downstream executables.
+	// In cmd.exe, backslashes do not escape `"` (they close quotes), while downstream Microsoft UCRT
+	// (`parse_command_line`, used by `dart.exe` >= 3.15.0-247.0.dev using `wmain` and standard UCRT console
+	// executables) parses `""` inside quotes as a literal `"` while remaining in quoted mode and treats
+	// `\` before `"` as an escape. Note that executables parsing argv via `CommandLineToArgvW` (such as
+	// older Dart SDKs prior to `wmain` and Win32 GUI binaries such as Electron) toggle out of quoted mode
+	// on `""` when invoked through `.bat` `%*` forwarding. Doubling backslashes preceding `"` or the end of
+	// the segment and doubling `"` keeps every character quoted in cmd.exe while preserving backslashes
+	// and quotes in downstream UCRT executables.
 	const escaped = segment
 		.replace(/(\\+)(?="|$)/g, "$1$1")
 		.replace(/"/g, `""`);
