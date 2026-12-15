@@ -1,7 +1,7 @@
 import { strict as assert } from "assert";
 import * as path from "path";
 import * as vs from "vscode";
-import { nullLogger } from "../../../shared/logging";
+import { EmittingLogger, nullLogger } from "../../../shared/logging";
 import { fsPath, isWithinPathOrEqual } from "../../../shared/utils/fs";
 import { buildHostKind, envUtils, isInHiddenFolder, isInsideFolderNamed } from "../../../shared/vscode/utils";
 import { fixPath, sb } from "../../helpers";
@@ -155,6 +155,171 @@ async function testMap(url: string, expected: string): Promise<void> {
 	const mappedUri = await envUtils.exposeUrl(url, nullLogger);
 	assert.equal(mappedUri, expected);
 }
+
+describe("openInBrowser", () => {
+	it("opens http: and https: URLs via vs.env.openExternal", async () => {
+		const openExternal = sb.stub(vs.env, "openExternal").resolves(true);
+		const testLogger = new EmittingLogger();
+		const infoSpy = sb.spy(testLogger, "info");
+		const warnSpy = sb.spy(testLogger, "warn");
+
+		const urls = [
+			"http://localhost:8080",
+			"http://127.0.0.1:9100/devtools/",
+			"https://dartcode.org/docs/modifying-files-outside-workspace/",
+			"https://api.flutter.dev/flutter/widgets/Container-class.html#widgets.Container.1",
+			"http://[::1]:9100/devtools/",
+			"https://[2001:db8::1]:8443/path?a=1#frag",
+			"http://localhost/$test",
+			`http://localhost:1234/ABCDE=/devtools/?uri=${encodeURIComponent("ws://localhost:1234/ABC=/ws")}&theme=$dark[0]`,
+			`http://[::1]:9100/devtools/?uri=${encodeURIComponent("ws://[::1]:1234/ABC=/ws")}&theme=$dark[0]`,
+			"http://wsl.localhost:9100/path",
+			`https://9100-firebase-app.cluster-xyz.cloudworkstations.dev/devtools/?uri=${encodeURIComponent("wss://9101-firebase-app.cluster-xyz.cloudworkstations.dev/ws")}`,
+			"https://my-codespace-9100.app.github.dev/?theme=dark",
+			"https://my-host.coder.app/@user/workspace/proxy/9100/",
+		];
+
+		for (const url of urls) {
+			openExternal.resetHistory();
+			const opened = await envUtils.openInBrowser(url, testLogger);
+			assert.equal(opened, true, `Expected openInBrowser to return true for ${url}`);
+			assert.equal(openExternal.calledOnce, true, `Expected openExternal to be called for ${url}`);
+			assert.deepStrictEqual(openExternal.firstCall.args[0], vs.Uri.parse(url, true));
+		}
+
+		assert.equal(infoSpy.callCount, urls.length);
+		assert.equal(warnSpy.called, false);
+	});
+
+	it("accepts uppercase and mixed-case http/https schemes and preserves path/query", async () => {
+		const openExternal = sb.stub(vs.env, "openExternal").resolves(true);
+
+		assert.equal(await envUtils.openInBrowser("HTTP://example.com/Path?Key=Val#Frag"), true);
+		assert.equal(openExternal.calledOnce, true);
+		const firstUri = openExternal.firstCall.args[0];
+		assert.equal(firstUri.scheme, "http");
+		assert.equal(firstUri.authority, "example.com");
+		assert.equal(firstUri.path, "/Path");
+		assert.equal(firstUri.query, "Key=Val");
+		assert.equal(firstUri.fragment, "Frag");
+
+		openExternal.resetHistory();
+		assert.equal(await envUtils.openInBrowser("Https://Example.COM"), true);
+		assert.equal(openExternal.calledOnce, true);
+		const secondUri = openExternal.firstCall.args[0];
+		assert.equal(secondUri.scheme, "https");
+		assert.equal(secondUri.authority, "Example.COM");
+		assert.equal(secondUri.path, "/");
+	});
+
+	it("returns false when vs.env.openExternal returns false", async () => {
+		const openExternal = sb.stub(vs.env, "openExternal").resolves(false);
+
+		const opened = await envUtils.openInBrowser("https://example.com/");
+		assert.equal(opened, false);
+		assert.equal(openExternal.calledOnce, true);
+	});
+
+	it("works with URLs produced by exposeUrl", async () => {
+		const encodedWsUri = encodeURIComponent("ws://localhost:1234/ABC=/ws");
+		const originalUrl = `http://localhost:1234/ABCDE=/devtools/?uri=${encodedWsUri}&theme=$dark[0]`;
+		// eslint-disable-next-line @typescript-eslint/require-await -- Keep mock async like vs.env.asExternalUri.
+		sb.stub(vs.env, "asExternalUri").callsFake(async (uri: vs.Uri) => uri.with({
+			authority: "9100-firebase-app.cluster-xyz.cloudworkstations.dev",
+			scheme: "https",
+		}));
+		const openExternal = sb.stub(vs.env, "openExternal").resolves(true);
+
+		const exposedUrl = await envUtils.exposeUrl(originalUrl, nullLogger);
+		const opened = await envUtils.openInBrowser(exposedUrl, nullLogger);
+
+		assert.equal(opened, true);
+		assert.equal(openExternal.calledOnce, true);
+		const openedUri = openExternal.firstCall.args[0];
+		assert.equal(openedUri.scheme, "https");
+		assert.equal(openedUri.authority, "9100-firebase-app.cluster-xyz.cloudworkstations.dev");
+		assert.equal(openedUri.path, "/ABCDE=/devtools/");
+		assert.equal(openedUri.query, `uri=ws://localhost:1234/ABC=/ws&theme=$dark[0]`);
+	});
+
+	it("logs and returns false without calling openExternal for disallowed schemes", async () => {
+		const openExternal = sb.stub(vs.env, "openExternal").resolves(true);
+		const testLogger = new EmittingLogger();
+		const warnSpy = sb.spy(testLogger, "warn");
+
+		const disallowedUrls = [
+			"file:///etc/passwd",
+			"file:///C:/Windows/System32/notepad.exe",
+			"file://wsl$/Ubuntu/home/user/main.dart",
+			"FILE:///etc/passwd",
+			"smb://server/share/file",
+			"vscode://Dart-Code.dart-code/flutter/sample/test",
+			"vscode-insiders://vscode.git/clone?url=https://example.com",
+			"vscode-remote://wsl+Ubuntu/home/user",
+			"cursor://anysphere.cursor-deeplink/mcp/install",
+			"command:workbench.action.openSettings",
+			"javascript:alert(1)",
+			"JAVASCRIPT:alert(1)",
+			"data:text/html,<script>alert(1)</script>",
+			"ws://localhost:1234/ws",
+			"wss://localhost:1234/ws",
+			"ftp://example.com/file",
+			"mailto:user@example.com",
+			"ms-msdt:id",
+			"custom-app://open/item",
+		];
+
+		for (const url of disallowedUrls) {
+			warnSpy.resetHistory();
+			const opened = await envUtils.openInBrowser(url, testLogger);
+			assert.equal(opened, false, `Expected openInBrowser to reject ${url}`);
+			assert.equal(openExternal.called, false, `Expected openExternal not to be called for ${url}`);
+			assert.equal(warnSpy.calledOnce, true, `Expected a warning to be logged for ${url}`);
+		}
+	});
+
+	it("logs and returns false without calling openExternal for non-strings, empty values, and malformed URLs", async () => {
+		const openExternal = sb.stub(vs.env, "openExternal").resolves(true);
+		const testLogger = new EmittingLogger();
+		const warnSpy = sb.spy(testLogger, "warn");
+
+		const invalidInputs: unknown[] = [
+			undefined,
+			null,
+			123,
+			{ url: "https://example.com" },
+			"",
+			"   ",
+			"not a url",
+			"//example.com/protocol-relative",
+			"\\\\server\\share\\file",
+			"C:\\src\\flutter\\bin\\flutter.bat",
+			"/tmp/example.html",
+			" https://example.com",
+			"ht\ttp://example.com",
+			"http://",
+			"https://",
+			"http:///",
+			"https:///",
+			"http:example.com",
+			"http:/example.com",
+			"http:///example.com",
+			"https:\\\\example.com",
+			"http://:8080",
+			"http://user@:8080",
+			"http://[invalid",
+			"http://example.com:99999",
+		];
+
+		for (const input of invalidInputs) {
+			warnSpy.resetHistory();
+			const opened = await envUtils.openInBrowser(input as string, testLogger);
+			assert.equal(opened, false, `Expected openInBrowser to reject ${String(input)}`);
+			assert.equal(openExternal.called, false, `Expected openExternal not to be called for ${String(input)}`);
+			assert.equal(warnSpy.calledOnce, true, `Expected a warning to be logged for ${String(input)}`);
+		}
+	});
+});
 
 describe("isInHiddenFolder", () => {
 	// A workspace folder below a hidden ancestor directory, like a worktree
