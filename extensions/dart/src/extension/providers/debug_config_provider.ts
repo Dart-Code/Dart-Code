@@ -106,7 +106,7 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 		const isTest = !!debugConfig.program && isTestFileOrFolder(debugConfig.program);
 		const { debuggerType, projectRoot } = this.selectDebuggerType(debugConfig, argsHaveTestFilter, isTest, logger);
 		const isFlutter = debuggerType === DebuggerType.Flutter || debuggerType === DebuggerType.FlutterTest;
-		const isIntegrationTest = debugConfig.program && isInsideFolderNamed(debugConfig.program, "integration_test");
+		const isIntegrationTest = !!debugConfig.program && isInsideFolderNamed(debugConfig.program, "integration_test");
 
 		// Handle detecting a Flutter app, but the extension has loaded in Dart-only mode.
 		if (isFlutter && !this.wsContext.hasAnyFlutterProjects) {
@@ -174,8 +174,8 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 		if (deviceToLaunchOn === "UNABLE_TO_LAUNCH")
 			return undefined;
 
-		const requiresDevice = (debuggerType === DebuggerType.Flutter && !isAttachRequest)
-			|| (DebuggerType.FlutterTest && isIntegrationTest);
+		const requiresDevice = !isAttachRequest
+			&& (debuggerType === DebuggerType.Flutter || (debuggerType === DebuggerType.FlutterTest && isIntegrationTest));
 		if (requiresDevice) {
 			if (this.deviceManager && this.daemon && deviceToLaunchOn?.id !== "flutter-tester") {
 				let supportedPlatforms = this.daemon.capabilities.providesPlatformTypes && debugConfig.cwd
