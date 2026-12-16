@@ -114,6 +114,50 @@ describe(`flutter run debugger`, () => {
 			ensureArrayContainsArray(resolvedConfig.toolArgs!, ["--fake-attach-arg"]);
 		});
 
+		it("when attaching uses currentDevice if available without requiring a device", async () => {
+			const dm = privateApi.deviceManager;
+			assert.ok(dm);
+			const originalDevice = dm.currentDevice;
+			defer("Restore currentDevice", () => { dm.currentDevice = originalDevice; });
+
+			// Suppress background status bar / deviceAdded updates during spy assertions.
+			sb.stub(dm, "updateStatusBar").resolves();
+			sb.stub(dm, "getSupportedPlatformsForWorkspace").resolves(["android"]);
+			const tryGetSupportedPlatformTypes = sb.stub(dm, "tryGetSupportedPlatformTypes").resolves(["android"]);
+			const showDevicePicker = sb.stub(dm, "showDevicePicker").resolves(undefined);
+			const showInformationMessage = sb.stub(vs.window, "showInformationMessage").resolves(undefined);
+
+			// With a current device, attach passes its deviceId and appends its label without validating/prompting.
+			dm.currentDevice = emulatedAndroidMobile;
+			const withDeviceConfig = await getAttachConfiguration({
+				name: "Flutter Attach",
+				program: fsPath(flutterHelloWorldMainFile),
+			});
+			assert.ok(withDeviceConfig);
+			assert.equal(withDeviceConfig.debuggerType, DebuggerType.Flutter);
+			assert.equal(withDeviceConfig.name, `Flutter Attach (${emulatedAndroidMobile.name})`);
+			assert.equal(withDeviceConfig.deviceId, emulatedAndroidMobile.id);
+			assert.ok(withDeviceConfig.toolArgs);
+			ensureArrayContainsArray(withDeviceConfig.toolArgs, ["-d", emulatedAndroidMobile.id]);
+
+			// Without a current device, attach still resolves cleanly without prompting or failing.
+			dm.currentDevice = undefined;
+			const withoutDeviceConfig = await getAttachConfiguration({
+				name: "Flutter Attach",
+				program: fsPath(flutterHelloWorldMainFile),
+			});
+			assert.ok(withoutDeviceConfig);
+			assert.equal(withoutDeviceConfig.debuggerType, DebuggerType.Flutter);
+			assert.equal(withoutDeviceConfig.name, "Flutter Attach");
+			assert.equal(withoutDeviceConfig.deviceId, undefined);
+			assert.ok(withoutDeviceConfig.toolArgs);
+			assert.equal(withoutDeviceConfig.toolArgs.includes("-d"), false);
+
+			assert.ok(tryGetSupportedPlatformTypes.notCalled);
+			assert.ok(showDevicePicker.notCalled);
+			assert.ok(showInformationMessage.notCalled);
+		});
+
 		it("when emulatorId matches an already-running emulator device", async () => {
 			const dm = privateApi.deviceManager!;
 			sb.stub(dm, "findBestEmulatorDevice").withArgs(androidEmulator.id).returns(emulatedAndroidMobile);
@@ -262,7 +306,6 @@ describe(`flutter run debugger`, () => {
 
 describe("flutter test debugger", () => {
 	before("activate", () => activate(null));
-	beforeEach("wait for device to be available", () => waitForFlutterTestDevice());
 
 	describe("resolves the correct debug config", () => {
 		it("for a simple script", async () => {
@@ -307,6 +350,7 @@ describe("flutter test debugger", () => {
 		});
 
 		it("when runTestsOnDevice is set with and without a test filter", async () => {
+			await waitForFlutterTestDevice();
 			const showWarningMessage = sb.stub(vs.window, "showWarningMessage").resolves(undefined);
 
 			// Non-integration test with a filter falls back to FlutterTest with a warning and preserves the query string.
@@ -352,6 +396,7 @@ describe("flutter test debugger", () => {
 		});
 
 		it("when runTestsOnDevice is set with CLI test filter flags", async () => {
+			await waitForFlutterTestDevice();
 			const showWarningMessage = sb.stub(vs.window, "showWarningMessage").resolves(undefined);
 
 			for (const toolArgs of [["--name=some"], ["--plain-name=some"]]) {
@@ -486,6 +531,89 @@ describe("flutter test debugger", () => {
 			assert.ok(tryGetSupportedPlatformTypes.notCalled);
 			assert.ok(showDevicePicker.notCalled);
 			assert.ok(showInformationMessage.notCalled);
+		});
+
+		it("ignores deviceManager and deviceId/emulatorId for non-integration Flutter tests while still preparing devices for integration_test", async () => {
+			const dm = privateApi.deviceManager;
+			assert.ok(dm);
+			const originalDevice = dm.currentDevice;
+			defer("Restore currentDevice", () => { dm.currentDevice = originalDevice; });
+			dm.currentDevice = emulatedAndroidMobile;
+
+			// Suppress background status bar / deviceAdded updates during spy assertions.
+			sb.stub(dm, "updateStatusBar").resolves();
+			sb.stub(dm, "getSupportedPlatformsForWorkspace").resolves(["android"]);
+			const waitForBestDevice = sb.stub(dm, "waitForBestDevice");
+			const findBestEmulatorDevice = sb.stub(dm, "findBestEmulatorDevice");
+			const findBestEmulator = sb.stub(dm, "findBestEmulator");
+			const launchEmulator = sb.stub(dm, "launchEmulator");
+			const tryGetSupportedPlatformTypes = sb.stub(dm, "tryGetSupportedPlatformTypes").resolves(["android"]);
+			sb.stub(privateApi.flutterDaemon!.capabilities, "providesPlatformTypes").get(() => true);
+			const isSupported = sb.spy(dm, "isSupported");
+			const showDevicePicker = sb.stub(dm, "showDevicePicker").resolves(undefined);
+			const showInformationMessage = sb.stub(vs.window, "showInformationMessage").resolves(undefined);
+
+			// Non-integration test without deviceId should not use currentDevice or append device label.
+			const defaultConfig = await getResolvedDebugConfiguration({
+				name: "Tests",
+				program: fsPath(flutterTestMainFile),
+			});
+			assert.ok(defaultConfig);
+			assert.equal(defaultConfig.debuggerType, DebuggerType.FlutterTest);
+			assert.equal(defaultConfig.name, "Tests");
+			assert.equal(defaultConfig.deviceId, undefined);
+			assert.equal(defaultConfig.deviceName, undefined);
+			assert.ok(defaultConfig.toolArgs);
+			assert.equal(defaultConfig.toolArgs.includes("-d"), false);
+
+			// Non-integration test with deviceId or emulatorId should not resolve/launch via deviceManager.
+			const withDeviceIdConfig = await getResolvedDebugConfiguration({
+				deviceId: "missing_device",
+				name: "Tests",
+				program: fsPath(flutterTestMainFile),
+			});
+			assert.ok(withDeviceIdConfig);
+			assert.equal(withDeviceIdConfig.debuggerType, DebuggerType.FlutterTest);
+			assert.equal(withDeviceIdConfig.name, "Tests");
+			assert.equal(withDeviceIdConfig.deviceId, "missing_device");
+			assert.equal(withDeviceIdConfig.deviceName, undefined);
+			assert.ok(withDeviceIdConfig.toolArgs);
+			ensureArrayContainsArray(withDeviceIdConfig.toolArgs, ["-d", "missing_device"]);
+
+			const withEmulatorIdConfig = await getResolvedDebugConfiguration({
+				emulatorId: "missing_emu",
+				name: "Tests",
+				program: fsPath(flutterTestMainFile),
+			});
+			assert.ok(withEmulatorIdConfig);
+			assert.equal(withEmulatorIdConfig.debuggerType, DebuggerType.FlutterTest);
+			assert.equal(withEmulatorIdConfig.name, "Tests");
+			assert.equal(withEmulatorIdConfig.deviceId, undefined);
+			assert.equal(withEmulatorIdConfig.deviceName, undefined);
+			assert.ok(withEmulatorIdConfig.toolArgs);
+			assert.equal(withEmulatorIdConfig.toolArgs.includes("-d"), false);
+
+			assert.ok(waitForBestDevice.notCalled);
+			assert.ok(findBestEmulatorDevice.notCalled);
+			assert.ok(findBestEmulator.notCalled);
+			assert.ok(launchEmulator.notCalled);
+			assert.ok(tryGetSupportedPlatformTypes.notCalled);
+			assert.ok(showDevicePicker.notCalled);
+			assert.ok(showInformationMessage.notCalled);
+
+			// Integration test launch should still resolve currentDevice, validate platform support, and pass -d.
+			const integrationConfig = await getResolvedDebugConfiguration({
+				name: "Integration Tests",
+				program: fsPath(flutterIntegrationTestFile),
+			});
+			assert.ok(integrationConfig);
+			assert.equal(integrationConfig.debuggerType, DebuggerType.FlutterTest);
+			assert.equal(integrationConfig.name, `Integration Tests (${emulatedAndroidMobile.name})`);
+			assert.equal(integrationConfig.deviceId, emulatedAndroidMobile.id);
+			assert.ok(integrationConfig.toolArgs);
+			ensureArrayContainsArray(integrationConfig.toolArgs, ["-d", emulatedAndroidMobile.id]);
+			assert.equal(tryGetSupportedPlatformTypes.withArgs(fsPath(flutterHelloWorldFolder)).callCount, 2);
+			assert.equal(isSupported.withArgs(["android"], emulatedAndroidMobile).callCount, 2);
 		});
 	});
 

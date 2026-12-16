@@ -169,13 +169,15 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 		if (token?.isCancellationRequested)
 			return;
 
-		// Ensure we have a device if required for Flutter launches/attaches.
-		let deviceToLaunchOn = isFlutter ? await this.prepareLaunchDevice(debugConfig) : undefined;
-		if (deviceToLaunchOn === "UNABLE_TO_LAUNCH")
-			return undefined;
-
 		const requiresDevice = !isAttachRequest
 			&& (debuggerType === DebuggerType.Flutter || (debuggerType === DebuggerType.FlutterTest && isIntegrationTest));
+		// Flutter attaches don't require a device (so we skip platform validation/prompting),
+		// but still use the selected/configured device when available (e.g. to pass `-d` to `flutter attach`).
+		// Non-integration `flutter test` runs on flutter_tester without needing a daemon device.
+		const shouldPrepareDevice = requiresDevice || debuggerType === DebuggerType.Flutter;
+		let deviceToLaunchOn = shouldPrepareDevice ? await this.prepareLaunchDevice(debugConfig) : undefined;
+		if (deviceToLaunchOn === "UNABLE_TO_LAUNCH")
+			return undefined;
 		if (requiresDevice) {
 			if (this.deviceManager && this.daemon && deviceToLaunchOn?.id !== "flutter-tester") {
 				let supportedPlatforms = this.daemon.capabilities.providesPlatformTypes && debugConfig.cwd

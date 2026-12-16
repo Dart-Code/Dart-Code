@@ -10,11 +10,10 @@ import { getLaunchConfig } from "../../../shared/utils/test";
 import { DartFileCoverage } from "../../../shared/vscode/coverage";
 import { DartDebugClient } from "../../dart_debug_client";
 import { captureStartDebuggingConfigs, captureTestDebugConfigurations, createDebugClient, flutterTestDeviceId, killFlutterTester, startDebugger, waitAllThrowIfTerminates, waitForFlutterTestDevice } from "../../debug_helpers";
-import { activateWithoutAnalysis, captureDebugSessionCustomEvents, checkTreeNodeResults, customScriptExt, deferUntilLast, delay, fakeCancellationToken, findSuiteNode, flutterHelloWorldCounterAppFile, flutterHelloWorldExamplePrinterFile, flutterHelloWorldExampleTestFile, flutterHelloWorldFolder, flutterHelloWorldMainFile, flutterHelloWorldPrinterFile, flutterIntegrationTestFile, flutterTestAnotherFile, flutterTestBrokenFile, flutterTestDriverAppFile, flutterTestDriverTestFile, flutterTestMainFile, flutterTestOtherFile, flutterTestSelective1File, flutterTestSelective2File, getCodeLens, getExpectedOutline, getExpectedResults, getLaunchConfiguration, isTestDoneSuccessNotification, makeTestTextTree, openFile, positionOf, privateApi, sb, setConfigForTest, watchPromise } from "../../helpers";
+import { activateWithoutAnalysis, captureDebugSessionCustomEvents, checkTreeNodeResults, customScriptExt, defer, deferUntilLast, delay, fakeCancellationToken, findSuiteNode, flutterHelloWorldCounterAppFile, flutterHelloWorldExamplePrinterFile, flutterHelloWorldExampleTestFile, flutterHelloWorldFolder, flutterHelloWorldMainFile, flutterHelloWorldPrinterFile, flutterIntegrationTestFile, flutterTestAnotherFile, flutterTestBrokenFile, flutterTestDriverAppFile, flutterTestDriverTestFile, flutterTestMainFile, flutterTestOtherFile, flutterTestSelective1File, flutterTestSelective2File, getCodeLens, getExpectedOutline, getExpectedResults, getLaunchConfiguration, isTestDoneSuccessNotification, makeTestTextTree, openFile, positionOf, privateApi, sb, setConfigForTest, waitForResult, watchPromise } from "../../helpers";
 
 describe("flutter test debugger", () => {
 	beforeEach("activate flutterTestMainFile", () => activateWithoutAnalysis(flutterTestMainFile));
-	beforeEach("wait for device to be available", () => waitForFlutterTestDevice());
 
 	beforeEach(() => {
 		deferUntilLast("Kill flutter_tester", () => watchPromise("Killing flutter_tester processes", killFlutterTester()));
@@ -78,6 +77,18 @@ describe("flutter test debugger", () => {
 	});
 
 	it("runs all tests through Test: Run All Tests", async () => {
+		// `testing.runAll` includes `integration_test`, which requires a connected device.
+		await waitForFlutterTestDevice();
+		const dm = privateApi.deviceManager!;
+		// `deviceAdded` records the device before awaiting supported platforms to auto-select it,
+		// so wait for `currentDevice` (and ensure it targets the test device for `integration_test`).
+		await waitForResult(() => !!dm.currentDevice, "No current Flutter device became selected", 10000);
+		if (dm.currentDevice?.id !== flutterTestDeviceId) {
+			const originalDevice = dm.currentDevice;
+			defer("Restore currentDevice", () => { dm.currentDevice = originalDevice; });
+			dm.currentDevice = dm.getDevice(flutterTestDeviceId);
+		}
+
 		let startedSessions = 0;
 		let runningSessions = 0;
 
@@ -213,6 +224,8 @@ describe("flutter test debugger", () => {
 	});
 
 	it("can run test_driver tests", async () => {
+		await waitForFlutterTestDevice();
+
 		// Start the instrumented app.
 		const appDc = createDebugClient(DebuggerType.Flutter);
 		const appConfig = await startDebugger(appDc, flutterTestDriverAppFile);
@@ -240,6 +253,8 @@ describe("flutter test debugger", () => {
 	});
 
 	it("can run integration_test tests and stop at breakpoints in test and app code", async () => {
+		await waitForFlutterTestDevice();
+
 		await openFile(flutterIntegrationTestFile);
 		const testBreakpoint = {
 			line: positionOf("^// BREAKPOINT1").line,
