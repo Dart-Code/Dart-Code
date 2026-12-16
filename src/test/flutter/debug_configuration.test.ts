@@ -170,6 +170,7 @@ describe(`flutter run debugger`, () => {
 
 			const flutterAttachConfig = await getAttachConfiguration({
 				debuggerType: "flutter",
+				program: fsPath(flutterTestMainFile),
 			});
 			assert.ok(flutterAttachConfig);
 			assert.equal(flutterAttachConfig.debuggerType, DebuggerType.Flutter);
