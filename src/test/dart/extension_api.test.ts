@@ -2,7 +2,7 @@ import { strict as assert } from "assert";
 import * as fs from "fs";
 import * as path from "path";
 import * as sinon from "sinon";
-import { ConfigurationTarget, commands, workspace } from "vscode";
+import { ConfigurationTarget, Disposable, commands, languages, workspace } from "vscode";
 import * as ls from "vscode-languageclient";
 import { ExtensionRestartReason } from "../../shared/constants";
 import { fsPath } from "../../shared/utils/fs";
@@ -29,6 +29,35 @@ describe("extension api", () => {
 		await commands.executeCommand("_dart.reloadExtension", ExtensionRestartReason.Test);
 		await waitForResult(() => didChange);
 		sub.dispose();
+	});
+
+	it("disposes document link providers when reloading the extension", async () => {
+		await activateWithoutAnalysis();
+
+		const realRegisterDocumentLinkProvider = languages.registerDocumentLinkProvider.bind(languages);
+		const disposeCounts: number[] = [];
+		sb.stub(languages, "registerDocumentLinkProvider").callsFake((selector, provider) => {
+			const disposable = realRegisterDocumentLinkProvider(selector, provider);
+			const isTestDataSelector = typeof selector === "object"
+				&& !Array.isArray(selector)
+				&& "scheme" in selector
+				&& selector.scheme === "vscode-test-data";
+			if (!isTestDataSelector)
+				return disposable;
+
+			const index = disposeCounts.length;
+			disposeCounts.push(0);
+			return new Disposable(() => {
+				disposeCounts[index]++;
+				disposable.dispose();
+			});
+		});
+
+		await commands.executeCommand("_dart.reloadExtension", ExtensionRestartReason.Test);
+		assert.deepEqual(disposeCounts, [0, 0]);
+
+		await commands.executeCommand("_dart.reloadExtension", ExtensionRestartReason.Test);
+		assert.deepEqual(disposeCounts, [1, 1, 0, 0]);
 	});
 
 	it("coalesces overlapping extension reloads without breaking the analyzer", async () => {

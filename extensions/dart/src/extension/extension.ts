@@ -614,8 +614,8 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 	}
 
 	if (vs.languages.registerDocumentLinkProvider) {
-		vs.languages.registerDocumentLinkProvider({ scheme: "vscode-test-data" }, packageLinkProvider);
-		vs.languages.registerDocumentLinkProvider({ scheme: "vscode-test-data" }, fileLinkProvider);
+		context.subscriptions.push(vs.languages.registerDocumentLinkProvider({ scheme: "vscode-test-data" }, packageLinkProvider));
+		context.subscriptions.push(vs.languages.registerDocumentLinkProvider({ scheme: "vscode-test-data" }, fileLinkProvider));
 	}
 
 	// Register our view providers.
