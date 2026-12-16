@@ -359,6 +359,8 @@ export class DebugCommands implements IAmDisposable {
 		// Attach commands.
 		this.disposables.push(vs.commands.registerCommand("dart.attach", async () => {
 			await vs.debug.startDebugging(undefined, {
+				// Force the Dart debugger so this command doesn't fall back to Flutter attach in Flutter workspaces.
+				debuggerType: DebuggerType.Dart,
 				name: "Dart: Attach to Process",
 				request: "attach",
 				type: "dart",
