@@ -3,7 +3,7 @@ import * as fs from "fs";
 import * as vs from "vscode";
 import { PackageCacheData } from "../../../shared/pub/pub_add";
 import { fsPath } from "../../../shared/utils/fs";
-import { activate, createTempPubPackage, currentDoc, helloWorldExampleSubFolder, helloWorldFolder, helloWorldPubspec, privateApi, rangeOf, sb, setTestContent, waitForNextAnalysis } from "../../helpers";
+import { activate, createTempPubPackage, currentDoc, getCodeActions, helloWorldExampleSubFolder, helloWorldFolder, helloWorldPubspec, privateApi, rangeOf, sb, setTestContent, waitForNextAnalysis } from "../../helpers";
 import { ChildProcessSpawnStub } from "../../mocks/child_process_spawn_stub";
 
 describe("pub add", () => {
@@ -178,10 +178,7 @@ describe("pub add", () => {
 		const spawn = ChildProcessSpawnStub.dartPub();
 		await waitForNextAnalysis(() => setTestContent(`import 'package:${packageName}/${packageName}.dart';`));
 
-		const fixResults = await vs.commands.executeCommand<vs.CodeAction[]>("vscode.executeCodeActionProvider", currentDoc().uri, rangeOf(`|package:${packageName}|`));
-		const addDependencyFixes = fixResults.filter((r) => r.title.includes(`Add '${packageName}' to dependencies`));
-		assert.equal(addDependencyFixes.length, 1);
-		const addDependencyFix = addDependencyFixes[0];
+		const [addDependencyFix] = await getCodeActions({ title: `Add '${packageName}' to dependencies`, requireExactlyOne: true }, rangeOf(`|package:${packageName}|`));
 
 		await vs.commands.executeCommand(addDependencyFix.command!.command, ...addDependencyFix.command!.arguments!); // eslint-disable-line @typescript-eslint/no-unsafe-argument
 		spawn.assertDartCalls([{ cwd: fsPath(helloWorldFolder), args: ["pub", "add", packageName] }]);
@@ -192,10 +189,9 @@ describe("pub add", () => {
 		assert.equal(pubspecContainsPackage(packageName), true);
 		await waitForNextAnalysis(() => setTestContent(`import 'package:${packageName}/meta.dart';`));
 
-		const fixResults = await vs.commands.executeCommand<vs.CodeAction[]>("vscode.executeCodeActionProvider", currentDoc().uri, rangeOf(`|package:${packageName}|`));
-		const addDependencyFixes = fixResults.filter((r) => r.title.includes(`Add '${packageName}' to dependencies`));
-		const addDevDependencyFixes = fixResults.filter((r) => r.title.includes(`Add '${packageName}' to dev_dependencies`));
-		assert.equal(addDependencyFixes.length, 1);
+		const range = rangeOf(`|package:${packageName}|`);
+		await getCodeActions({ title: `Add '${packageName}' to dependencies`, requireExactlyOne: true }, range);
+		const addDevDependencyFixes = await getCodeActions({ title: `Add '${packageName}' to dev_dependencies`, waitForMatch: false }, range);
 		assert.equal(addDevDependencyFixes.length, 0);
 	});
 
