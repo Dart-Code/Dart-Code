@@ -158,6 +158,24 @@ describe(`flutter run debugger`, () => {
 			assert.ok(showInformationMessage.notCalled);
 		});
 
+		it("when attaching with explicit debuggerType in a Flutter workspace", async () => {
+			const dartAttachConfig = await getAttachConfiguration({
+				debuggerType: "dart",
+				vmServiceUri: "http://127.0.0.1:8181",
+			});
+			assert.ok(dartAttachConfig);
+			assert.equal(dartAttachConfig.debuggerType, DebuggerType.Dart);
+			assert.equal(dartAttachConfig.vmServiceUri, "http://127.0.0.1:8181");
+			assert.equal(dartAttachConfig.flutterSdkPath, undefined);
+
+			const flutterAttachConfig = await getAttachConfiguration({
+				debuggerType: "flutter",
+			});
+			assert.ok(flutterAttachConfig);
+			assert.equal(flutterAttachConfig.debuggerType, DebuggerType.Flutter);
+			assert.ok(flutterAttachConfig.flutterSdkPath);
+		});
+
 		it("when running dart.attach in a Flutter workspace uses Dart debugger and prompts for VM service URI", async () => {
 			const dm = privateApi.deviceManager;
 			assert.ok(dm);

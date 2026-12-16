@@ -3577,6 +3577,14 @@
 					},
 					"attach": {
 						"properties": {
+							"debuggerType": {
+								"type": "string",
+								"enum": [
+									"dart",
+									"flutter"
+								],
+								"markdownDescription": "Allows overriding the type of Dart/Flutter debugger to use. The type of debugger is usually determined automatically and use of this setting is discouraged unless you are attaching to something that doesn't match the workspace (for example forcing `dart` when attaching to a Dart process in a Flutter workspace)."
+							},
 							"cwd": {
 								"type": "string",
 								"description": "Workspace root."
