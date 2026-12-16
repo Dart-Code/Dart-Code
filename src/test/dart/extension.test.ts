@@ -195,19 +195,18 @@ describe("extension manifests", () => {
 		const dartManifest = readJson(path.join(repoRoot, "extensions", "dart", "package.json")) as ExtensionManifest;
 		const commandPaletteEntries = dartManifest.contributes?.menus?.commandPalette ?? [];
 		const commandPaletteMap = new Map(commandPaletteEntries.map((m) => [m.command, m]));
-		// Match negated `inDebugMode` tokens while allowing positive `inDebugMode` checks.
-		const negatedInDebugModePattern = /!\s*inDebugMode\b/;
 
 		for (const command of ["dart.attach", "flutter.attach", "flutter.attachProcess", "flutter.runProfileMode", "flutter.runReleaseMode"]) {
 			const when = commandPaletteMap.get(command)?.when;
 			assert.ok(when, `Expected "${command}" to have a commandPalette when clause`);
-			assert.equal(negatedInDebugModePattern.test(when), false, `Expected "${command}" commandPalette when clause not to include "!inDebugMode", got "${when}"`);
+			assert.equal(/\binDebugMode\b/.test(when), false, `Expected "${command}" commandPalette when clause not to depend on "inDebugMode", got "${when}"`);
 		}
 
-		// Concurrent debug sessions are supported, so Command Palette commands should not hide behind !inDebugMode
-		// (only the dart.rerunLastDebugSession keybinding keeps !inDebugMode so it does not shadow Restart Debugging).
+		// Concurrent debug sessions are supported, so no Command Palette command should hide behind !inDebugMode
+		// (debug-session commands legitimately require positive `inDebugMode`, and only the dart.rerunLastDebugSession
+		// keybinding keeps !inDebugMode so it does not shadow Restart Debugging).
 		const commandsBlockedInDebugMode = commandPaletteEntries
-			.filter((m) => negatedInDebugModePattern.test(m.when ?? ""))
+			.filter((m) => /!\s*inDebugMode\b/.test(m.when ?? ""))
 			.map((m) => m.command);
 		assert.deepStrictEqual(commandsBlockedInDebugMode, []);
 	});
