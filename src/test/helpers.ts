@@ -296,11 +296,11 @@ function setupTestLogging(): boolean {
 	return true;
 }
 
-export async function activate(file?: vs.Uri | null, initialAnalysisTimeoutSeconds = 120): Promise<void> {
+export async function activate(file?: vs.Uri | null): Promise<void> {
 	const editorChanged = await activateWithoutAnalysis(file);
 
 	logger.info(`Waiting for initial analysis`);
-	await withTimeout(privateApi.initialAnalysis, "Initial analysis did not complete", initialAnalysisTimeoutSeconds);
+	await withTimeout(privateApi.initialAnalysis, "Initial analysis did not complete", 120);
 	// Opening a file above may start analysis after a short period so give it time to start
 	// before we continue.
 	if (editorChanged)

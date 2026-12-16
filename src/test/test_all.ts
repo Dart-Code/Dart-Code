@@ -102,9 +102,7 @@ async function runTests(testFolderName: string, workspaceFolder: string, { inclu
 			extensionTestsEnv: { ...testEnv, ...env },
 			extensionTestsPath: testFolder,
 			launchArgs: [
-				path.isAbsolute(workspaceFolder)
-					? workspaceFolder
-					: path.join(cwd, "src", "test", "test_projects", workspaceFolder),
+				path.join(cwd, "src", "test", "test_projects", workspaceFolder),
 				...(tempUserDataDir ? ["--user-data-dir", tempUserDataDir] : []),
 				"--profile-temp",
 				"--crash-reporter-directory",
@@ -220,14 +218,6 @@ async function runAllTests(): Promise<void> {
 			await runTests("dart_nested", "dart_nested", { includeFlutterExtension: false });
 			await runTests("dart_nested_flutter", "dart_nested_flutter", { includeFlutterExtension: true });
 			await runTests("dart_nested_flutter2", "dart_nested_flutter2", { includeFlutterExtension: true });
-		}
-		if (shouldRunBot("flutter_repo", { onlyIfExplicit: true })) {
-			if (process.env.FLUTTER_REPO_PATH) {
-				await runTests("flutter_repository", process.env.FLUTTER_REPO_PATH, { includeFlutterExtension: true });
-			} else {
-				console.error("process.env.FLUTTER_REPO_PATH not set, skipping flutter_repo tests");
-				exitCode = 1;
-			}
 		}
 		if (!ranAnyTests && testFilterArgs.length > 0)
 			console.warn(`No tests matched filter(s): ${testFilterArgs.join(", ")}`);
