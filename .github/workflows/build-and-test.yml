@@ -112,7 +112,9 @@ jobs:
 
     env:
       RUN_TESTS: ${{ needs.build_exclusions.outputs.run_tests }}
-      INCLUDE_COVERAGE: ${{ needs.build_exclusions.outputs.run_tests == 'true' && matrix.build-version == 'stable' }}
+      # Collect coverage only on Linux stable so PR, master, and full runs share a consistent
+      # single-OS baseline without Merge coverage collisions or non-Linux instrumentation overhead.
+      INCLUDE_COVERAGE: ${{ needs.build_exclusions.outputs.run_tests == 'true' && matrix.os == 'ubuntu-latest' && matrix.build-version == 'stable' }}
       # Both dart* and misc bots need the standalone Dart SDK.
       NEEDS_DART: ${{ needs.build_exclusions.outputs.run_tests == 'true' && (startsWith(matrix.bot, 'dart') || matrix.bot == 'misc') }}
       # Both flutter* (except flutter_snap, which installs via snap) and misc bots need the Flutter SDK.
