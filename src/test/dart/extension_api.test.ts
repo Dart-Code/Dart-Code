@@ -2,7 +2,7 @@ import { strict as assert } from "assert";
 import * as fs from "fs";
 import * as path from "path";
 import * as sinon from "sinon";
-import { ConfigurationTarget, commands, workspace } from "vscode";
+import { ConfigurationTarget, Disposable, commands, languages, workspace } from "vscode";
 import * as ls from "vscode-languageclient";
 import { ExtensionRestartReason } from "../../shared/constants";
 import { fsPath } from "../../shared/utils/fs";
@@ -31,10 +31,28 @@ describe("extension api", () => {
 		sub.dispose();
 	});
 
-	it("coalesces overlapping extension reloads without breaking the analyzer", async () => {
+	it("coalesces overlapping extension reloads and disposes subscriptions without breaking the analyzer", async () => {
 		await activateWithoutAnalysis();
 		const initialAnalyzer = privateApi.analyzer;
 		const warnSpy = sb.spy(privateApi.logger, "warn");
+		const realRegisterDocumentLinkProvider = languages.registerDocumentLinkProvider.bind(languages);
+		const linkProviderDisposeCounts: number[] = [];
+		sb.stub(languages, "registerDocumentLinkProvider").callsFake((selector, provider) => {
+			const disposable = realRegisterDocumentLinkProvider(selector, provider);
+			const isTestDataSelector = typeof selector === "object"
+				&& !Array.isArray(selector)
+				&& "scheme" in selector
+				&& selector.scheme === "vscode-test-data";
+			if (!isTestDataSelector)
+				return disposable;
+
+			const index = linkProviderDisposeCounts.length;
+			linkProviderDisposeCounts.push(0);
+			return new Disposable(() => {
+				linkProviderDisposeCounts[index]++;
+				disposable.dispose();
+			});
+		});
 
 		// Trigger two concurrent reloads; the second arrives while the first is still
 		// deactivating and should coalesce into the first reload rather than spawning
@@ -51,6 +69,7 @@ describe("extension api", () => {
 		assert.equal(initialAnalyzer.isDisposed, true);
 		assert.notStrictEqual(firstReloadAnalyzer, initialAnalyzer);
 		assert.equal(firstReloadAnalyzer.isDisposed, false);
+		assert.deepEqual(linkProviderDisposeCounts, [0, 0]);
 
 		// Immediately trigger another reload while `firstReloadAnalyzer`'s LanguageClient
 		// is still starting up in the background (before `initialAnalysis` completes),
@@ -66,6 +85,7 @@ describe("extension api", () => {
 		);
 		assert.notStrictEqual(privateApi.analyzer, firstReloadAnalyzer);
 		assert.equal(privateApi.analyzer.isDisposed, false);
+		assert.deepEqual(linkProviderDisposeCounts, [1, 1, 0, 0]);
 
 		// Wait for initial/current analysis on the newly reloaded analyzer and verify
 		// that it is functional and serving LSP requests (such as document outlines)
