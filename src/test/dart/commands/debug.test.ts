@@ -11,7 +11,7 @@ import { VmServiceInfo } from "../../../shared/services/tooling_daemon_services"
 import { PromiseCompleter } from "../../../shared/utils";
 import { fsPath, homeRelativePath, isWithinPathOrEqual } from "../../../shared/utils/fs";
 import { startFakeDebugSession } from "../../debug_helpers";
-import { activate, currentDoc, defer, getLaunchConfiguration, getRandomTempFolder, helloWorldExampleSubFolderMainFile, helloWorldFolder, helloWorldMainFile, helloWorldTestMainFile, myPackageThingFile, privateApi, sb, setConfigForTest, setTestContent, tryDelete, waitForResult } from "../../helpers";
+import { activate, currentDoc, defer, FakeQuickPick, getLaunchConfiguration, getRandomTempFolder, helloWorldExampleSubFolderMainFile, helloWorldFolder, helloWorldMainFile, helloWorldTestMainFile, myPackageThingFile, privateApi, sb, setConfigForTest, setTestContent, tryDelete, waitForResult } from "../../helpers";
 
 describe("debug commands", () => {
 	before("activate", () => activate());
@@ -251,7 +251,8 @@ describe("debug commands", () => {
 			assert.deepStrictEqual(customSeparator, { kind: vs.QuickPickItemKind.Separator, label: "" });
 			assert.ok(customItem);
 			assert.equal(customItem.alwaysShow, true);
-			assert.equal(customItem.label, "$(plug) Connect to http://127.0.0.1:8181");
+			assert.equal(customItem.label, "$(plug) Connect to VM Service");
+			assert.equal(customItem.detail, "http://127.0.0.1:8181");
 			assert.equal(customItem.description, undefined);
 
 			// Accepting with no selected/active item falls back to normalizing quickPick.value directly.
@@ -280,7 +281,7 @@ describe("debug commands", () => {
 			const firstPromptPromise = vs.commands.executeCommand<string | undefined>("dart.promptForVmService", "ws://127.0.0.1:9000/ws");
 			await waitForResult(() => quickPick.shown, "QuickPick was not shown");
 			assert.equal(quickPick.value, "ws://127.0.0.1:9000/ws");
-			assert.equal(quickPick.items.some((i) => i.label === "$(plug) Connect to ws://127.0.0.1:9000/ws"), true);
+			assert.equal(quickPick.items.some((i) => i.label === "$(plug) Connect to VM Service" && i.detail === "ws://127.0.0.1:9000/ws"), true);
 
 			// Trigger refresh before firstFetch completes; firstFetch resolving later must be ignored.
 			assert.equal(quickPick.buttons.length, 1);
@@ -324,12 +325,78 @@ describe("debug commands", () => {
 
 			quickPick.setValue("08123");
 			assert.equal(quickPick.items.length, 1);
-			assert.equal(quickPick.items[0].label, "$(plug) Connect to http://127.0.0.1:8123");
+			assert.equal(quickPick.items[0].label, "$(plug) Connect to VM Service");
+			assert.equal(quickPick.items[0].detail, "http://127.0.0.1:8123");
 			quickPick.selectedItems = [quickPick.items[0]];
 			quickPick.fireAccept();
 
 			assert.equal(await resultPromise, "http://127.0.0.1:8123");
 			assert.equal(quickPick.disposed, true);
+		});
+
+		it("keeps a matching discovered authenticated URI focused ahead of the manual fallback when typing a port in a real QuickPick", async () => {
+			const daemon = ensureToolingDaemon();
+
+			sb.stub(privateApi.dartCapabilities, "supportsDtdIncludeOtherDtds").get(() => true);
+			sb.stub(daemon, "getVmServices").resolves([
+				{
+					name: "bin/other.dart",
+					uri: "ws://127.0.0.1:41001/xyz=/ws",
+					workingDirectory: helloWorldFolder.toString(),
+				},
+				{
+					name: "bin/main.dart",
+					uri: "ws://127.0.0.1:8181/abc=/ws",
+					workingDirectory: helloWorldFolder.toString(),
+				},
+			]);
+
+			type PickerItem = vs.QuickPickItem & { vmServiceUri?: string };
+			const origCreateQuickPick = vs.window.createQuickPick.bind(vs.window);
+			const capturedQuickPicks: Array<vs.QuickPick<PickerItem>> = [];
+			sb.stub(vs.window, "createQuickPick").callsFake(() => {
+				const qp = origCreateQuickPick<PickerItem>();
+				capturedQuickPicks.push(qp);
+				defer("hide quickPick", () => qp.hide());
+				return qp;
+			});
+
+			async function runWithTypedValue(typedValue: string) {
+				const pickIndex = capturedQuickPicks.length;
+				const resultPromise = vs.commands.executeCommand<string | undefined>("dart.promptForVmService");
+				await waitForResult(() => {
+					const qp = capturedQuickPicks[pickIndex];
+					return !!qp && !qp.busy && qp.activeItems[0]?.label === "bin/other.dart";
+				}, "Real QuickPick did not load initial items");
+				const qp = capturedQuickPicks[pickIndex];
+
+				let activeEventsAfterCustom = 0;
+				const activeSub = qp.onDidChangeActive(() => {
+					if (qp.items.some((i) => i.alwaysShow))
+						activeEventsAfterCustom++;
+				});
+				defer("dispose active listener", () => activeSub.dispose());
+
+				qp.value = typedValue;
+				await waitForResult(() => qp.items.some((i) => i.alwaysShow) && activeEventsAfterCustom > 0, `Real QuickPick did not update active item for "${typedValue}"`);
+				const activeItem = qp.activeItems[0];
+
+				await vs.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem");
+				const result = await resultPromise;
+				return { activeItem, result };
+			}
+
+			// Case 1: Typing a discovered port keeps the authenticated discovered session focused.
+			const matched = await runWithTypedValue("8181");
+			assert.equal(matched.activeItem?.label, "bin/main.dart");
+			assert.equal(matched.activeItem?.detail, "ws://127.0.0.1:8181/abc=/ws");
+			assert.equal(matched.result, "ws://127.0.0.1:8181/abc=/ws");
+
+			// Case 2: Typing an unmatched port focuses the manual Connect to VM Service fallback.
+			const unmatched = await runWithTypedValue("9999");
+			assert.equal(unmatched.activeItem?.label, "$(plug) Connect to VM Service");
+			assert.equal(unmatched.activeItem?.detail, "http://127.0.0.1:9999");
+			assert.equal(unmatched.result, "http://127.0.0.1:9999");
 		});
 	});
 
@@ -1343,75 +1410,3 @@ describe("debug commands", () => {
 		});
 	});
 });
-
-class FakeQuickPick<T extends vs.QuickPickItem> implements vs.QuickPick<T> {
-	public title: string | undefined;
-	public step: number | undefined;
-	public totalSteps: number | undefined;
-	public enabled = true;
-	public busy = false;
-	public ignoreFocusOut = false;
-	public value = "";
-	public placeholder: string | undefined;
-	public buttons: readonly vs.QuickInputButton[] = [];
-	public items: readonly T[] = [];
-	public canSelectMany = false;
-	public matchOnDescription = false;
-	public matchOnDetail = false;
-	public keepScrollPosition?: boolean;
-	public activeItems: readonly T[] = [];
-	public selectedItems: readonly T[] = [];
-
-	public shown = false;
-	public disposed = false;
-
-	private readonly onDidChangeValueEmitter = new vs.EventEmitter<string>();
-	private readonly onDidAcceptEmitter = new vs.EventEmitter<void>();
-	private readonly onDidTriggerButtonEmitter = new vs.EventEmitter<vs.QuickInputButton>();
-	private readonly onDidTriggerItemButtonEmitter = new vs.EventEmitter<vs.QuickPickItemButtonEvent<T>>();
-	private readonly onDidChangeActiveEmitter = new vs.EventEmitter<readonly T[]>();
-	private readonly onDidChangeSelectionEmitter = new vs.EventEmitter<readonly T[]>();
-	private readonly onDidHideEmitter = new vs.EventEmitter<void>();
-
-	public readonly onDidChangeValue = this.onDidChangeValueEmitter.event;
-	public readonly onDidAccept = this.onDidAcceptEmitter.event;
-	public readonly onDidTriggerButton = this.onDidTriggerButtonEmitter.event;
-	public readonly onDidTriggerItemButton = this.onDidTriggerItemButtonEmitter.event;
-	public readonly onDidChangeActive = this.onDidChangeActiveEmitter.event;
-	public readonly onDidChangeSelection = this.onDidChangeSelectionEmitter.event;
-	public readonly onDidHide = this.onDidHideEmitter.event;
-
-	public show(): void {
-		this.shown = true;
-	}
-
-	public hide(): void {
-		this.shown = false;
-		if (!this.disposed)
-			this.onDidHideEmitter.fire();
-	}
-
-	public dispose(): void {
-		this.disposed = true;
-		this.onDidChangeValueEmitter.dispose();
-		this.onDidAcceptEmitter.dispose();
-		this.onDidTriggerButtonEmitter.dispose();
-		this.onDidTriggerItemButtonEmitter.dispose();
-		this.onDidChangeActiveEmitter.dispose();
-		this.onDidChangeSelectionEmitter.dispose();
-		this.onDidHideEmitter.dispose();
-	}
-
-	public setValue(value: string): void {
-		this.value = value;
-		this.onDidChangeValueEmitter.fire(value);
-	}
-
-	public fireAccept(): void {
-		this.onDidAcceptEmitter.fire();
-	}
-
-	public fireTriggerButton(button: vs.QuickInputButton): void {
-		this.onDidTriggerButtonEmitter.fire(button);
-	}
-}

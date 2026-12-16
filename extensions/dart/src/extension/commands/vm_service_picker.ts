@@ -61,30 +61,35 @@ function normalizeVmServiceUriOrPort(rawInput: string | undefined): string | und
 }
 
 /**
- * Normalizes a VM Service URI for equality comparisons across `http`/`ws` schemes
- * and trailing `/ws` segments.
+ * Converts a WebSocket VM Service URI (`ws://` / `wss://`) to its HTTP base
+ * form (`http://` / `https://`) with any terminal `/ws` segment stripped while
+ * preserving any auth-code path segment.
+ *
+ * Non-WebSocket or unparseable URIs are returned unchanged (trimmed).
  */
-function normalizeVmServiceUriForComparison(uri: string): string {
+export function convertVmServiceWsUriToHttp(uri: string): string {
 	const trimmed = uri.trim();
 	try {
 		const parsed = new URL(trimmed);
-		const protocol = parsed.protocol === "http:"
-			? "ws:"
-			: parsed.protocol === "https:"
-				? "wss:"
-				: parsed.protocol;
-		let pathname = parsed.pathname;
-		if (pathname.endsWith("/ws/"))
-			pathname = pathname.slice(0, -4);
-		else if (pathname.endsWith("/ws"))
-			pathname = pathname.slice(0, -3);
-		else if (pathname.endsWith("/"))
-			pathname = pathname.slice(0, -1);
-
-		return `${protocol}//${parsed.host}${pathname}`;
+		if (parsed.protocol !== "ws:" && parsed.protocol !== "wss:")
+			return trimmed;
+		parsed.protocol = parsed.protocol === "wss:" ? "https:" : "http:";
+		if (parsed.pathname.endsWith("/ws/"))
+			parsed.pathname = parsed.pathname.slice(0, -3);
+		else if (parsed.pathname.endsWith("/ws"))
+			parsed.pathname = `${parsed.pathname.slice(0, -3)}/`;
+		return parsed.toString();
 	} catch {
 		return trimmed;
 	}
+}
+
+/**
+ * Normalizes a VM Service URI for equality comparisons across `http`/`ws` schemes
+ * and trailing `/ws` or `/` segments.
+ */
+function normalizeVmServiceUriForComparison(uri: string): string {
+	return convertVmServiceWsUriToHttp(uri).replace(/\/+$/, "");
 }
 
 function nonEmpty(value: string | undefined): string | undefined {
@@ -293,12 +298,15 @@ async function showVmServiceQuickPick(
 		if (normalized) {
 			const customItem: VmServiceQuickPickItem = {
 				alwaysShow: true,
-				label: `$(plug) Connect to ${normalized}`,
+				detail: normalized,
+				label: "$(plug) Connect to VM Service",
 				vmServiceUri: normalized,
 			};
-			// Append after discovered items (with an empty separator) so matching
-			// running sessions stay at the top and the manual entry does not
-			// inherit the previous section header.
+			// Keep the URI in `detail` with a fixed label (containing no digits,
+			// colons, or slashes) so VS Code's QuickPick comparator never ranks this
+			// fallback above discovered items whose URIs also match in `detail`.
+			// Append after an empty separator so the fallback does not inherit the
+			// previous section header.
 			quickPick.items = discoveredItems.length
 				? [...discoveredItems, { kind: vs.QuickPickItemKind.Separator, label: "" }, customItem]
 				: [customItem];
