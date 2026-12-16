@@ -81,8 +81,13 @@ describe("debug commands", () => {
 				assert.equal(options?.value, "1234");
 				assert.equal(options?.validateInput?.("8123"), undefined);
 				assert.equal(options?.validateInput?.("ws://127.0.0.1:8123/ws"), undefined);
+				assert.equal(options?.validateInput?.("HTTP://127.0.0.1:8123"), undefined);
 				assert.equal(options?.validateInput?.("99999"), "Please enter a valid VM Service URI or a port number");
 				assert.equal(options?.validateInput?.("ftp://127.0.0.1:8123"), "Please enter a valid VM Service URI or a port number");
+				assert.equal(options?.validateInput?.("http://:"), "Please enter a valid VM Service URI or a port number");
+				assert.equal(options?.validateInput?.("ws:///"), "Please enter a valid VM Service URI or a port number");
+				assert.equal(options?.validateInput?.("http:///foo"), "Please enter a valid VM Service URI or a port number");
+				assert.equal(options?.validateInput?.("http://127.0.0.1:99999"), "Please enter a valid VM Service URI or a port number");
 
 				return "8123";
 			});
@@ -191,7 +196,7 @@ describe("debug commands", () => {
 					{ description: undefined, detail: undefined, kind: vs.QuickPickItemKind.Separator, label: "Other Workspaces" },
 					{ description: `${homeRelativePath(externalDir)} · Visual Studio Code`, detail: "ws://127.0.0.1:41003/jkl=/ws", kind: undefined, label: "Kind: Flutter - Device: Chrome - Package: other_app" },
 					{ description: `${homeRelativePath(parentWorkspaceDir)} · Visual Studio Code`, detail: "ws://127.0.0.1:41004/mno=/ws", kind: undefined, label: "Sibling App" },
-					{ description: undefined, detail: "ws://127.0.0.1:41006/stu=/ws", kind: undefined, label: "ws://127.0.0.1:41006/stu=/ws" },
+					{ description: undefined, detail: undefined, kind: undefined, label: "ws://127.0.0.1:41006/stu=/ws" },
 					{ description: undefined, detail: undefined, kind: vs.QuickPickItemKind.Separator, label: "Already Attached" },
 					{ description: "Already attached in this window", detail: "ws://127.0.0.1:41000/abc=/ws", kind: undefined, label: "$(check) Existing App" },
 				],
@@ -227,21 +232,28 @@ describe("debug commands", () => {
 			const resultPromise = vs.commands.executeCommand<string | undefined>("dart.promptForVmService");
 			await waitForResult(() => quickPick.shown && !quickPick.busy, "QuickPick did not finish loading");
 
-			// Accepting an already-attached item notifies the user and leaves the picker open.
+			// Accepting an already-attached item notifies the user, clears selection, and leaves the picker open.
 			const attachedItem = quickPick.items.find((i) => i.label === "$(check) Attached App");
 			assert.ok(attachedItem);
 			quickPick.selectedItems = [attachedItem];
 			quickPick.fireAccept();
 			assert.ok(showInfo.calledOnceWithExactly("Already attached to \"Attached App\"."));
+			assert.equal(quickPick.selectedItems.length, 0);
 			assert.equal(quickPick.disposed, false);
 
-			// Invalid text does not produce a custom connect item and warns on Enter.
-			quickPick.selectedItems = [];
+			// Filtering with non-URI text does not rebuild quickPick.items on each keystroke.
+			const assignCountBeforeFilter = quickPick.itemsAssignCount;
+			quickPick.setValue("Local");
+			quickPick.setValue("Local App");
+			assert.equal(quickPick.itemsAssignCount, assignCountBeforeFilter);
+
+			// Invalid text does not produce a custom connect item, warns on Enter, and does not repeat already-attached.
 			quickPick.activeItems = [];
 			quickPick.setValue("ftp://127.0.0.1:8181");
 			assert.equal(quickPick.items.some((i) => i.alwaysShow), false);
 			quickPick.fireAccept();
 			assert.ok(showWarning.calledOnceWithExactly("Please enter a valid VM Service URI or a port number"));
+			assert.ok(showInfo.calledOnce);
 			assert.equal(quickPick.disposed, false);
 
 			// Entering a port appends an empty separator and Connect item after discovered items.
@@ -301,6 +313,7 @@ describe("debug commands", () => {
 			assert.equal(quickPick.disposed, true);
 			thirdFetch.resolve([{ name: "Late", uri: "ws://127.0.0.1:9300/ws" }]);
 			await Promise.resolve();
+			assert.equal(quickPick.items.some((i) => i.label === "Late"), false);
 		});
 
 		it("keeps the picker usable for manual entry when getVmServices fails or returns undefined", async () => {

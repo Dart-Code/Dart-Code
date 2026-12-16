@@ -1776,7 +1776,18 @@ export class FakeQuickPick<T extends vs.QuickPickItem> implements vs.QuickPick<T
 	public value = "";
 	public placeholder: string | undefined;
 	public buttons: readonly vs.QuickInputButton[] = [];
-	public items: readonly T[] = [];
+	private _items: readonly T[] = [];
+	public itemsAssignCount = 0;
+
+	public get items(): readonly T[] {
+		return this._items;
+	}
+
+	public set items(value: readonly T[]) {
+		this._items = value;
+		this.itemsAssignCount++;
+	}
+
 	public canSelectMany = false;
 	public matchOnDescription = false;
 	public matchOnDetail = false;

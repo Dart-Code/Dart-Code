@@ -52,10 +52,15 @@ function normalizeVmServiceUriOrPort(rawInput: string | undefined): string | und
 		return undefined;
 	}
 
-	// Uri.parse doesn't seem to work as expected, so do our own basic validation.
-	// https://github.com/Microsoft/vscode/issues/49818
-	if (/^(https?|wss?):\/\/\S+$/.test(input))
-		return input;
+	if (/^(https?|wss?):\/\/[^/\s]\S*$/i.test(input)) {
+		try {
+			const parsed = new URL(input);
+			if (parsed.hostname)
+				return input;
+		} catch {
+			return undefined;
+		}
+	}
 
 	return undefined;
 }
@@ -185,7 +190,7 @@ function buildDiscoveredVmServiceItems(
 			alreadyAttachedItems.push({
 				alreadyAttached: true,
 				description: "Already attached in this window",
-				detail: info.uri,
+				detail: sessionName === info.uri ? undefined : info.uri,
 				label: `$(check) ${sessionName}`,
 				sessionName,
 				vmServiceUri: info.uri,
@@ -236,7 +241,7 @@ function buildDiscoveredVmServiceItems(
 		const label = nonEmpty(info.name) ?? fallbackName ?? info.uri;
 		const item: VmServiceQuickPickItem = {
 			description,
-			detail: info.uri,
+			detail: label === info.uri ? undefined : info.uri,
 			label,
 			vmServiceUri: info.uri,
 		};
@@ -290,11 +295,20 @@ async function showVmServiceQuickPick(
 	let discoveredItems: VmServiceQuickPickItem[] = [];
 	let fetchGeneration = 0;
 	let isDisposed = false;
+	let lastCustomUri: string | undefined;
+	let hasInitializedItems = false;
 
-	const updateItems = () => {
+	const updateItems = (force = false) => {
 		if (isDisposed)
 			return;
 		const normalized = normalizeVmServiceUriOrPort(quickPick.value);
+		// Skip reassigning items during normal text filtering so VS Code avoids
+		// unnecessary IPC list rebuilds when the custom item state is unchanged.
+		if (!force && hasInitializedItems && normalized === lastCustomUri)
+			return;
+		hasInitializedItems = true;
+		lastCustomUri = normalized;
+
 		if (normalized) {
 			const customItem: VmServiceQuickPickItem = {
 				alwaysShow: true,
@@ -324,7 +338,7 @@ async function showVmServiceQuickPick(
 				return;
 
 			discoveredItems = buildDiscoveredVmServiceItems(vmServices ?? [], activeSessions);
-			updateItems();
+			updateItems(true);
 		} catch {
 			// `getVmServices` already logs errors; keep the picker usable for manual input.
 		} finally {
@@ -354,6 +368,9 @@ async function showVmServiceQuickPick(
 				quickPick.onDidAccept(() => {
 					const selected = quickPick.selectedItems[0] ?? quickPick.activeItems[0];
 					if (selected?.alreadyAttached) {
+						// Clear selection so subsequent Enter on non-matching text
+						// falls through to manual input instead of repeating this notice.
+						quickPick.selectedItems = [];
 						void vs.window.showInformationMessage(`Already attached to "${selected.sessionName ?? selected.label}".`);
 						return;
 					}
