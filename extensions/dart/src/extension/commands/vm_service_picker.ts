@@ -1,0 +1,372 @@
+import * as path from "path";
+import * as vs from "vscode";
+import { DartCapabilities } from "../../../../../src/shared/capabilities/dart";
+import { DartToolingDaemon } from "../../../../../src/shared/services/tooling_daemon";
+import { VmServiceInfo } from "../../../../../src/shared/services/tooling_daemon_services";
+import { fsPath, homeRelativePath, isWithinPathOrEqual } from "../../../../../src/shared/utils/fs";
+import { DartDebugSessionInformation } from "../../../../../src/shared/vscode/interfaces";
+
+export interface VmServiceQuickPickItem extends vs.QuickPickItem {
+	alreadyAttached?: boolean;
+	sessionName?: string;
+	vmServiceUri?: string;
+}
+
+export interface PromptForVmServiceOptions {
+	activeSessions: readonly DartDebugSessionInformation[];
+	dartCapabilities: DartCapabilities;
+	defaultValue?: string;
+	toolingDaemon: DartToolingDaemon | undefined;
+}
+
+/**
+ * Prompts the user to select a running VM Service discovered via DTD or enter
+ * a VM Service URI / port number manually.
+ *
+ * Falls back to a plain input box when DTD cross-instance discovery is not
+ * available.
+ */
+export async function promptForVmService(options: PromptForVmServiceOptions): Promise<string | undefined> {
+	const { activeSessions, dartCapabilities, defaultValue, toolingDaemon } = options;
+	if (!toolingDaemon || !dartCapabilities.supportsDtdIncludeOtherDtds)
+		return showVmServiceInputBox(defaultValue);
+
+	return showVmServiceQuickPick(toolingDaemon, activeSessions, defaultValue);
+}
+
+/**
+ * Validates and normalizes a user-supplied VM Service URI or bare port number.
+ *
+ * Returns `undefined` when the input is empty or not a valid port or HTTP/WS URI.
+ */
+function normalizeVmServiceUriOrPort(rawInput: string | undefined): string | undefined {
+	const input = rawInput?.trim();
+	if (!input)
+		return undefined;
+
+	if (/^[0-9]+$/.test(input)) {
+		const port = Number(input);
+		if (port >= 1 && port <= 65535)
+			return `http://127.0.0.1:${input}`;
+		return undefined;
+	}
+
+	// Uri.parse doesn't seem to work as expected, so do our own basic validation.
+	// https://github.com/Microsoft/vscode/issues/49818
+	if (/^(https?|wss?):\/\/\S+$/.test(input))
+		return input;
+
+	return undefined;
+}
+
+/**
+ * Normalizes a VM Service URI for equality comparisons across `http`/`ws` schemes
+ * and trailing `/ws` segments.
+ */
+function normalizeVmServiceUriForComparison(uri: string): string {
+	const trimmed = uri.trim();
+	try {
+		const parsed = new URL(trimmed);
+		const protocol = parsed.protocol === "http:"
+			? "ws:"
+			: parsed.protocol === "https:"
+				? "wss:"
+				: parsed.protocol;
+		let pathname = parsed.pathname;
+		if (pathname.endsWith("/ws/"))
+			pathname = pathname.slice(0, -4);
+		else if (pathname.endsWith("/ws"))
+			pathname = pathname.slice(0, -3);
+		else if (pathname.endsWith("/"))
+			pathname = pathname.slice(0, -1);
+
+		return `${protocol}//${parsed.host}${pathname}`;
+	} catch {
+		return trimmed;
+	}
+}
+
+function nonEmpty(value: string | undefined): string | undefined {
+	const trimmed = value?.trim();
+	if (trimmed)
+		return trimmed;
+	return undefined;
+}
+
+function stripTrailingSep(dirPath: string): string {
+	const { root } = path.parse(dirPath);
+	let result = dirPath;
+	while (result.length > root.length && result.endsWith(path.sep))
+		result = result.slice(0, -1);
+	return result;
+}
+
+/**
+ * Parses a `file://` URI string into a normalized local filesystem path with any
+ * non-root trailing separator removed.
+ */
+function fileUriStringToPath(uriString: string | undefined): string | undefined {
+	if (!uriString)
+		return undefined;
+	try {
+		const uri = vs.Uri.parse(uriString);
+		if (uri.scheme !== "file")
+			return undefined;
+		return stripTrailingSep(path.normalize(fsPath(uri)));
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * Prompts for a VM Service URI or port number using VS Code's standard input box.
+ */
+async function showVmServiceInputBox(defaultValue: string | undefined): Promise<string | undefined> {
+	const vmServiceUriOrPort = await vs.window.showInputBox({
+		ignoreFocusOut: true, // Don't close the window if the user tabs away to get the URI.
+		placeHolder: "Paste a VM Service URI or a port number",
+		prompt: "VM Service URI or port number",
+		validateInput: (input) => {
+			if (!input)
+				return;
+
+			if (normalizeVmServiceUriOrPort(input))
+				return;
+
+			return "Please enter a valid VM Service URI or a port number";
+		},
+		value: defaultValue,
+	});
+
+	return normalizeVmServiceUriOrPort(vmServiceUriOrPort);
+}
+
+/**
+ * Converts DTD `VmServiceInfo` entries into grouped QuickPick items for the
+ * current workspace, other workspaces, and already-attached sessions.
+ */
+function buildDiscoveredVmServiceItems(
+	vmServices: readonly VmServiceInfo[],
+	activeSessions: readonly DartDebugSessionInformation[],
+): VmServiceQuickPickItem[] {
+	const attachedByUri = new Map<string, DartDebugSessionInformation>();
+	for (const session of activeSessions) {
+		if (session.vmServiceUri)
+			attachedByUri.set(normalizeVmServiceUriForComparison(session.vmServiceUri), session);
+	}
+
+	const workspaceFolders = vs.workspace.workspaceFolders ?? [];
+	const folderInfos = workspaceFolders.map((folder) => ({
+		folder,
+		path: stripTrailingSep(path.normalize(fsPath(folder.uri))),
+	}));
+
+	const currentWorkspaceItems: VmServiceQuickPickItem[] = [];
+	const otherWorkspaceItems: VmServiceQuickPickItem[] = [];
+	const alreadyAttachedItems: VmServiceQuickPickItem[] = [];
+	const seenUris = new Set<string>();
+
+	for (const info of vmServices) {
+		const normalizedUri = normalizeVmServiceUriForComparison(info.uri);
+		if (seenUris.has(normalizedUri))
+			continue;
+		seenUris.add(normalizedUri);
+
+		const attachedSession = attachedByUri.get(normalizedUri);
+		if (attachedSession) {
+			const sessionName = nonEmpty(info.name) ?? nonEmpty(attachedSession.session.name) ?? info.uri;
+			alreadyAttachedItems.push({
+				alreadyAttached: true,
+				description: "Already attached in this window",
+				detail: info.uri,
+				label: `$(check) ${sessionName}`,
+				sessionName,
+				vmServiceUri: info.uri,
+			});
+			continue;
+		}
+
+		const workingDirPath = fileUriStringToPath(info.workingDirectory);
+		const workspaceRootPaths = (info.workspaceRoots ?? [])
+			.map(fileUriStringToPath)
+			.filter((p): p is string => !!p);
+
+		// Match workingDirectory strictly within/equal to a workspace folder so
+		// fallback directories like $HOME or system temp do not false-match.
+		const workingDirMatch = workingDirPath
+			? folderInfos.find((wf) => isWithinPathOrEqual(workingDirPath, wf.path))
+			: undefined;
+		let matchedFolder = workingDirMatch;
+		let matchedTargetPath = workingDirMatch ? workingDirPath : undefined;
+		if (!matchedFolder) {
+			for (const wf of folderInfos) {
+				const matchingRoot = workspaceRootPaths.find(
+					(rootPath) => isWithinPathOrEqual(rootPath, wf.path) || isWithinPathOrEqual(wf.path, rootPath),
+				);
+				if (matchingRoot) {
+					matchedFolder = wf;
+					matchedTargetPath = matchingRoot;
+					break;
+				}
+			}
+		}
+
+		let locationLabel: string | undefined;
+		if (matchedFolder && matchedTargetPath) {
+			const rel = path.relative(matchedFolder.path, matchedTargetPath);
+			if (!rel || rel.startsWith(".."))
+				locationLabel = matchedFolder.folder.name;
+			else
+				locationLabel = folderInfos.length > 1 ? path.join(matchedFolder.folder.name, rel) : rel;
+		} else {
+			locationLabel = homeRelativePath(workspaceRootPaths[0] ?? workingDirPath);
+		}
+
+		const description = [nonEmpty(locationLabel), nonEmpty(info.ideName)].filter((p): p is string => !!p).join(" · ") || undefined;
+		const fallbackNamePath = workingDirPath ?? workspaceRootPaths[0];
+		const fallbackName = fallbackNamePath ? nonEmpty(path.basename(fallbackNamePath)) : undefined;
+		const label = nonEmpty(info.name) ?? fallbackName ?? info.uri;
+		const item: VmServiceQuickPickItem = {
+			description,
+			detail: info.uri,
+			label,
+			vmServiceUri: info.uri,
+		};
+
+		if (matchedFolder)
+			currentWorkspaceItems.push(item);
+		else
+			otherWorkspaceItems.push(item);
+	}
+
+	const items: VmServiceQuickPickItem[] = [];
+	if (currentWorkspaceItems.length) {
+		items.push({ kind: vs.QuickPickItemKind.Separator, label: "Current Workspace" });
+		items.push(...currentWorkspaceItems);
+	}
+	if (otherWorkspaceItems.length) {
+		items.push({ kind: vs.QuickPickItemKind.Separator, label: "Other Workspaces" });
+		items.push(...otherWorkspaceItems);
+	}
+	if (alreadyAttachedItems.length) {
+		items.push({ kind: vs.QuickPickItemKind.Separator, label: "Already Attached" });
+		items.push(...alreadyAttachedItems);
+	}
+	return items;
+}
+
+/**
+ * Displays a hybrid QuickPick that discovers running VM Services across DTD
+ * instances while still letting the user type/paste a custom URI or port.
+ */
+async function showVmServiceQuickPick(
+	toolingDaemon: DartToolingDaemon,
+	activeSessions: readonly DartDebugSessionInformation[],
+	defaultValue: string | undefined,
+): Promise<string | undefined> {
+	const quickPick = vs.window.createQuickPick<VmServiceQuickPickItem>();
+	const refreshButton: vs.QuickInputButton = {
+		iconPath: new vs.ThemeIcon("refresh"),
+		tooltip: "Refresh running processes",
+	};
+
+	quickPick.title = "Select VM Service";
+	quickPick.placeholder = "Select a running process, or paste a VM Service URI or port number";
+	quickPick.ignoreFocusOut = true;
+	quickPick.matchOnDescription = true;
+	quickPick.matchOnDetail = true;
+	quickPick.buttons = [refreshButton];
+	if (defaultValue)
+		quickPick.value = defaultValue;
+
+	let discoveredItems: VmServiceQuickPickItem[] = [];
+	let fetchGeneration = 0;
+	let isDisposed = false;
+
+	const updateItems = () => {
+		if (isDisposed)
+			return;
+		const normalized = normalizeVmServiceUriOrPort(quickPick.value);
+		if (normalized) {
+			const customItem: VmServiceQuickPickItem = {
+				alwaysShow: true,
+				label: `$(plug) Connect to ${normalized}`,
+				vmServiceUri: normalized,
+			};
+			// Append after discovered items so matching running sessions stay at the top.
+			quickPick.items = [...discoveredItems, customItem];
+		} else {
+			quickPick.items = discoveredItems;
+		}
+	};
+
+	const loadVmServices = async () => {
+		const generation = ++fetchGeneration;
+		quickPick.busy = true;
+		try {
+			const vmServices = await toolingDaemon.getVmServices(true);
+			if (isDisposed || generation !== fetchGeneration)
+				return;
+
+			discoveredItems = buildDiscoveredVmServiceItems(vmServices ?? [], activeSessions);
+			updateItems();
+		} catch {
+			// `getVmServices` already logs errors; keep the picker usable for manual input.
+		} finally {
+			if (!isDisposed && generation === fetchGeneration)
+				quickPick.busy = false;
+		}
+	};
+
+	let isSettled = false;
+	const disposables: vs.Disposable[] = [];
+
+	try {
+		return await new Promise<string | undefined>((resolve) => {
+			const settle = (result: string | undefined) => {
+				if (isSettled)
+					return;
+				isSettled = true;
+				resolve(result);
+			};
+
+			disposables.push(
+				quickPick.onDidChangeValue(() => updateItems()),
+				quickPick.onDidTriggerButton((button) => {
+					if (button === refreshButton)
+						void loadVmServices();
+				}),
+				quickPick.onDidAccept(() => {
+					const selected = quickPick.selectedItems[0] ?? quickPick.activeItems[0];
+					if (selected?.alreadyAttached) {
+						void vs.window.showInformationMessage(`Already attached to "${selected.sessionName ?? selected.label}".`);
+						return;
+					}
+					if (selected?.vmServiceUri) {
+						settle(selected.vmServiceUri);
+						quickPick.hide();
+						return;
+					}
+					const normalized = normalizeVmServiceUriOrPort(quickPick.value);
+					if (normalized) {
+						settle(normalized);
+						quickPick.hide();
+						return;
+					}
+					if (quickPick.value.trim())
+						void vs.window.showWarningMessage("Please enter a valid VM Service URI or a port number");
+				}),
+				quickPick.onDidHide(() => settle(undefined)),
+			);
+
+			updateItems();
+			void loadVmServices();
+			quickPick.show();
+		});
+	} finally {
+		isDisposed = true;
+		for (const d of disposables)
+			d.dispose();
+		quickPick.dispose();
+	}
+}

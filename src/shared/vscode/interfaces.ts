@@ -93,6 +93,7 @@ export interface DebugCommandHandler {
 	hasPromptedAboutDebugSettings: boolean;
 	setSendLogsToClient(enabled: boolean): void;
 	suppressFlutterWidgetErrors: boolean;
+	toolingDaemon: DartToolingDaemon | undefined;
 	vmServices: {
 		serviceIsRegistered(service: VmService): boolean;
 		serviceExtensionIsLoaded(extension: VmServiceExtension): boolean;

@@ -1,10 +1,12 @@
 import * as path from "path";
 import * as vs from "vscode";
+import { DartCapabilities } from "../../../../../src/shared/capabilities/dart";
 import { FlutterCapabilities } from "../../../../../src/shared/capabilities/flutter";
 import { CommandSource, debugLaunchProgressId, debugTerminatingProgressId, devToolsPages, doNotAskAgainAction, doNotShowAgainAction, moreInfoAction, widgetInspectorPage } from "../../../../../src/shared/constants";
 import { isInDartDebugSessionContext, isInFlutterDebugModeDebugSessionContext, isInFlutterProfileModeDebugSessionContext, isInFlutterReleaseModeDebugSessionContext } from "../../../../../src/shared/constants.contexts";
 import { DebugOption, DebuggerType, LogCategory, LogSeverity, VmService, VmServiceExtension, debugOptionNames } from "../../../../../src/shared/enums";
 import { DartWorkspaceContext, DevToolsDeepLinkData, IAmDisposable, LegacyWidgetErrorInspectData, LogMessage, Logger } from "../../../../../src/shared/interfaces";
+import { DartToolingDaemon } from "../../../../../src/shared/services/tooling_daemon";
 import { PromiseCompleter, disposeAll } from "../../../../../src/shared/utils";
 import { fsPath, isFlutterProjectFolder, isWithinPath } from "../../../../../src/shared/utils/fs";
 import { ANALYSIS_FILTERS } from "../../../../../src/shared/vscode/constants";
@@ -22,6 +24,7 @@ import { DevToolsLocation, DevToolsManager } from "../sdk/dev_tools/manager";
 import { isDartFile, isValidEntryFile } from "../utils";
 import { getFolderToRunCommandIn } from "../utils/vscode/projects";
 import { LoggingCommands } from "./logging";
+import { promptForVmService } from "./vm_service_picker";
 
 export const debugSessions: DartDebugSessionInformation[] = [];
 const debugSessionsChangedEmitter = new vs.EventEmitter<void>();
@@ -85,9 +88,11 @@ export class DebugCommands implements IAmDisposable {
 		private readonly fileTracker: FileTracker,
 		private context: Context,
 		private workspaceContext: DartWorkspaceContext,
+		private readonly dartCapabilities: DartCapabilities,
 		readonly flutterCapabilities: FlutterCapabilities,
 		private readonly devTools: DevToolsManager,
 		private readonly logging: LoggingCommands,
+		public toolingDaemon: DartToolingDaemon | undefined,
 	) {
 		this.vmServices = new VmServiceExtensions(logger, this, workspaceContext, flutterCapabilities);
 		this.devTools.debugCommands = this;
@@ -405,34 +410,12 @@ export class DebugCommands implements IAmDisposable {
 		}));
 		this.disposables.push(vs.commands.registerCommand("dart.promptForVmService", async (defaultValueOrConfig: string | vs.DebugConfiguration | undefined): Promise<string | undefined> => {
 			const defaultValue = typeof defaultValueOrConfig === "string" ? defaultValueOrConfig : undefined;
-			let vmServiceUriOrPort = await vs.window.showInputBox({
-				ignoreFocusOut: true, // Don't close the window if the user tabs away to get the uri
-				placeHolder: "Paste a VM Service URI or a port number",
-				prompt: "VM Service URI or port number",
-				validateInput: (input) => {
-					if (!input)
-						return;
-
-					input = input.trim();
-
-					if (Number.isInteger(parseFloat(input)))
-						return;
-
-					// Uri.parse doesn't seem to work as expected, so do our own basic validation
-					// https://github.com/Microsoft/vscode/issues/49818
-
-					if (!input.startsWith("http://") && !input.startsWith("https://")
-						&& !input.startsWith("ws://") && !input.startsWith("wss://"))
-						return "Please enter a valid VM Service URI or a port number";
-				},
-				value: defaultValue,
+			return promptForVmService({
+				activeSessions: debugSessions,
+				dartCapabilities: this.dartCapabilities,
+				defaultValue,
+				toolingDaemon: this.toolingDaemon,
 			});
-
-			// If the input is just a number, treat is as a localhost port.
-			if (vmServiceUriOrPort && /^[0-9]+$/.exec(vmServiceUriOrPort))
-				vmServiceUriOrPort = `http://127.0.0.1:${vmServiceUriOrPort}`;
-
-			return vmServiceUriOrPort;
 		}));
 
 		// Debug options.

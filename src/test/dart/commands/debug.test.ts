@@ -1,11 +1,14 @@
 import { strict as assert } from "assert";
 import * as fs from "fs";
+import * as os from "os";
 import * as path from "path";
 import * as sinon from "sinon";
 import * as vs from "vscode";
 import { debugLaunchProgressId, debugTerminatingProgressId, doNotAskAgainAction, doNotShowAgainAction, moreInfoAction, widgetInspectorPage } from "../../../shared/constants";
 import { DebugOption, DebuggerType, debugOptionNames, LogCategory, LogSeverity } from "../../../shared/enums";
-import { fsPath, isWithinPathOrEqual } from "../../../shared/utils/fs";
+import { VmServiceInfo } from "../../../shared/services/tooling_daemon_services";
+import { PromiseCompleter } from "../../../shared/utils";
+import { fsPath, homeRelativePath, isWithinPathOrEqual } from "../../../shared/utils/fs";
 import { startFakeDebugSession } from "../../debug_helpers";
 import { activate, currentDoc, defer, getLaunchConfiguration, getRandomTempFolder, helloWorldExampleSubFolderMainFile, helloWorldFolder, helloWorldMainFile, helloWorldTestMainFile, myPackageThingFile, privateApi, sb, setConfigForTest, setTestContent, tryDelete, waitForResult } from "../../helpers";
 
@@ -55,24 +58,216 @@ describe("debug commands", () => {
 		assert.deepEqual(startDebugging.firstCall.args[1], testDebugConfig);
 	});
 
-	it("dart.promptForVmService prompts with the expected UI and normalizes ports", async () => {
-		// eslint-disable-next-line @typescript-eslint/require-await -- Keep exceptions async.
-		const showInputBox = sb.stub(vs.window, "showInputBox").callsFake(async (options) => {
-			assert.equal(options?.ignoreFocusOut, true);
-			assert.equal(options?.placeHolder, "Paste a VM Service URI or a port number");
-			assert.equal(options?.prompt, "VM Service URI or port number");
-			assert.equal(options?.value, "1234");
-			assert.equal(options?.validateInput?.("8123"), undefined);
-			assert.equal(options?.validateInput?.("ws://127.0.0.1:8123/ws"), undefined);
-			assert.equal(options?.validateInput?.("ftp://127.0.0.1:8123"), "Please enter a valid VM Service URI or a port number");
+	describe("dart.promptForVmService", () => {
+		it("falls back to showInputBox and normalizes ports when DTD cross-instance discovery is unsupported", async () => {
+			sb.stub(privateApi.dartCapabilities, "supportsDtdIncludeOtherDtds").get(() => false);
+			// eslint-disable-next-line @typescript-eslint/require-await -- Keep exceptions async.
+			const showInputBox = sb.stub(vs.window, "showInputBox").callsFake(async (options) => {
+				assert.equal(options?.ignoreFocusOut, true);
+				assert.equal(options?.placeHolder, "Paste a VM Service URI or a port number");
+				assert.equal(options?.prompt, "VM Service URI or port number");
+				assert.equal(options?.value, "1234");
+				assert.equal(options?.validateInput?.("8123"), undefined);
+				assert.equal(options?.validateInput?.("ws://127.0.0.1:8123/ws"), undefined);
+				assert.equal(options?.validateInput?.("99999"), "Please enter a valid VM Service URI or a port number");
+				assert.equal(options?.validateInput?.("ftp://127.0.0.1:8123"), "Please enter a valid VM Service URI or a port number");
 
-			return "8123";
+				return "8123";
+			});
+
+			const result = await vs.commands.executeCommand<string | undefined>("dart.promptForVmService", "1234");
+
+			assert.equal(result, "http://127.0.0.1:8123");
+			assert.ok(showInputBox.calledOnceWithExactly(sinon.match.object));
 		});
 
-		const result = await vs.commands.executeCommand<string | undefined>("dart.promptForVmService", "1234");
+		it("falls back to showInputBox when toolingDaemon is unavailable", async () => {
+			sb.stub(privateApi.dartCapabilities, "supportsDtdIncludeOtherDtds").get(() => true);
+			sb.stub(privateApi.debugCommands, "toolingDaemon").value(undefined);
+			const showInputBox = sb.stub(vs.window, "showInputBox").resolves("ws://127.0.0.1:8123/ws");
 
-		assert.equal(result, "http://127.0.0.1:8123");
-		assert.ok(showInputBox.calledOnceWithExactly(sinon.match.object));
+			const result = await vs.commands.executeCommand<string | undefined>("dart.promptForVmService");
+
+			assert.equal(result, "ws://127.0.0.1:8123/ws");
+			assert.ok(showInputBox.calledOnce);
+		});
+
+		it("groups discovered DTD VM services by workspace and attach state and returns the selected URI", async () => {
+			const daemon = privateApi.toolingDaemon;
+			if (!daemon)
+				return;
+
+			sb.stub(privateApi.dartCapabilities, "supportsDtdIncludeOtherDtds").get(() => true);
+			const attachedSession = startFakeDebugSession({ debuggerType: DebuggerType.Dart, id: "already-attached-session", name: "Existing App" });
+			const attachedDartSession = privateApi.debugSessions.find((s) => s.session.id === attachedSession.id);
+			assert.ok(attachedDartSession);
+			attachedDartSession.vmServiceUri = "http://127.0.0.1:41000/abc=/";
+
+			const externalDir = path.join(os.tmpdir(), "other_dart_app");
+			const subFolderDir = path.join(fsPath(helloWorldFolder), "example");
+			const discoveredServices: VmServiceInfo[] = [
+				{
+					name: "bin/main.dart",
+					uri: "ws://127.0.0.1:41001/def=/ws",
+					workingDirectory: helloWorldFolder.toString(),
+				},
+				{
+					uri: "ws://127.0.0.1:41002/ghi=/ws",
+					workingDirectory: vs.Uri.file(subFolderDir).toString(),
+				},
+				{
+					ideName: "Visual Studio Code",
+					name: "Kind: Flutter - Device: Chrome - Package: other_app",
+					uri: "ws://127.0.0.1:41003/jkl=/ws",
+					workspaceRoots: [vs.Uri.file(externalDir).toString()],
+				},
+				{
+					name: "Existing App",
+					uri: "ws://127.0.0.1:41000/abc=/ws",
+				},
+				// Duplicate of the first session with http scheme should be deduplicated.
+				{
+					name: "Duplicate",
+					uri: "http://127.0.0.1:41001/def=/",
+				},
+			];
+			const getVmServices = sb.stub(daemon, "getVmServices").resolves(discoveredServices);
+			const quickPick = new FakeQuickPick<vs.QuickPickItem & { vmServiceUri?: string }>();
+			sb.stub(vs.window, "createQuickPick").returns(quickPick);
+
+			const resultPromise = vs.commands.executeCommand<string | undefined>("dart.promptForVmService");
+			await waitForResult(() => quickPick.shown && !quickPick.busy, "QuickPick did not finish loading");
+
+			assert.ok(getVmServices.calledOnceWithExactly(true));
+			assert.equal(quickPick.title, "Select VM Service");
+			assert.equal(quickPick.ignoreFocusOut, true);
+			assert.equal(quickPick.matchOnDescription, true);
+			assert.equal(quickPick.matchOnDetail, true);
+
+			assert.deepStrictEqual(
+				quickPick.items.map((item) => ({
+					description: item.description,
+					detail: item.detail,
+					kind: item.kind,
+					label: item.label,
+				})),
+				[
+					{ description: undefined, detail: undefined, kind: vs.QuickPickItemKind.Separator, label: "Current Workspace" },
+					{ description: vs.workspace.workspaceFolders?.[0].name, detail: "ws://127.0.0.1:41001/def=/ws", kind: undefined, label: "bin/main.dart" },
+					{ description: "example", detail: "ws://127.0.0.1:41002/ghi=/ws", kind: undefined, label: "example" },
+					{ description: undefined, detail: undefined, kind: vs.QuickPickItemKind.Separator, label: "Other Workspaces" },
+					{ description: `${homeRelativePath(externalDir)} · Visual Studio Code`, detail: "ws://127.0.0.1:41003/jkl=/ws", kind: undefined, label: "Kind: Flutter - Device: Chrome - Package: other_app" },
+					{ description: undefined, detail: undefined, kind: vs.QuickPickItemKind.Separator, label: "Already Attached" },
+					{ description: "Already attached in this window", detail: "ws://127.0.0.1:41000/abc=/ws", kind: undefined, label: "$(check) Existing App" },
+				],
+			);
+
+			const targetItem = quickPick.items[1];
+			quickPick.selectedItems = [targetItem];
+			quickPick.fireAccept();
+
+			const result = await resultPromise;
+			assert.equal(result, "ws://127.0.0.1:41001/def=/ws");
+			assert.equal(quickPick.disposed, true);
+		});
+
+		it("prevents re-attaching already-attached items, warns on invalid input, and supports custom port/URI fallback", async () => {
+			const daemon = privateApi.toolingDaemon;
+			if (!daemon)
+				return;
+
+			sb.stub(privateApi.dartCapabilities, "supportsDtdIncludeOtherDtds").get(() => true);
+			const attachedSession = startFakeDebugSession({ debuggerType: DebuggerType.Dart, id: "already-attached-2", name: "Attached App" });
+			const attachedDartSession = privateApi.debugSessions.find((s) => s.session.id === attachedSession.id);
+			assert.ok(attachedDartSession);
+			attachedDartSession.vmServiceUri = "ws://127.0.0.1:42000/ws";
+
+			sb.stub(daemon, "getVmServices").resolves([
+				{ name: "Local App", uri: "ws://127.0.0.1:42001/ws", workingDirectory: helloWorldFolder.toString() },
+				{ name: "Attached App", uri: "ws://127.0.0.1:42000/ws" },
+			]);
+			const showInfo = sb.stub(vs.window, "showInformationMessage").resolves(undefined);
+			const showWarning = sb.stub(vs.window, "showWarningMessage").resolves(undefined);
+			const quickPick = new FakeQuickPick<vs.QuickPickItem & { vmServiceUri?: string }>();
+			sb.stub(vs.window, "createQuickPick").returns(quickPick);
+
+			const resultPromise = vs.commands.executeCommand<string | undefined>("dart.promptForVmService");
+			await waitForResult(() => quickPick.shown && !quickPick.busy, "QuickPick did not finish loading");
+
+			// Accepting an already-attached item notifies the user and leaves the picker open.
+			const attachedItem = quickPick.items.find((i) => i.label === "$(check) Attached App");
+			assert.ok(attachedItem);
+			quickPick.selectedItems = [attachedItem];
+			quickPick.fireAccept();
+			assert.ok(showInfo.calledOnceWithExactly("Already attached to \"Attached App\"."));
+			assert.equal(quickPick.disposed, false);
+
+			// Invalid text does not produce a custom connect item and warns on Enter.
+			quickPick.selectedItems = [];
+			quickPick.activeItems = [];
+			quickPick.setValue("ftp://127.0.0.1:8181");
+			assert.equal(quickPick.items.some((i) => i.alwaysShow), false);
+			quickPick.fireAccept();
+			assert.ok(showWarning.calledOnceWithExactly("Please enter a valid VM Service URI or a port number"));
+			assert.equal(quickPick.disposed, false);
+
+			// Entering a port appends the Connect item after discovered items without a Custom VM Service URI description.
+			quickPick.setValue("8181");
+			const customItem = quickPick.items.at(-1);
+			assert.ok(customItem);
+			assert.equal(customItem.alwaysShow, true);
+			assert.equal(customItem.label, "$(plug) Connect to http://127.0.0.1:8181");
+			assert.equal(customItem.description, undefined);
+
+			// Accepting with no selected/active item falls back to normalizing quickPick.value directly.
+			quickPick.selectedItems = [];
+			quickPick.activeItems = [];
+			quickPick.fireAccept();
+
+			assert.equal(await resultPromise, "http://127.0.0.1:8181");
+		});
+
+		it("supports refresh, ignores stale fetches, and handles cancel with an in-flight fetch", async () => {
+			const daemon = privateApi.toolingDaemon;
+			if (!daemon)
+				return;
+
+			sb.stub(privateApi.dartCapabilities, "supportsDtdIncludeOtherDtds").get(() => true);
+			const firstFetch = new PromiseCompleter<VmServiceInfo[] | undefined>();
+			const secondFetch = new PromiseCompleter<VmServiceInfo[] | undefined>();
+			const thirdFetch = new PromiseCompleter<VmServiceInfo[] | undefined>();
+			const getVmServices = sb.stub(daemon, "getVmServices");
+			getVmServices.onCall(0).returns(firstFetch.promise);
+			getVmServices.onCall(1).returns(secondFetch.promise);
+			getVmServices.onCall(2).returns(thirdFetch.promise);
+
+			const quickPick = new FakeQuickPick<vs.QuickPickItem & { vmServiceUri?: string }>();
+			sb.stub(vs.window, "createQuickPick").returns(quickPick);
+
+			const firstPromptPromise = vs.commands.executeCommand<string | undefined>("dart.promptForVmService", "ws://127.0.0.1:9000/ws");
+			await waitForResult(() => quickPick.shown, "QuickPick was not shown");
+			assert.equal(quickPick.value, "ws://127.0.0.1:9000/ws");
+			assert.equal(quickPick.items.some((i) => i.label === "$(plug) Connect to ws://127.0.0.1:9000/ws"), true);
+
+			// Trigger refresh before firstFetch completes; firstFetch resolving later must be ignored.
+			assert.equal(quickPick.buttons.length, 1);
+			quickPick.fireTriggerButton(quickPick.buttons[0]);
+			secondFetch.resolve([{ name: "Refreshed", uri: "ws://127.0.0.1:9100/ws" }]);
+			await waitForResult(() => !quickPick.busy, "QuickPick did not clear busy after refresh");
+
+			firstFetch.resolve([{ name: "Stale", uri: "ws://127.0.0.1:9200/ws" }]);
+			await Promise.resolve();
+			assert.equal(quickPick.items.some((i) => i.label === "Refreshed"), true);
+			assert.equal(quickPick.items.some((i) => i.label === "Stale"), false);
+
+			// Cancelling while a fetch is still in flight returns undefined and ignores late results.
+			quickPick.fireTriggerButton(quickPick.buttons[0]);
+			quickPick.hide();
+			assert.equal(await firstPromptPromise, undefined);
+			assert.equal(quickPick.disposed, true);
+			thirdFetch.resolve([{ name: "Late", uri: "ws://127.0.0.1:9300/ws" }]);
+			await Promise.resolve();
+		});
 	});
 
 	it("dart.attach starts debugging with DebuggerType.Dart", async () => {
@@ -1085,3 +1280,75 @@ describe("debug commands", () => {
 		});
 	});
 });
+
+class FakeQuickPick<T extends vs.QuickPickItem> implements vs.QuickPick<T> {
+	public title: string | undefined;
+	public step: number | undefined;
+	public totalSteps: number | undefined;
+	public enabled = true;
+	public busy = false;
+	public ignoreFocusOut = false;
+	public value = "";
+	public placeholder: string | undefined;
+	public buttons: readonly vs.QuickInputButton[] = [];
+	public items: readonly T[] = [];
+	public canSelectMany = false;
+	public matchOnDescription = false;
+	public matchOnDetail = false;
+	public keepScrollPosition?: boolean;
+	public activeItems: readonly T[] = [];
+	public selectedItems: readonly T[] = [];
+
+	public shown = false;
+	public disposed = false;
+
+	private readonly onDidChangeValueEmitter = new vs.EventEmitter<string>();
+	private readonly onDidAcceptEmitter = new vs.EventEmitter<void>();
+	private readonly onDidTriggerButtonEmitter = new vs.EventEmitter<vs.QuickInputButton>();
+	private readonly onDidTriggerItemButtonEmitter = new vs.EventEmitter<vs.QuickPickItemButtonEvent<T>>();
+	private readonly onDidChangeActiveEmitter = new vs.EventEmitter<readonly T[]>();
+	private readonly onDidChangeSelectionEmitter = new vs.EventEmitter<readonly T[]>();
+	private readonly onDidHideEmitter = new vs.EventEmitter<void>();
+
+	public readonly onDidChangeValue = this.onDidChangeValueEmitter.event;
+	public readonly onDidAccept = this.onDidAcceptEmitter.event;
+	public readonly onDidTriggerButton = this.onDidTriggerButtonEmitter.event;
+	public readonly onDidTriggerItemButton = this.onDidTriggerItemButtonEmitter.event;
+	public readonly onDidChangeActive = this.onDidChangeActiveEmitter.event;
+	public readonly onDidChangeSelection = this.onDidChangeSelectionEmitter.event;
+	public readonly onDidHide = this.onDidHideEmitter.event;
+
+	public show(): void {
+		this.shown = true;
+	}
+
+	public hide(): void {
+		this.shown = false;
+		if (!this.disposed)
+			this.onDidHideEmitter.fire();
+	}
+
+	public dispose(): void {
+		this.disposed = true;
+		this.onDidChangeValueEmitter.dispose();
+		this.onDidAcceptEmitter.dispose();
+		this.onDidTriggerButtonEmitter.dispose();
+		this.onDidTriggerItemButtonEmitter.dispose();
+		this.onDidChangeActiveEmitter.dispose();
+		this.onDidChangeSelectionEmitter.dispose();
+		this.onDidHideEmitter.dispose();
+	}
+
+	public setValue(value: string): void {
+		this.value = value;
+		this.onDidChangeValueEmitter.fire(value);
+	}
+
+	public fireAccept(): void {
+		this.onDidAcceptEmitter.fire();
+	}
+
+	public fireTriggerButton(button: vs.QuickInputButton): void {
+		this.onDidTriggerButtonEmitter.fire(button);
+	}
+}
