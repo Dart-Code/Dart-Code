@@ -4,10 +4,11 @@ import * as path from "path";
 import * as sinon from "sinon";
 import * as vs from "vscode";
 import { DebuggerType, VmServiceExtension } from "../../shared/enums";
+import { VmServiceInfo } from "../../shared/services/tooling_daemon_services";
 import { TestSource } from "../../shared/test/test_model";
 import { fsPath, isWithinPathOrEqual } from "../../shared/utils/fs";
 import { flutterTestDeviceId, startFakeDebugSession, waitForFlutterTestDevice } from "../debug_helpers";
-import { activate, clearTestTree, createTempTestFile, defer, ensureArrayContainsArray, flutterHelloWorldFolder, flutterHelloWorldMainFile, flutterIntegrationTestFile, flutterTestDriverTestFile, flutterTestMainFile, flutterTestSelective1File, flutterTestSelective2File, getAttachConfiguration, getRandomTempFolder, getResolvedDebugConfiguration, privateApi, sb, setConfigForTest, tryDelete } from "../helpers";
+import { activate, clearTestTree, createTempTestFile, defer, ensureArrayContainsArray, FakeQuickPick, flutterHelloWorldFolder, flutterHelloWorldMainFile, flutterIntegrationTestFile, flutterTestDriverTestFile, flutterTestMainFile, flutterTestSelective1File, flutterTestSelective2File, getAttachConfiguration, getRandomTempFolder, getResolvedDebugConfiguration, openFile, privateApi, sb, setConfigForTest, tryDelete, waitForResult } from "../helpers";
 import { androidEmulator, emulatedAndroidMobile, emulatediOSMobile } from "./flutter_test_devices";
 
 describe(`flutter run debugger`, () => {
@@ -277,6 +278,66 @@ describe(`flutter run debugger`, () => {
 			assert.equal(resolvedConfigs[0].cwd, flutterProject);
 			assert.equal(resolvedConfigs[0].vmServiceUri, "http://127.0.0.1:8123");
 			assert.ok(resolvedConfigs[0].flutterSdkPath);
+		});
+
+		it("converts a discovered WebSocket VM Service URI to HTTP base form for flutter.attachProcess", async () => {
+			await openFile(flutterHelloWorldMainFile);
+
+			sb.stub(privateApi.dartCapabilities, "supportsDtdIncludeOtherDtds").get(() => true);
+			sb.stub(privateApi.debugCommands, "toolingDaemon").value({
+				getVmServices: sb.stub().resolves([
+					{
+						name: "Flutter Desktop App",
+						uri: "ws://127.0.0.1:41001/def=/ws",
+						workingDirectory: flutterHelloWorldFolder.toString(),
+					},
+				] as VmServiceInfo[]),
+			});
+
+			const quickPick = new FakeQuickPick<vs.QuickPickItem & { vmServiceUri?: string }>();
+			sb.stub(vs.window, "createQuickPick").returns(quickPick);
+
+			const resolvedConfigs: Array<vs.DebugConfiguration & { debuggerType?: DebuggerType; vmServiceUri?: string }> = [];
+			sb.stub(vs.debug, "startDebugging").callsFake(async (folder, nameOrConfig) => {
+				if (typeof nameOrConfig === "string")
+					return false;
+				const preResolved = await privateApi.debugProvider.resolveDebugConfiguration?.(folder, { ...nameOrConfig });
+				if (!preResolved)
+					return false;
+				if (preResolved.vmServiceUri === "${command:dart.promptForVmService}")
+					preResolved.vmServiceUri = await vs.commands.executeCommand<string>("dart.promptForVmService");
+				const resolved = await privateApi.debugProvider.resolveDebugConfigurationWithSubstitutedVariables?.(folder, preResolved);
+				if (resolved)
+					resolvedConfigs.push(resolved);
+				return !!resolved;
+			});
+
+			const attachPromise = vs.commands.executeCommand("flutter.attachProcess");
+			await waitForResult(() => quickPick.shown && !quickPick.busy, "QuickPick did not finish loading");
+
+			const targetItem = quickPick.items.find((item) => item.label === "Flutter Desktop App");
+			assert.ok(targetItem);
+			quickPick.selectedItems = [targetItem];
+			quickPick.fireAccept();
+
+			await attachPromise;
+
+			assert.equal(resolvedConfigs.length, 1);
+			assert.equal(resolvedConfigs[0].debuggerType, DebuggerType.Flutter);
+			assert.equal(resolvedConfigs[0].cwd, fsPath(flutterHelloWorldFolder));
+			assert.equal(resolvedConfigs[0].vmServiceUri, "http://127.0.0.1:41001/def=/");
+
+			// Also verify trailing slashes, root /ws, wss://, auth codes containing /ws, and http:// URIs.
+			for (const [input, expected] of [
+				["ws://127.0.0.1:41001/def=/ws/", "http://127.0.0.1:41001/def=/"],
+				["ws://127.0.0.1:41001/ws", "http://127.0.0.1:41001/"],
+				["wss://127.0.0.1:41001/ws/def=/ws", "https://127.0.0.1:41001/ws/def=/"],
+				["http://127.0.0.1:41001/def=/", "http://127.0.0.1:41001/def=/"],
+			]) {
+				const config = await getAttachConfiguration({ debuggerType: "flutter", vmServiceUri: input });
+				assert.ok(config);
+				assert.equal(config.vmServiceUri, expected);
+			}
 		});
 
 		it("when emulatorId matches an already-running emulator device", async () => {

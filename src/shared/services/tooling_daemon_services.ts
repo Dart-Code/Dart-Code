@@ -269,4 +269,18 @@ export interface UnregisterVmServiceParams {
 }
 export type UnregisterVmServiceResult = DtdSuccess;
 
-export type GetVmServicesResult = DtdResult & { vmServices: Array<{ name?: string, uri: string, exposedUri?: string }>; };
+export interface GetVmServicesParams {
+	includeOtherDtds?: boolean;
+	secret?: string;
+}
+
+export interface VmServiceInfo {
+	uri: string;
+	exposedUri?: string;
+	name?: string;
+	workingDirectory?: string;
+	workspaceRoots?: string[];
+	ideName?: string;
+}
+
+export type GetVmServicesResult = DtdResult & { vmServices: VmServiceInfo[]; };

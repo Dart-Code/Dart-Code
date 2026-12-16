@@ -1761,3 +1761,90 @@ export function validateExpectedEnv(e: Record<string, string | number | null>) {
 export function fixPath(p: string) {
 	return isWin ? `Z:${p.replaceAll("/", "\\")}` : p;
 }
+
+/**
+ * Minimal in-memory `vscode.QuickPick` implementation for unit tests that drive
+ * value changes, button triggers, and accept/hide events deterministically.
+ */
+export class FakeQuickPick<T extends vs.QuickPickItem> implements vs.QuickPick<T> {
+	public title: string | undefined;
+	public step: number | undefined;
+	public totalSteps: number | undefined;
+	public enabled = true;
+	public busy = false;
+	public ignoreFocusOut = false;
+	public value = "";
+	public placeholder: string | undefined;
+	public buttons: readonly vs.QuickInputButton[] = [];
+	private _items: readonly T[] = [];
+	public itemsAssignCount = 0;
+
+	public get items(): readonly T[] {
+		return this._items;
+	}
+
+	public set items(value: readonly T[]) {
+		this._items = value;
+		this.itemsAssignCount++;
+	}
+
+	public canSelectMany = false;
+	public matchOnDescription = false;
+	public matchOnDetail = false;
+	public keepScrollPosition?: boolean;
+	public activeItems: readonly T[] = [];
+	public selectedItems: readonly T[] = [];
+
+	public shown = false;
+	public disposed = false;
+
+	private readonly onDidChangeValueEmitter = new vs.EventEmitter<string>();
+	private readonly onDidAcceptEmitter = new vs.EventEmitter<void>();
+	private readonly onDidTriggerButtonEmitter = new vs.EventEmitter<vs.QuickInputButton>();
+	private readonly onDidTriggerItemButtonEmitter = new vs.EventEmitter<vs.QuickPickItemButtonEvent<T>>();
+	private readonly onDidChangeActiveEmitter = new vs.EventEmitter<readonly T[]>();
+	private readonly onDidChangeSelectionEmitter = new vs.EventEmitter<readonly T[]>();
+	private readonly onDidHideEmitter = new vs.EventEmitter<void>();
+
+	public readonly onDidChangeValue = this.onDidChangeValueEmitter.event;
+	public readonly onDidAccept = this.onDidAcceptEmitter.event;
+	public readonly onDidTriggerButton = this.onDidTriggerButtonEmitter.event;
+	public readonly onDidTriggerItemButton = this.onDidTriggerItemButtonEmitter.event;
+	public readonly onDidChangeActive = this.onDidChangeActiveEmitter.event;
+	public readonly onDidChangeSelection = this.onDidChangeSelectionEmitter.event;
+	public readonly onDidHide = this.onDidHideEmitter.event;
+
+	public show(): void {
+		this.shown = true;
+	}
+
+	public hide(): void {
+		this.shown = false;
+		if (!this.disposed)
+			this.onDidHideEmitter.fire();
+	}
+
+	public dispose(): void {
+		this.disposed = true;
+		this.onDidChangeValueEmitter.dispose();
+		this.onDidAcceptEmitter.dispose();
+		this.onDidTriggerButtonEmitter.dispose();
+		this.onDidTriggerItemButtonEmitter.dispose();
+		this.onDidChangeActiveEmitter.dispose();
+		this.onDidChangeSelectionEmitter.dispose();
+		this.onDidHideEmitter.dispose();
+	}
+
+	public setValue(value: string): void {
+		this.value = value;
+		this.onDidChangeValueEmitter.fire(value);
+	}
+
+	public fireAccept(): void {
+		this.onDidAcceptEmitter.fire();
+	}
+
+	public fireTriggerButton(button: vs.QuickInputButton): void {
+		this.onDidTriggerButtonEmitter.fire(button);
+	}
+}

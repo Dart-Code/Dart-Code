@@ -22,6 +22,7 @@ import { locateBestProjectRoot } from "../../../../../src/shared/vscode/project"
 import { getAllProjectFolders, isDartWorkspaceFolder, isInsideFolderNamed, isRunningLocally, warnIfPathCaseMismatch } from "../../../../../src/shared/vscode/utils";
 import { debugSessions, LastDebugSession, LastTestDebugSession } from "../commands/debug";
 import { isLogging } from "../commands/logging";
+import { convertVmServiceWsUriToHttp } from "../commands/vm_service_picker";
 import { config, ResourceConfig } from "../config";
 import { PubGlobal } from "../pub/global";
 import { WebDev } from "../pub/webdev";
@@ -157,6 +158,12 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 			if (!isFlutter) { // TEMP Condition because there's no point asking yet as the user doesn't know how to get this..
 				// Use || so an empty vmServiceUri in launch.json still falls back to observatoryUri.
 				debugConfig.vmServiceUri = await this.getFullVmServiceUri(debugConfig.vmServiceUri || debugConfig.observatoryUri); // eslint-disable-line @typescript-eslint/prefer-nullish-coalescing
+			} else if (debugConfig.vmServiceUri) {
+				// `flutter attach --debug-uri` treats the URI path as an HTTP base and
+				// appends `/ws` itself (desktop devices pass `debugUri.path` straight to
+				// `buildVMServiceUri`), so convert WebSocket URIs (e.g. from DTD discovery)
+				// back to their HTTP base form.
+				debugConfig.vmServiceUri = convertVmServiceWsUriToHttp(debugConfig.vmServiceUri);
 			}
 
 			if (!debugConfig.vmServiceUri && !isFlutter) {

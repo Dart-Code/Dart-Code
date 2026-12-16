@@ -7,13 +7,13 @@ import { CommandSource, ExtensionRestartReason, isWin, restartReasonManual } fro
 import { DebuggerType } from "../../../shared/enums";
 import { LogMessage } from "../../../shared/interfaces";
 import { DartToolingDaemon } from "../../../shared/services/tooling_daemon";
-import { ActiveLocation, ActiveLocationChangedEvent, DtdErrorCode, DtdResult, EventKind, Service, ServiceMethod, Stream } from "../../../shared/services/tooling_daemon_services";
+import { ActiveLocation, ActiveLocationChangedEvent, DtdErrorCode, DtdResult, EventKind, Service, ServiceMethod, Stream, VmServiceInfo } from "../../../shared/services/tooling_daemon_services";
 import { PromiseCompleter } from "../../../shared/utils";
 import { fsPath } from "../../../shared/utils/fs";
 import { waitFor } from "../../../shared/utils/promises";
 import { getActiveRealFileEditor } from "../../../shared/vscode/editors";
 import { startFakeDebugSession } from "../../debug_helpers";
-import { activate, closeAllOpenFiles, defer, delay, flutterHelloWorldMainFile, helloWorldMainFile, openFile, privateApi, sb, setConfigForTest, waitForResult } from "../../helpers";
+import { activate, closeAllOpenFiles, defer, delay, flutterHelloWorldMainFile, helloWorldFolder, helloWorldMainFile, openFile, privateApi, sb, setConfigForTest, waitForResult } from "../../helpers";
 
 // These are basic tests for DTD. There are also some tests in `../dart_debug`.
 describe("dart tooling daemon", () => {
@@ -751,6 +751,71 @@ describe("dart tooling daemon", () => {
 		// so continuations don't wait forever.
 		assert.equal(await daemon.connected, undefined);
 	});
+
+	it("getVmServices forwards includeOtherDtds and secret and handles errors/disposal", async () => {
+		const server = new ws.WebSocketServer({ host: "127.0.0.1", port: 0 });
+		await new Promise<void>((resolve) => server.once("listening", resolve));
+		const serverAddress = server.address() as net.AddressInfo;
+		const socket = new ws.WebSocket(`ws://127.0.0.1:${serverAddress.port}`, { followRedirects: false });
+		await new Promise<void>((resolve) => socket.once("open", resolve));
+		defer("Close WebSocket client and server", () => {
+			socket.terminate();
+			for (const client of server.clients)
+				client.terminate();
+			return new Promise<void>((resolve) => server.close(() => resolve()));
+		});
+
+		const daemon = new TestDartToolingDaemon(
+			privateApi.logger,
+			{ dart: "does-not-exist", dartSdkIsFromFlutter: false, isPreReleaseSdk: false },
+			privateApi.dartCapabilities,
+			undefined,
+			[],
+			1000,
+			() => ({}),
+			async () => { },
+		);
+		defer("Dispose daemon", () => daemon.dispose());
+		daemon.setConnectionForTest(socket, "test-dtd-secret");
+
+		const discovered: VmServiceInfo[] = [
+			{
+				ideName: "Visual Studio Code",
+				name: "bin/main.dart",
+				uri: "ws://127.0.0.1:8123/abc=/ws",
+				workingDirectory: helloWorldFolder.toString(),
+				workspaceRoots: [helloWorldFolder.toString()],
+			},
+		];
+		const callMethod = sb.stub(daemon, "callMethod");
+		callMethod.resolves({ type: "VmServicesResponse", vmServices: discovered });
+
+		const localResult = await daemon.getVmServices(false);
+		assert.deepStrictEqual(localResult, discovered);
+		assert.ok(callMethod.calledOnceWithExactly(ServiceMethod.getVmServices, undefined));
+
+		callMethod.resetHistory();
+		const crossDtdResult = await daemon.getVmServices(true);
+		assert.deepStrictEqual(crossDtdResult, discovered);
+		assert.ok(callMethod.calledOnceWithExactly(ServiceMethod.getVmServices, {
+			includeOtherDtds: true,
+			secret: "test-dtd-secret",
+		}));
+
+		const logMessages: string[] = [];
+		const logListener = privateApi.logger.onLog((msg: LogMessage) => logMessages.push(msg.message));
+		defer("Dispose log listener", () => logListener.dispose());
+
+		callMethod.resetHistory();
+		callMethod.rejects(new Error("RPC failed"));
+		assert.equal(await daemon.getVmServices(true), undefined);
+		assert.ok(logMessages.some((m) => m.includes(`Failed to call ${ServiceMethod.getVmServices}`)));
+
+		callMethod.resetHistory();
+		daemon.dispose();
+		assert.equal(await daemon.getVmServices(true), undefined);
+		assert.equal(callMethod.called, false);
+	});
 });
 
 function simplify(e: ActiveLocation) {
@@ -779,11 +844,11 @@ class TestDartToolingDaemon extends DartToolingDaemon {
 		this.connection?.socket.terminate();
 	}
 
-	public setConnectionForTest(socket: ws.WebSocket): void {
+	public setConnectionForTest(socket: ws.WebSocket, dtdSecret = ""): void {
 		// Swallow "error" events like the real error handler in connect() would,
 		// otherwise closing a CONNECTING socket produces an uncaught error event.
 		socket.on("error", () => { });
-		this.connection = { socket, dtdUri: "ws://127.0.0.1", dtdSecret: "" };
+		this.connection = { dtdSecret, dtdUri: "ws://127.0.0.1", socket };
 		// A connection exists, so anything awaiting `connected` should proceed
 		// (the real connect() resolves this when the socket opens).
 		this.connectedCompleter.resolve(this.connection);

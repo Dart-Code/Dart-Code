@@ -11,7 +11,7 @@ import { disposeAll, PromiseCompleter, PromiseOr } from "../utils";
 import { attachPing } from "../utils/ws";
 import { UnknownNotification } from "./interfaces";
 import { ProcessExitCodes, StdIOService } from "./stdio_service";
-import { ActiveLocation, ActiveLocationChangedEvent, DebugSessionChangedEvent, DebugSessionStartedEvent, DebugSessionStoppedEvent, DeviceAddedEvent, DeviceChangedEvent, DeviceRemovedEvent, DeviceSelectedEvent, DtdError, DtdMessage, DtdNotification, DtdRequest, DtdResponse, DtdResult, EnablePlatformTypeParams, Event, EventKind, GetDebugSessionsResult, GetDevicesResult, GetIDEWorkspaceRootsParams, GetIDEWorkspaceRootsResult, GetVmServicesResult, HotReloadParams, HotRestartParams, NavigateToCodeParams, OpenDevToolsPageParams, ReadFileAsStringParams, ReadFileAsStringResult, RegisterServiceParams, RegisterServiceResult, RegisterVmServiceParams, RegisterVmServiceResult, SelectDeviceParams, Service, ServiceMethod, ServiceRegisteredEventData, ServiceUnregisteredEventData, SetIDEWorkspaceRootsParams, SetIDEWorkspaceRootsResult, Stream, SuccessResult, UnregisterVmServiceParams, UnregisterVmServiceResult } from "./tooling_daemon_services";
+import { ActiveLocation, ActiveLocationChangedEvent, DebugSessionChangedEvent, DebugSessionStartedEvent, DebugSessionStoppedEvent, DeviceAddedEvent, DeviceChangedEvent, DeviceRemovedEvent, DeviceSelectedEvent, DtdError, DtdMessage, DtdNotification, DtdRequest, DtdResponse, DtdResult, EnablePlatformTypeParams, Event, EventKind, GetDebugSessionsResult, GetDevicesResult, GetIDEWorkspaceRootsParams, GetIDEWorkspaceRootsResult, GetVmServicesParams, GetVmServicesResult, HotReloadParams, HotRestartParams, NavigateToCodeParams, OpenDevToolsPageParams, ReadFileAsStringParams, ReadFileAsStringResult, RegisterServiceParams, RegisterServiceResult, RegisterVmServiceParams, RegisterVmServiceResult, SelectDeviceParams, Service, ServiceMethod, ServiceRegisteredEventData, ServiceUnregisteredEventData, SetIDEWorkspaceRootsParams, SetIDEWorkspaceRootsResult, Stream, SuccessResult, UnregisterVmServiceParams, UnregisterVmServiceResult, VmServiceInfo } from "./tooling_daemon_services";
 
 export class DartToolingDaemon implements IAmDisposable {
 	protected readonly disposables: IAmDisposable[] = [];
@@ -203,7 +203,7 @@ export class DartToolingDaemon implements IAmDisposable {
 	public callMethod(service: ServiceMethod.readFileAsString, params: ReadFileAsStringParams): Promise<ReadFileAsStringResult>;
 	public callMethod(service: ServiceMethod.registerVmService, params: RegisterVmServiceParams): Promise<RegisterVmServiceResult>;
 	public callMethod(service: ServiceMethod.unregisterVmService, params: UnregisterVmServiceParams): Promise<UnregisterVmServiceResult>;
-	public callMethod(service: ServiceMethod.getVmServices): Promise<GetVmServicesResult>;
+	public callMethod(service: ServiceMethod.getVmServices, params?: GetVmServicesParams): Promise<GetVmServicesResult>;
 	public callMethod(service: ServiceMethod.streamListen, params: { streamId: string }): Promise<DtdResult>;
 	public callMethod(service: ServiceMethod.streamCancel, params: { streamId: string }): Promise<DtdResult>;
 	public callMethod(service: ServiceMethod.editorGetActiveLocation): Promise<DtdResult & ActiveLocation>;
@@ -250,6 +250,30 @@ export class DartToolingDaemon implements IAmDisposable {
 		} catch (e) {
 			if (!this.isShuttingDown)
 				this.logger.error(`Failed to call ${method}: ${String(e)}`);
+			return undefined;
+		}
+	}
+
+	/**
+	 * Queries DTD for registered VM Services, optionally across all active local
+	 * DTD instances on this machine.
+	 *
+	 * Returns `undefined` if DTD is unavailable or the request fails.
+	 */
+	public async getVmServices(includeOtherDtds = false): Promise<VmServiceInfo[] | undefined> {
+		await this.connected;
+		if (!this.hasOpenSocket || !this.connection || this.isShuttingDown)
+			return undefined;
+
+		const params: GetVmServicesParams | undefined = includeOtherDtds
+			? { includeOtherDtds: true, secret: this.connection.dtdSecret }
+			: undefined;
+		try {
+			const result = await this.callMethod(ServiceMethod.getVmServices, params);
+			return result.vmServices;
+		} catch (e) {
+			if (!this.isShuttingDown)
+				this.logger.error(`Failed to call ${ServiceMethod.getVmServices}: ${String(e)}`);
 			return undefined;
 		}
 	}

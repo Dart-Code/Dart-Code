@@ -1,13 +1,17 @@
 import { strict as assert } from "assert";
 import * as fs from "fs";
+import * as os from "os";
 import * as path from "path";
 import * as sinon from "sinon";
 import * as vs from "vscode";
 import { debugLaunchProgressId, debugTerminatingProgressId, doNotAskAgainAction, doNotShowAgainAction, moreInfoAction, widgetInspectorPage } from "../../../shared/constants";
 import { DebugOption, DebuggerType, debugOptionNames, LogCategory, LogSeverity } from "../../../shared/enums";
-import { fsPath, isWithinPathOrEqual } from "../../../shared/utils/fs";
+import { DartToolingDaemon } from "../../../shared/services/tooling_daemon";
+import { VmServiceInfo } from "../../../shared/services/tooling_daemon_services";
+import { PromiseCompleter } from "../../../shared/utils";
+import { fsPath, homeRelativePath, isWithinPathOrEqual } from "../../../shared/utils/fs";
 import { startFakeDebugSession } from "../../debug_helpers";
-import { activate, currentDoc, defer, getLaunchConfiguration, getRandomTempFolder, helloWorldExampleSubFolderMainFile, helloWorldFolder, helloWorldMainFile, helloWorldTestMainFile, myPackageThingFile, privateApi, sb, setConfigForTest, setTestContent, tryDelete, waitForResult } from "../../helpers";
+import { activate, currentDoc, defer, FakeQuickPick, getLaunchConfiguration, getRandomTempFolder, helloWorldExampleSubFolderMainFile, helloWorldFolder, helloWorldMainFile, helloWorldTestMainFile, myPackageThingFile, privateApi, sb, setConfigForTest, setTestContent, tryDelete, waitForResult } from "../../helpers";
 
 describe("debug commands", () => {
 	before("activate", () => activate());
@@ -55,24 +59,358 @@ describe("debug commands", () => {
 		assert.deepEqual(startDebugging.firstCall.args[1], testDebugConfig);
 	});
 
-	it("dart.promptForVmService prompts with the expected UI and normalizes ports", async () => {
-		// eslint-disable-next-line @typescript-eslint/require-await -- Keep exceptions async.
-		const showInputBox = sb.stub(vs.window, "showInputBox").callsFake(async (options) => {
-			assert.equal(options?.ignoreFocusOut, true);
-			assert.equal(options?.placeHolder, "Paste a VM Service URI or a port number");
-			assert.equal(options?.prompt, "VM Service URI or port number");
-			assert.equal(options?.value, "1234");
-			assert.equal(options?.validateInput?.("8123"), undefined);
-			assert.equal(options?.validateInput?.("ws://127.0.0.1:8123/ws"), undefined);
-			assert.equal(options?.validateInput?.("ftp://127.0.0.1:8123"), "Please enter a valid VM Service URI or a port number");
+	describe("dart.promptForVmService", () => {
+		function ensureToolingDaemon(): Pick<DartToolingDaemon, "getVmServices"> {
+			if (privateApi.toolingDaemon)
+				return privateApi.toolingDaemon;
 
-			return "8123";
+			const fakeDaemon: Pick<DartToolingDaemon, "getVmServices"> = {
+				getVmServices: () => Promise.resolve(undefined),
+			};
+			sb.stub(privateApi.debugCommands, "toolingDaemon").value(fakeDaemon);
+			return fakeDaemon;
+		}
+
+		it("falls back to showInputBox and normalizes ports when DTD cross-instance discovery is unsupported", async () => {
+			sb.stub(privateApi.dartCapabilities, "supportsDtdIncludeOtherDtds").get(() => false);
+			// eslint-disable-next-line @typescript-eslint/require-await -- Keep exceptions async.
+			const showInputBox = sb.stub(vs.window, "showInputBox").callsFake(async (options) => {
+				assert.equal(options?.ignoreFocusOut, true);
+				assert.equal(options?.placeHolder, "Paste a VM Service URI or a port number");
+				assert.equal(options?.prompt, "VM Service URI or port number");
+				assert.equal(options?.value, "1234");
+				assert.equal(options?.validateInput?.("8123"), undefined);
+				assert.equal(options?.validateInput?.("ws://127.0.0.1:8123/ws"), undefined);
+				assert.equal(options?.validateInput?.("HTTP://127.0.0.1:8123"), undefined);
+				assert.equal(options?.validateInput?.("99999"), "Please enter a valid VM Service URI or a port number");
+				assert.equal(options?.validateInput?.("ftp://127.0.0.1:8123"), "Please enter a valid VM Service URI or a port number");
+				assert.equal(options?.validateInput?.("http://:"), "Please enter a valid VM Service URI or a port number");
+				assert.equal(options?.validateInput?.("ws:///"), "Please enter a valid VM Service URI or a port number");
+				assert.equal(options?.validateInput?.("http:///foo"), "Please enter a valid VM Service URI or a port number");
+				assert.equal(options?.validateInput?.("http://127.0.0.1:99999"), "Please enter a valid VM Service URI or a port number");
+
+				return "8123";
+			});
+
+			const result = await vs.commands.executeCommand<string | undefined>("dart.promptForVmService", "1234");
+
+			assert.equal(result, "http://127.0.0.1:8123");
+			assert.ok(showInputBox.calledOnceWithExactly(sinon.match.object));
 		});
 
-		const result = await vs.commands.executeCommand<string | undefined>("dart.promptForVmService", "1234");
+		it("falls back to showInputBox when toolingDaemon is unavailable", async () => {
+			sb.stub(privateApi.dartCapabilities, "supportsDtdIncludeOtherDtds").get(() => true);
+			sb.stub(privateApi.debugCommands, "toolingDaemon").value(undefined);
+			const showInputBox = sb.stub(vs.window, "showInputBox").resolves("ws://127.0.0.1:8123/ws");
 
-		assert.equal(result, "http://127.0.0.1:8123");
-		assert.ok(showInputBox.calledOnceWithExactly(sinon.match.object));
+			const result = await vs.commands.executeCommand<string | undefined>("dart.promptForVmService");
+
+			assert.equal(result, "ws://127.0.0.1:8123/ws");
+			assert.ok(showInputBox.calledOnce);
+		});
+
+		it("groups discovered DTD VM services by workspace and attach state and returns the selected URI", async () => {
+			const daemon = ensureToolingDaemon();
+
+			sb.stub(privateApi.dartCapabilities, "supportsDtdIncludeOtherDtds").get(() => true);
+			const attachedSession = startFakeDebugSession({ debuggerType: DebuggerType.Dart, id: "already-attached-session", name: "Existing App" });
+			const attachedDartSession = privateApi.debugSessions.find((s) => s.session.id === attachedSession.id);
+			assert.ok(attachedDartSession);
+			attachedDartSession.vmServiceUri = "http://127.0.0.1:41000/abc=/";
+
+			const externalDir = path.join(os.tmpdir(), "other_dart_app");
+			const parentWorkspaceDir = path.dirname(fsPath(helloWorldFolder));
+			const siblingAppDir = path.join(parentWorkspaceDir, "sibling_app");
+			const subFolderDir = path.join(fsPath(helloWorldFolder), "example");
+			const discoveredServices: VmServiceInfo[] = [
+				{
+					name: "bin/main.dart",
+					uri: "ws://127.0.0.1:41001/def=/ws",
+					workingDirectory: helloWorldFolder.toString(),
+				},
+				{
+					uri: "ws://127.0.0.1:41002/ghi=/ws",
+					workingDirectory: vs.Uri.file(subFolderDir).toString(),
+				},
+				// Matches Current Workspace via workspaceRoots when workingDirectory is outside.
+				{
+					name: "Root Matched App",
+					uri: "ws://127.0.0.1:41005/pqr=/ws",
+					workingDirectory: vs.Uri.file(externalDir).toString(),
+					workspaceRoots: [helloWorldFolder.toString()],
+				},
+				{
+					ideName: "Visual Studio Code",
+					name: "Kind: Flutter - Device: Chrome - Package: other_app",
+					uri: "ws://127.0.0.1:41003/jkl=/ws",
+					workspaceRoots: [vs.Uri.file(externalDir).toString()],
+				},
+				// Sibling subproject opened under a shared parent root must stay in Other Workspaces.
+				{
+					ideName: "Visual Studio Code",
+					name: "Sibling App",
+					uri: "ws://127.0.0.1:41004/mno=/ws",
+					workingDirectory: vs.Uri.file(siblingAppDir).toString(),
+					workspaceRoots: [vs.Uri.file(parentWorkspaceDir).toString()],
+				},
+				// Non-file/relative workingDirectory is ignored so label falls back to info.uri.
+				{
+					uri: "ws://127.0.0.1:41006/stu=/ws",
+					workingDirectory: "relative/not-a-uri",
+				},
+				{
+					name: "Existing App",
+					uri: "ws://127.0.0.1:41000/abc=/ws",
+				},
+				// Duplicate of the first session with http scheme should be deduplicated.
+				{
+					name: "Duplicate",
+					uri: "http://127.0.0.1:41001/def=/",
+				},
+			];
+			const getVmServices = sb.stub(daemon, "getVmServices").resolves(discoveredServices);
+			const quickPick = new FakeQuickPick<vs.QuickPickItem & { vmServiceUri?: string }>();
+			sb.stub(vs.window, "createQuickPick").returns(quickPick);
+
+			const resultPromise = vs.commands.executeCommand<string | undefined>("dart.promptForVmService");
+			await waitForResult(() => quickPick.shown && !quickPick.busy, "QuickPick did not finish loading");
+
+			assert.ok(getVmServices.calledOnceWithExactly(true));
+			assert.equal(quickPick.title, "Select VM Service");
+			assert.equal(quickPick.ignoreFocusOut, true);
+			assert.equal(quickPick.matchOnDescription, true);
+			assert.equal(quickPick.matchOnDetail, true);
+
+			assert.deepStrictEqual(
+				quickPick.items.map((item) => ({
+					description: item.description,
+					detail: item.detail,
+					kind: item.kind,
+					label: item.label,
+				})),
+				[
+					{ description: undefined, detail: undefined, kind: vs.QuickPickItemKind.Separator, label: "Current Workspace" },
+					{ description: vs.workspace.workspaceFolders?.[0].name, detail: "ws://127.0.0.1:41001/def=/ws", kind: undefined, label: "bin/main.dart" },
+					{ description: "example", detail: "ws://127.0.0.1:41002/ghi=/ws", kind: undefined, label: "example" },
+					{ description: vs.workspace.workspaceFolders?.[0].name, detail: "ws://127.0.0.1:41005/pqr=/ws", kind: undefined, label: "Root Matched App" },
+					{ description: undefined, detail: undefined, kind: vs.QuickPickItemKind.Separator, label: "Other Workspaces" },
+					{ description: `${homeRelativePath(externalDir)} · Visual Studio Code`, detail: "ws://127.0.0.1:41003/jkl=/ws", kind: undefined, label: "Kind: Flutter - Device: Chrome - Package: other_app" },
+					{ description: `${homeRelativePath(parentWorkspaceDir)} · Visual Studio Code`, detail: "ws://127.0.0.1:41004/mno=/ws", kind: undefined, label: "Sibling App" },
+					{ description: undefined, detail: undefined, kind: undefined, label: "ws://127.0.0.1:41006/stu=/ws" },
+					{ description: undefined, detail: undefined, kind: vs.QuickPickItemKind.Separator, label: "Already Attached" },
+					{ description: "Already attached in this window", detail: "ws://127.0.0.1:41000/abc=/ws", kind: undefined, label: "$(check) Existing App" },
+				],
+			);
+
+			const targetItem = quickPick.items[1];
+			quickPick.selectedItems = [targetItem];
+			quickPick.fireAccept();
+
+			const result = await resultPromise;
+			assert.equal(result, "ws://127.0.0.1:41001/def=/ws");
+			assert.equal(quickPick.disposed, true);
+		});
+
+		it("prevents re-attaching already-attached items, warns on invalid input, and supports custom port/URI fallback", async () => {
+			const daemon = ensureToolingDaemon();
+
+			sb.stub(privateApi.dartCapabilities, "supportsDtdIncludeOtherDtds").get(() => true);
+			const attachedSession = startFakeDebugSession({ debuggerType: DebuggerType.Dart, id: "already-attached-2", name: "Attached App" });
+			const attachedDartSession = privateApi.debugSessions.find((s) => s.session.id === attachedSession.id);
+			assert.ok(attachedDartSession);
+			attachedDartSession.vmServiceUri = "ws://127.0.0.1:42000/ws";
+
+			sb.stub(daemon, "getVmServices").resolves([
+				{ name: "Local App", uri: "ws://127.0.0.1:42001/ws", workingDirectory: helloWorldFolder.toString() },
+				{ name: "Attached App", uri: "ws://127.0.0.1:42000/ws" },
+			]);
+			const showInfo = sb.stub(vs.window, "showInformationMessage").resolves(undefined);
+			const showWarning = sb.stub(vs.window, "showWarningMessage").resolves(undefined);
+			const quickPick = new FakeQuickPick<vs.QuickPickItem & { vmServiceUri?: string }>();
+			sb.stub(vs.window, "createQuickPick").returns(quickPick);
+
+			const resultPromise = vs.commands.executeCommand<string | undefined>("dart.promptForVmService");
+			await waitForResult(() => quickPick.shown && !quickPick.busy, "QuickPick did not finish loading");
+
+			// Accepting an already-attached item notifies the user, clears selection, and leaves the picker open.
+			const attachedItem = quickPick.items.find((i) => i.label === "$(check) Attached App");
+			assert.ok(attachedItem);
+			quickPick.selectedItems = [attachedItem];
+			quickPick.fireAccept();
+			assert.ok(showInfo.calledOnceWithExactly("Already attached to \"Attached App\"."));
+			assert.equal(quickPick.selectedItems.length, 0);
+			assert.equal(quickPick.disposed, false);
+
+			// Filtering with non-URI text does not rebuild quickPick.items on each keystroke.
+			const assignCountBeforeFilter = quickPick.itemsAssignCount;
+			quickPick.setValue("Local");
+			quickPick.setValue("Local App");
+			assert.equal(quickPick.itemsAssignCount, assignCountBeforeFilter);
+
+			// Invalid text does not produce a custom connect item, warns on Enter, and does not repeat already-attached.
+			quickPick.activeItems = [];
+			quickPick.setValue("ftp://127.0.0.1:8181");
+			assert.equal(quickPick.items.some((i) => i.alwaysShow), false);
+			quickPick.fireAccept();
+			assert.ok(showWarning.calledOnceWithExactly("Please enter a valid VM Service URI or a port number"));
+			assert.ok(showInfo.calledOnce);
+			assert.equal(quickPick.disposed, false);
+
+			// Entering a port appends an empty separator and Connect item after discovered items.
+			quickPick.setValue("8181");
+			const customSeparator = quickPick.items.at(-2);
+			const customItem = quickPick.items.at(-1);
+			assert.deepStrictEqual(customSeparator, { kind: vs.QuickPickItemKind.Separator, label: "" });
+			assert.ok(customItem);
+			assert.equal(customItem.alwaysShow, true);
+			assert.equal(customItem.label, "$(plug) Connect to VM Service");
+			assert.equal(customItem.detail, "http://127.0.0.1:8181");
+			assert.equal(customItem.description, undefined);
+
+			// Accepting with no selected/active item falls back to normalizing quickPick.value directly.
+			quickPick.selectedItems = [];
+			quickPick.activeItems = [];
+			quickPick.fireAccept();
+
+			assert.equal(await resultPromise, "http://127.0.0.1:8181");
+		});
+
+		it("supports refresh, ignores stale fetches, and handles cancel with an in-flight fetch", async () => {
+			const daemon = ensureToolingDaemon();
+
+			sb.stub(privateApi.dartCapabilities, "supportsDtdIncludeOtherDtds").get(() => true);
+			const firstFetch = new PromiseCompleter<VmServiceInfo[] | undefined>();
+			const secondFetch = new PromiseCompleter<VmServiceInfo[] | undefined>();
+			const thirdFetch = new PromiseCompleter<VmServiceInfo[] | undefined>();
+			const getVmServices = sb.stub(daemon, "getVmServices");
+			getVmServices.onCall(0).returns(firstFetch.promise);
+			getVmServices.onCall(1).returns(secondFetch.promise);
+			getVmServices.onCall(2).returns(thirdFetch.promise);
+
+			const quickPick = new FakeQuickPick<vs.QuickPickItem & { vmServiceUri?: string }>();
+			sb.stub(vs.window, "createQuickPick").returns(quickPick);
+
+			const firstPromptPromise = vs.commands.executeCommand<string | undefined>("dart.promptForVmService", "ws://127.0.0.1:9000/ws");
+			await waitForResult(() => quickPick.shown, "QuickPick was not shown");
+			assert.equal(quickPick.value, "ws://127.0.0.1:9000/ws");
+			assert.equal(quickPick.items.some((i) => i.label === "$(plug) Connect to VM Service" && i.detail === "ws://127.0.0.1:9000/ws"), true);
+
+			// Trigger refresh before firstFetch completes; firstFetch resolving later must be ignored.
+			assert.equal(quickPick.buttons.length, 1);
+			quickPick.fireTriggerButton(quickPick.buttons[0]);
+			secondFetch.resolve([{ name: "Refreshed", uri: "ws://127.0.0.1:9100/ws" }]);
+			await waitForResult(() => !quickPick.busy, "QuickPick did not clear busy after refresh");
+
+			firstFetch.resolve([{ name: "Stale", uri: "ws://127.0.0.1:9200/ws" }]);
+			await Promise.resolve();
+			assert.equal(quickPick.items.some((i) => i.label === "Refreshed"), true);
+			assert.equal(quickPick.items.some((i) => i.label === "Stale"), false);
+
+			// Cancelling while a fetch is still in flight returns undefined and ignores late results.
+			quickPick.fireTriggerButton(quickPick.buttons[0]);
+			quickPick.hide();
+			assert.equal(await firstPromptPromise, undefined);
+			assert.equal(quickPick.disposed, true);
+			thirdFetch.resolve([{ name: "Late", uri: "ws://127.0.0.1:9300/ws" }]);
+			await Promise.resolve();
+			assert.equal(quickPick.items.some((i) => i.label === "Late"), false);
+		});
+
+		it("keeps the picker usable for manual entry when getVmServices fails or returns undefined", async () => {
+			const daemon = ensureToolingDaemon();
+
+			sb.stub(privateApi.dartCapabilities, "supportsDtdIncludeOtherDtds").get(() => true);
+			const getVmServices = sb.stub(daemon, "getVmServices");
+			getVmServices.onCall(0).rejects(new Error("DTD error"));
+			getVmServices.onCall(1).resolves(undefined);
+
+			const quickPick = new FakeQuickPick<vs.QuickPickItem & { vmServiceUri?: string }>();
+			sb.stub(vs.window, "createQuickPick").returns(quickPick);
+
+			const resultPromise = vs.commands.executeCommand<string | undefined>("dart.promptForVmService");
+			await waitForResult(() => quickPick.shown && !quickPick.busy, "QuickPick did not clear busy after getVmServices rejection");
+			assert.equal(quickPick.items.length, 0);
+			assert.equal(quickPick.disposed, false);
+
+			quickPick.fireTriggerButton(quickPick.buttons[0]);
+			await waitForResult(() => getVmServices.calledTwice && !quickPick.busy, "QuickPick did not clear busy after undefined result");
+			assert.equal(quickPick.items.length, 0);
+
+			quickPick.setValue("08123");
+			assert.equal(quickPick.items.length, 1);
+			assert.equal(quickPick.items[0].label, "$(plug) Connect to VM Service");
+			assert.equal(quickPick.items[0].detail, "http://127.0.0.1:8123");
+			quickPick.selectedItems = [quickPick.items[0]];
+			quickPick.fireAccept();
+
+			assert.equal(await resultPromise, "http://127.0.0.1:8123");
+			assert.equal(quickPick.disposed, true);
+		});
+
+		it("keeps a matching discovered authenticated URI focused ahead of the manual fallback when typing a port in a real QuickPick", async () => {
+			const daemon = ensureToolingDaemon();
+
+			sb.stub(privateApi.dartCapabilities, "supportsDtdIncludeOtherDtds").get(() => true);
+			sb.stub(daemon, "getVmServices").resolves([
+				{
+					name: "bin/other.dart",
+					uri: "ws://127.0.0.1:41001/xyz=/ws",
+					workingDirectory: helloWorldFolder.toString(),
+				},
+				{
+					name: "bin/main.dart",
+					uri: "ws://127.0.0.1:8181/abc=/ws",
+					workingDirectory: helloWorldFolder.toString(),
+				},
+			]);
+
+			type PickerItem = vs.QuickPickItem & { vmServiceUri?: string };
+			const origCreateQuickPick = vs.window.createQuickPick.bind(vs.window);
+			const capturedQuickPicks: Array<vs.QuickPick<PickerItem>> = [];
+			sb.stub(vs.window, "createQuickPick").callsFake(() => {
+				const qp = origCreateQuickPick<PickerItem>();
+				capturedQuickPicks.push(qp);
+				defer("hide quickPick", () => qp.hide());
+				return qp;
+			});
+
+			async function runWithTypedValue(typedValue: string) {
+				const pickIndex = capturedQuickPicks.length;
+				const resultPromise = vs.commands.executeCommand<string | undefined>("dart.promptForVmService");
+				await waitForResult(() => {
+					const qp = capturedQuickPicks[pickIndex];
+					return !!qp && !qp.busy && qp.activeItems[0]?.label === "bin/other.dart";
+				}, "Real QuickPick did not load initial items");
+				const qp = capturedQuickPicks[pickIndex];
+
+				let activeEventsAfterCustom = 0;
+				const activeSub = qp.onDidChangeActive(() => {
+					if (qp.items.some((i) => i.alwaysShow))
+						activeEventsAfterCustom++;
+				});
+				defer("dispose active listener", () => activeSub.dispose());
+
+				qp.value = typedValue;
+				await waitForResult(() => qp.items.some((i) => i.alwaysShow) && activeEventsAfterCustom > 0, `Real QuickPick did not update active item for "${typedValue}"`);
+				const activeItem = qp.activeItems[0];
+
+				await vs.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem");
+				const result = await resultPromise;
+				return { activeItem, result };
+			}
+
+			// Case 1: Typing a discovered port keeps the authenticated discovered session focused.
+			const matched = await runWithTypedValue("8181");
+			assert.equal(matched.activeItem?.label, "bin/main.dart");
+			assert.equal(matched.activeItem?.detail, "ws://127.0.0.1:8181/abc=/ws");
+			assert.equal(matched.result, "ws://127.0.0.1:8181/abc=/ws");
+
+			// Case 2: Typing an unmatched port focuses the manual Connect to VM Service fallback.
+			const unmatched = await runWithTypedValue("9999");
+			assert.equal(unmatched.activeItem?.label, "$(plug) Connect to VM Service");
+			assert.equal(unmatched.activeItem?.detail, "http://127.0.0.1:9999");
+			assert.equal(unmatched.result, "http://127.0.0.1:9999");
+		});
 	});
 
 	it("dart.attach starts debugging with DebuggerType.Dart", async () => {

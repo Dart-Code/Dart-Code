@@ -478,7 +478,7 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 	}
 
 	// Debug commands.
-	const debugCommands = new DebugCommands(logger, analyzer.fileTracker, extContext, workspaceContext, flutterCapabilities, devTools, loggingCommands);
+	const debugCommands = new DebugCommands(logger, analyzer.fileTracker, extContext, workspaceContext, dartCapabilities, flutterCapabilities, devTools, loggingCommands, dartToolingDaemon);
 	context.subscriptions.push(debugCommands);
 	dartToolingDaemon?.debugCommandsCompleter.resolve(debugCommands);
 
