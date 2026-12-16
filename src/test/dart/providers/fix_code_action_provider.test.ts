@@ -3,7 +3,7 @@ import * as fs from "fs";
 import * as vs from "vscode";
 import { versionIsAtLeast } from "../../../shared/utils";
 import { fsPath } from "../../../shared/utils/fs";
-import { activate, currentDoc, defer, emptyFile, ensureTestContent, helloWorldCreateMethodClassAFile, helloWorldCreateMethodClassBFile, missingFile, openFile, privateApi, rangeOf, setTestContent, tryDelete, uncommentTestFile, waitForNextAnalysis } from "../../helpers";
+import { activate, currentDoc, defer, emptyFile, ensureTestContent, getCodeActions, helloWorldCreateMethodClassAFile, helloWorldCreateMethodClassBFile, missingFile, openFile, privateApi, rangeOf, setTestContent, tryDelete, uncommentTestFile, waitForNextAnalysis } from "../../helpers";
 
 describe("fix_code_action_provider", () => {
 	beforeEach("activate", () => activate());
@@ -94,19 +94,13 @@ void missing() {${functionBody}}
 		await openFile(emptyFile);
 		await setTestContent(`import 'package:abc/def.dart';`);
 
-		const fixResults = await vs.commands.executeCommand<vs.CodeAction[]>("vscode.executeCodeActionProvider", currentDoc().uri, rangeOf("pack||age"));
-		assert.ok(fixResults);
-		assert.ok(fixResults.length);
-		assert.ok(fixResults.find((r) => r.title.includes("Add 'abc' to dependencies")));
+		await getCodeActions({ title: "Add 'abc' to dependencies", requireExactlyOne: true }, rangeOf("pack||age"));
 	});
 
 	it("supports adding missing dependencies (nested)", async () => {
 		await openFile(emptyFile);
 		await setTestContent(`import 'package:abc/def/ghi.dart';`);
 
-		const fixResults = await vs.commands.executeCommand<vs.CodeAction[]>("vscode.executeCodeActionProvider", currentDoc().uri, rangeOf("pack||age"));
-		assert.ok(fixResults);
-		assert.ok(fixResults.length);
-		assert.ok(fixResults.find((r) => r.title.includes("Add 'abc' to dependencies")));
+		await getCodeActions({ title: "Add 'abc' to dependencies", requireExactlyOne: true }, rangeOf("pack||age"));
 	});
 });
