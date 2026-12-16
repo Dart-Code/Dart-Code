@@ -5,6 +5,7 @@ import { DartToolingDaemon } from "../../../../../src/shared/services/tooling_da
 import { VmServiceInfo } from "../../../../../src/shared/services/tooling_daemon_services";
 import { fsPath, homeRelativePath, isWithinPathOrEqual } from "../../../../../src/shared/utils/fs";
 import { DartDebugSessionInformation } from "../../../../../src/shared/vscode/interfaces";
+import { getDartWorkspaceFolders } from "../../../../../src/shared/vscode/utils";
 
 export interface VmServiceQuickPickItem extends vs.QuickPickItem {
 	alreadyAttached?: boolean;
@@ -16,7 +17,7 @@ export interface PromptForVmServiceOptions {
 	activeSessions: readonly DartDebugSessionInformation[];
 	dartCapabilities: DartCapabilities;
 	defaultValue?: string;
-	toolingDaemon: DartToolingDaemon | undefined;
+	toolingDaemon: Pick<DartToolingDaemon, "getVmServices"> | undefined;
 }
 
 /**
@@ -47,7 +48,7 @@ function normalizeVmServiceUriOrPort(rawInput: string | undefined): string | und
 	if (/^[0-9]+$/.test(input)) {
 		const port = Number(input);
 		if (port >= 1 && port <= 65535)
-			return `http://127.0.0.1:${input}`;
+			return `http://127.0.0.1:${port}`;
 		return undefined;
 	}
 
@@ -106,10 +107,11 @@ function stripTrailingSep(dirPath: string): string {
  * non-root trailing separator removed.
  */
 function fileUriStringToPath(uriString: string | undefined): string | undefined {
-	if (!uriString)
+	const trimmed = nonEmpty(uriString);
+	if (!trimmed)
 		return undefined;
 	try {
-		const uri = vs.Uri.parse(uriString);
+		const uri = vs.Uri.parse(trimmed, true);
 		if (uri.scheme !== "file")
 			return undefined;
 		return stripTrailingSep(path.normalize(fsPath(uri)));
@@ -155,7 +157,7 @@ function buildDiscoveredVmServiceItems(
 			attachedByUri.set(normalizeVmServiceUriForComparison(session.vmServiceUri), session);
 	}
 
-	const workspaceFolders = vs.workspace.workspaceFolders ?? [];
+	const workspaceFolders = getDartWorkspaceFolders();
 	const folderInfos = workspaceFolders.map((folder) => ({
 		folder,
 		path: stripTrailingSep(path.normalize(fsPath(folder.uri))),
@@ -261,7 +263,7 @@ function buildDiscoveredVmServiceItems(
  * instances while still letting the user type/paste a custom URI or port.
  */
 async function showVmServiceQuickPick(
-	toolingDaemon: DartToolingDaemon,
+	toolingDaemon: Pick<DartToolingDaemon, "getVmServices">,
 	activeSessions: readonly DartDebugSessionInformation[],
 	defaultValue: string | undefined,
 ): Promise<string | undefined> {

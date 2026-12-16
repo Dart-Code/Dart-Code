@@ -92,7 +92,7 @@ export class DebugCommands implements IAmDisposable {
 		readonly flutterCapabilities: FlutterCapabilities,
 		private readonly devTools: DevToolsManager,
 		private readonly logging: LoggingCommands,
-		public toolingDaemon: DartToolingDaemon | undefined,
+		public toolingDaemon: Pick<DartToolingDaemon, "getVmServices"> | undefined,
 	) {
 		this.vmServices = new VmServiceExtensions(logger, this, workspaceContext, flutterCapabilities);
 		this.devTools.debugCommands = this;

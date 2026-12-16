@@ -60,21 +60,13 @@ describe("debug commands", () => {
 	});
 
 	describe("dart.promptForVmService", () => {
-		function ensureToolingDaemon(): DartToolingDaemon {
+		function ensureToolingDaemon(): Pick<DartToolingDaemon, "getVmServices"> {
 			if (privateApi.toolingDaemon)
 				return privateApi.toolingDaemon;
 
-			const fakeDaemon = new DartToolingDaemon(
-				privateApi.logger,
-				{ dart: "does-not-exist", dartSdkIsFromFlutter: false, isPreReleaseSdk: false },
-				privateApi.dartCapabilities,
-				undefined,
-				[],
-				1000,
-				() => ({}),
-				async () => { },
-			);
-			defer("Dispose fake daemon", () => fakeDaemon.dispose());
+			const fakeDaemon: Pick<DartToolingDaemon, "getVmServices"> = {
+				getVmServices: () => Promise.resolve(undefined),
+			};
 			sb.stub(privateApi.debugCommands, "toolingDaemon").value(fakeDaemon);
 			return fakeDaemon;
 		}
@@ -135,6 +127,13 @@ describe("debug commands", () => {
 					uri: "ws://127.0.0.1:41002/ghi=/ws",
 					workingDirectory: vs.Uri.file(subFolderDir).toString(),
 				},
+				// Matches Current Workspace via workspaceRoots when workingDirectory is outside.
+				{
+					name: "Root Matched App",
+					uri: "ws://127.0.0.1:41005/pqr=/ws",
+					workingDirectory: vs.Uri.file(externalDir).toString(),
+					workspaceRoots: [helloWorldFolder.toString()],
+				},
 				{
 					ideName: "Visual Studio Code",
 					name: "Kind: Flutter - Device: Chrome - Package: other_app",
@@ -148,6 +147,11 @@ describe("debug commands", () => {
 					uri: "ws://127.0.0.1:41004/mno=/ws",
 					workingDirectory: vs.Uri.file(siblingAppDir).toString(),
 					workspaceRoots: [vs.Uri.file(parentWorkspaceDir).toString()],
+				},
+				// Non-file/relative workingDirectory is ignored so label falls back to info.uri.
+				{
+					uri: "ws://127.0.0.1:41006/stu=/ws",
+					workingDirectory: "relative/not-a-uri",
 				},
 				{
 					name: "Existing App",
@@ -183,9 +187,11 @@ describe("debug commands", () => {
 					{ description: undefined, detail: undefined, kind: vs.QuickPickItemKind.Separator, label: "Current Workspace" },
 					{ description: vs.workspace.workspaceFolders?.[0].name, detail: "ws://127.0.0.1:41001/def=/ws", kind: undefined, label: "bin/main.dart" },
 					{ description: "example", detail: "ws://127.0.0.1:41002/ghi=/ws", kind: undefined, label: "example" },
+					{ description: vs.workspace.workspaceFolders?.[0].name, detail: "ws://127.0.0.1:41005/pqr=/ws", kind: undefined, label: "Root Matched App" },
 					{ description: undefined, detail: undefined, kind: vs.QuickPickItemKind.Separator, label: "Other Workspaces" },
 					{ description: `${homeRelativePath(externalDir)} · Visual Studio Code`, detail: "ws://127.0.0.1:41003/jkl=/ws", kind: undefined, label: "Kind: Flutter - Device: Chrome - Package: other_app" },
 					{ description: `${homeRelativePath(parentWorkspaceDir)} · Visual Studio Code`, detail: "ws://127.0.0.1:41004/mno=/ws", kind: undefined, label: "Sibling App" },
+					{ description: undefined, detail: "ws://127.0.0.1:41006/stu=/ws", kind: undefined, label: "ws://127.0.0.1:41006/stu=/ws" },
 					{ description: undefined, detail: undefined, kind: vs.QuickPickItemKind.Separator, label: "Already Attached" },
 					{ description: "Already attached in this window", detail: "ws://127.0.0.1:41000/abc=/ws", kind: undefined, label: "$(check) Existing App" },
 				],
@@ -294,6 +300,36 @@ describe("debug commands", () => {
 			assert.equal(quickPick.disposed, true);
 			thirdFetch.resolve([{ name: "Late", uri: "ws://127.0.0.1:9300/ws" }]);
 			await Promise.resolve();
+		});
+
+		it("keeps the picker usable for manual entry when getVmServices fails or returns undefined", async () => {
+			const daemon = ensureToolingDaemon();
+
+			sb.stub(privateApi.dartCapabilities, "supportsDtdIncludeOtherDtds").get(() => true);
+			const getVmServices = sb.stub(daemon, "getVmServices");
+			getVmServices.onCall(0).rejects(new Error("DTD error"));
+			getVmServices.onCall(1).resolves(undefined);
+
+			const quickPick = new FakeQuickPick<vs.QuickPickItem & { vmServiceUri?: string }>();
+			sb.stub(vs.window, "createQuickPick").returns(quickPick);
+
+			const resultPromise = vs.commands.executeCommand<string | undefined>("dart.promptForVmService");
+			await waitForResult(() => quickPick.shown && !quickPick.busy, "QuickPick did not clear busy after getVmServices rejection");
+			assert.equal(quickPick.items.length, 0);
+			assert.equal(quickPick.disposed, false);
+
+			quickPick.fireTriggerButton(quickPick.buttons[0]);
+			await waitForResult(() => getVmServices.calledTwice && !quickPick.busy, "QuickPick did not clear busy after undefined result");
+			assert.equal(quickPick.items.length, 0);
+
+			quickPick.setValue("08123");
+			assert.equal(quickPick.items.length, 1);
+			assert.equal(quickPick.items[0].label, "$(plug) Connect to http://127.0.0.1:8123");
+			quickPick.selectedItems = [quickPick.items[0]];
+			quickPick.fireAccept();
+
+			assert.equal(await resultPromise, "http://127.0.0.1:8123");
+			assert.equal(quickPick.disposed, true);
 		});
 	});
 
