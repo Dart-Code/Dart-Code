@@ -978,23 +978,23 @@
 				},
 				{
 					"command": "dart.attach",
-					"when": "dart-code:anyProjectLoaded && !inDebugMode"
+					"when": "dart-code:anyProjectLoaded"
 				},
 				{
 					"command": "flutter.runProfileMode",
-					"when": "dart-code:anyFlutterProjectLoaded && !inDebugMode"
+					"when": "dart-code:anyFlutterProjectLoaded"
 				},
 				{
 					"command": "flutter.runReleaseMode",
-					"when": "dart-code:anyFlutterProjectLoaded && !inDebugMode"
+					"when": "dart-code:anyFlutterProjectLoaded"
 				},
 				{
 					"command": "flutter.attach",
-					"when": "dart-code:anyFlutterProjectLoaded && !inDebugMode && dart-code:flutterSupportsAttach"
+					"when": "dart-code:anyFlutterProjectLoaded && dart-code:flutterSupportsAttach"
 				},
 				{
 					"command": "flutter.attachProcess",
-					"when": "dart-code:anyFlutterProjectLoaded && !inDebugMode && dart-code:flutterSupportsAttach"
+					"when": "dart-code:anyFlutterProjectLoaded && dart-code:flutterSupportsAttach"
 				},
 				{
 					"command": "dart.sortMembers",

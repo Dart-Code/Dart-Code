@@ -190,4 +190,24 @@ describe("extension manifests", () => {
 			assert.equal(dartCommandPalette.get(sidebarCommand)?.when, "false", `Expected extensions/dart/package.json to keep "${sidebarCommand}" hidden from commandPalette`);
 		}
 	});
+
+	it("allows attach and Flutter run-mode Command Palette commands while in a debug session", () => {
+		const dartManifest = readJson(path.join(repoRoot, "extensions", "dart", "package.json")) as ExtensionManifest;
+		const commandPaletteEntries = dartManifest.contributes?.menus?.commandPalette ?? [];
+		const commandPaletteMap = new Map(commandPaletteEntries.map((m) => [m.command, m]));
+
+		for (const command of ["dart.attach", "flutter.attach", "flutter.attachProcess", "flutter.runProfileMode", "flutter.runReleaseMode"]) {
+			const when = commandPaletteMap.get(command)?.when;
+			assert.ok(when, `Expected "${command}" to have a commandPalette when clause`);
+			assert.equal(/\binDebugMode\b/.test(when), false, `Expected "${command}" commandPalette when clause not to depend on "inDebugMode", got "${when}"`);
+		}
+
+		// Concurrent debug sessions are supported, so no Command Palette command should hide behind !inDebugMode
+		// (debug-session commands legitimately require positive `inDebugMode`, and only the dart.rerunLastDebugSession
+		// keybinding keeps !inDebugMode so it does not shadow Restart Debugging).
+		const commandsBlockedInDebugMode = commandPaletteEntries
+			.filter((m) => /!\s*inDebugMode\b/.test(m.when ?? ""))
+			.map((m) => m.command);
+		assert.deepStrictEqual(commandsBlockedInDebugMode, []);
+	});
 });
