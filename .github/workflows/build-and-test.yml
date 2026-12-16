@@ -178,7 +178,8 @@ jobs:
         with:
           channel: ${{ matrix.build-version }}
           # Benchmarks showed caching is faster on Linux (~19-20s vs ~36s archive),
-          # whereas Windows cache save/restore was slower than direct download+extract.
+          # whereas Windows and macOS cache save/restore were slower on median than
+          # direct download+extract (~1.8-2.0 GB zip/cache sizes and throttled downloads).
           cache: ${{ matrix.os == 'ubuntu-latest' }}
 
       - name: Set up Dart ${{ matrix.build-version }}
