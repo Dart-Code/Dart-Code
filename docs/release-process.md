@@ -54,7 +54,7 @@ When triggered manually and approved in the `release` environment, the workflow 
 3. **Verify the Merge Queue is empty**:
    - Checks that no pull requests are currently queued in the target branch's Merge Queue so a release isn't cut while changes are mid-merge.
 4. **Verify CI passed on the target commit**:
-   - Unless bypassed via the `skip_ci_check` input, verifies that a non-merge-queue run of the test workflow ([`.github/workflows/build-and-test.yml`](../.github/workflows/build-and-test.yml)) has completed and passed on the target commit.
+   - Unless bypassed via the `skip_ci_check` input, verifies that a `push` or `schedule` run of the test workflow ([`.github/workflows/build-and-test.yml`](../.github/workflows/build-and-test.yml)) has completed and passed on the target commit (ignoring `merge_group` and manual `workflow_dispatch` runs, which may only run a subset of jobs).
    - For patch releases, this is why the branch name **must** match `patch-*` (so the test workflow runs automatically when the branch is pushed).
 5. **Install dependencies, lint, build, package, and verify both `.vsix` files**:
    - Installs dependencies, runs the linter, verifies the icon submodule and builds production bundles for both extensions, updates both extension manifests (`extensions/*/package.json`) to the release version, and builds both `.vsix` packages (flagged as pre-release when appropriate).
