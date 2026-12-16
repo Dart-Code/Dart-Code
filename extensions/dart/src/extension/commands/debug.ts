@@ -20,6 +20,7 @@ import { config } from "../config";
 import { VmServiceExtensions, timeDilationNormal, timeDilationSlow } from "../flutter/vm_service_extensions";
 import { DevToolsLocation, DevToolsManager } from "../sdk/dev_tools/manager";
 import { isDartFile, isValidEntryFile } from "../utils";
+import { getFolderToRunCommandIn } from "../utils/vscode/projects";
 import { LoggingCommands } from "./logging";
 
 export const debugSessions: DartDebugSessionInformation[] = [];
@@ -367,7 +368,7 @@ export class DebugCommands implements IAmDisposable {
 			});
 		}));
 		this.disposables.push(vs.commands.registerCommand("flutter.attachProcess", async () => {
-			await vs.debug.startDebugging(undefined, {
+			await this.attachToFlutter({
 				name: "Flutter: Attach to Process",
 				request: "attach",
 				type: "dart",
@@ -396,7 +397,7 @@ export class DebugCommands implements IAmDisposable {
 			});
 		}));
 		this.disposables.push(vs.commands.registerCommand("flutter.attach", async () => {
-			await vs.debug.startDebugging(undefined, {
+			await this.attachToFlutter({
 				name: "Flutter: Attach to Device",
 				request: "attach",
 				type: "dart",
@@ -445,6 +446,34 @@ export class DebugCommands implements IAmDisposable {
 		this.debugOptions.text = `Debug ${debugOptionNames[this.currentDebugOption]}`;
 		this.debugOptions.tooltip = `Controls whether to step into or stop at breakpoints in only files in this workspace or also those in SDK and/or external Pub packages`;
 		this.debugOptions.command = "_dart.toggleDebugOptions";
+	}
+
+	/**
+	 * Starts a Flutter attach debug session.
+	 *
+	 * Attach requests do not infer a `program` for `DebugConfigProvider` to narrow `cwd` from,
+	 * and `flutter attach` requires `cwd` to be a Flutter project folder, so we resolve a Flutter
+	 * project root (outside forced-Flutter workspaces such as Bazel where `pubspec.yaml` may not
+	 * exist) and explicitly set `debuggerType` to `DebuggerType.Flutter`.
+	 */
+	private async attachToFlutter(debugConfig: vs.DebugConfiguration): Promise<void> {
+		let cwd: string | undefined;
+		let workspaceFolder: vs.WorkspaceFolder | undefined;
+		if (!this.workspaceContext.config.forceFlutterWorkspace) {
+			cwd = await getFolderToRunCommandIn(this.logger, "Select the Flutter project to attach to", { flutterOnly: true });
+			if (!cwd)
+				return;
+			workspaceFolder = vs.workspace.getWorkspaceFolder(vs.Uri.file(cwd));
+		}
+
+		const attachConfig: vs.DebugConfiguration = {
+			...debugConfig,
+			debuggerType: DebuggerType.Flutter,
+		};
+		if (cwd)
+			attachConfig.cwd = cwd;
+
+		await vs.debug.startDebugging(workspaceFolder, attachConfig);
 	}
 
 	private async createLaunchConfiguration(resourceUri: vs.Uri) {
