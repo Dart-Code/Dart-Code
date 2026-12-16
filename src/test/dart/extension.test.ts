@@ -3,6 +3,7 @@ import * as path from "path";
 import * as semver from "semver";
 import * as vs from "vscode";
 import { flutterExtensionIdentifier } from "../../shared/constants";
+import { debuggerTypeFromString } from "../../shared/enums";
 import { Sdks } from "../../shared/interfaces";
 import { fsPath } from "../../shared/utils/fs";
 import { hasFlutterExtension, readJson } from "../../shared/vscode/extension_utils";
@@ -17,6 +18,13 @@ interface ExtensionManifest {
 	activationEvents?: string[];
 	contributes?: {
 		commands?: Array<{ command: string }>;
+		debuggers?: Array<{
+			type: string;
+			configurationAttributes?: {
+				launch?: { properties?: Record<string, { type?: string; enum?: string[]; markdownDescription?: string }> };
+				attach?: { properties?: Record<string, { type?: string; enum?: string[]; markdownDescription?: string }> };
+			};
+		}>;
 		menus?: {
 			commandPalette?: Array<{ command: string; when?: string }>;
 		};
@@ -209,5 +217,26 @@ describe("extension manifests", () => {
 			.filter((m) => /!\s*inDebugMode\b/.test(m.when ?? ""))
 			.map((m) => m.command);
 		assert.deepStrictEqual(commandsBlockedInDebugMode, []);
+	});
+
+	it("declares debuggerType under both launch and attach configurationAttributes", () => {
+		const dartManifest = readJson(path.join(repoRoot, "extensions", "dart", "package.json")) as ExtensionManifest;
+		const dartDebugger = dartManifest.contributes?.debuggers?.find((d) => d.type === "dart");
+		assert.ok(dartDebugger, "Expected Dart debugger contribution in extensions/dart/package.json");
+
+		const launchDebuggerType = dartDebugger.configurationAttributes?.launch?.properties?.debuggerType;
+		assert.ok(launchDebuggerType, "Expected debuggerType in configurationAttributes.launch.properties");
+		assert.equal(launchDebuggerType.type, "string");
+		assert.ok(launchDebuggerType.markdownDescription?.length);
+		assert.deepStrictEqual(launchDebuggerType.enum, ["dart", "dartTest", "flutter", "flutterTest", "web", "webTest"]);
+
+		const attachDebuggerType = dartDebugger.configurationAttributes?.attach?.properties?.debuggerType;
+		assert.ok(attachDebuggerType, "Expected debuggerType in configurationAttributes.attach.properties");
+		assert.equal(attachDebuggerType.type, "string");
+		assert.ok(attachDebuggerType.markdownDescription?.length);
+		assert.deepStrictEqual(attachDebuggerType.enum, ["dart", "flutter"]);
+
+		for (const value of [...(launchDebuggerType.enum ?? []), ...(attachDebuggerType.enum ?? [])])
+			assert.notEqual(debuggerTypeFromString(value), undefined, `Expected debuggerTypeFromString("${value}") to resolve`);
 	});
 });
