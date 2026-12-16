@@ -73,7 +73,6 @@ src/test/                      # Flat root: test_all, test_runner, vscode_test_c
 ├─ flutter_bazel/              # Bazel workspace tests (commands/, debug/)
 ├─ web_debug/                  # Legacy Web debug adapter tests (nested under debug/)
 ├─ flutter_snap/               # Snap Flutter SDK smoke suite (opt-in BOT=flutter_snap)
-├─ flutter_repository/         # Full Flutter repo test suite (opt-in BOT=flutter_repo)
 ├─ multi_root/                 # Multi-root .code-workspace tests (commands/, views/)
 ├─ multi_project_folder/       # Opens all of test_projects/ as one multi-project folder
 ├─ dart_create_tests/          # Dart project creation suite
@@ -132,7 +131,7 @@ eslint.config.js               # Import boundary and shared-state lint configura
 
 ## 3. Current Test Execution (`BOT=` Dispatch and Filtering)
 
-- **`BOT=` dispatch**: [`src/test/test_all.ts`](../src/test/test_all.ts) maps `BOT=` values (`dart`, `flutter`, `dart_debug`, `flutter_debug`, `flutter_test_debug`, `misc`, plus explicit-only bots `dart_web_debug`, `flutter_debug_chrome`, `flutter_snap`, `flutter_repo`, and IDE suffixes such as `dart-antigravity`) to suite folders and workspaces. Pure Node unit tests (such as [`helpers.test.ts`](../src/test/dart/utils/helpers.test.ts), [`test_runner.test.ts`](../src/test/dart/utils/test_runner.test.ts), and `src/test/dart/utils/*.test.ts`) currently live under `src/test/dart/` and run inside a VS Code Extension Host on `hello_world`.
+- **`BOT=` dispatch**: [`src/test/test_all.ts`](../src/test/test_all.ts) maps `BOT=` values (`dart`, `flutter`, `dart_debug`, `flutter_debug`, `flutter_test_debug`, `misc`, plus explicit-only bots `dart_web_debug`, `flutter_debug_chrome`, `flutter_snap`, and IDE suffixes such as `dart-antigravity`) to suite folders and workspaces. Pure Node unit tests (such as [`helpers.test.ts`](../src/test/dart/utils/helpers.test.ts), [`test_runner.test.ts`](../src/test/dart/utils/test_runner.test.ts), and `src/test/dart/utils/*.test.ts`) currently live under `src/test/dart/` and run inside a VS Code Extension Host on `hello_world`.
 - **CLI filtering**: Passing paths or globs to `npm run test <...globs>` sets `DART_CODE_TEST_FILTER`, matching from `src/test/` onward in [`src/test/test_runner.ts`](../src/test/test_runner.ts) and skipping VS Code launches for suites with no matched files.
 
 ---
@@ -209,8 +208,7 @@ src/test/
 │  ├─ dart_nested/                  # Nested Dart projects suite
 │  ├─ dart_nested_flutter_settings/ # Nested Flutter excluded via VS Code settings
 │  ├─ dart_nested_flutter_options/  # Nested Flutter excluded via analysis_options.yaml
-│  ├─ flutter_snap/                 # Opt-in Snap Flutter SDK smoke suite
-│  └─ flutter_repo/                 # Opt-in full Flutter repository suite
+│  └─ flutter_snap/                 # Opt-in Snap Flutter SDK smoke suite
 ├─ grammar/                         # TextMate grammar snapshot tests (moved out of test_projects/)
 └─ test_projects/                   # Sample Dart/Flutter workspaces and *.code-workspace fixtures
    ├─ hello_world/                  # Used by integration/dart/, dart_debug/, projects.code-workspace

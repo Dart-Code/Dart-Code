@@ -495,31 +495,6 @@
 				"<node_internals>/**",
 				"**/app/out/vs/**"
 			]
-		},
-		{
-			"name": "Flutter Repository Tests",
-			"type": "extensionHost",
-			"runtimeExecutable": "${execPath}",
-			"args": [
-				"${env:FLUTTER_ROOT}",
-				"--extensionDevelopmentPath=${workspaceFolder}/extensions/dart",
-				"--extensionDevelopmentPath=${workspaceFolder}/extensions/flutter",
-				"--extensionTestsPath=${workspaceFolder}/extensions/dart/out/src/test/flutter_repository",
-				"--profile-temp"
-			],
-			"env": {
-				"DART_CODE_IS_TEST_RUN": "true"
-			},
-			"preLaunchTask": "npm: watch",
-			"request": "launch",
-			"outFiles": [
-				"${workspaceFolder}/extensions/*/out/**/*.js"
-			],
-			"smartStep": true,
-			"skipFiles": [
-				"<node_internals>/**",
-				"**/app/out/vs/**"
-			]
 		}
 	]
 }
