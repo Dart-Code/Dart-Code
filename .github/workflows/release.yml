@@ -202,8 +202,9 @@ jobs:
             exit 1
           fi
 
-      # Unless bypassed via skip_ci_check, verify that the test workflow (build-and-test.yml)
-      # has completed and passed on the target commit.
+      # Unless bypassed via skip_ci_check, verify that a push or scheduled run of the test
+      # workflow (build-and-test.yml) has completed and passed on the target commit (ignoring
+      # merge_group and manual workflow_dispatch runs, which may only run a subset of jobs).
       - name: Verify CI passed on target commit
         if: inputs.skip_ci_check != true
         env:
@@ -211,10 +212,10 @@ jobs:
         run: |
           TARGET_SHA=$(git rev-parse HEAD)
           RUN_JSON=$(gh run list --workflow=build-and-test.yml --commit="$TARGET_SHA" --json event,status,conclusion,url \
-            --jq '[.[] | select(.event != "merge_group")][0]')
+            --jq '[.[] | select(.event == "push" or .event == "schedule")][0]')
 
           if [ -z "$RUN_JSON" ] || [ "$RUN_JSON" = "null" ]; then
-            echo "::error::No 'Run Tests' (build-and-test.yml) run found for commit $TARGET_SHA. Wait for CI to start and finish, or re-run the Release workflow with 'skip_ci_check' enabled to override."
+            echo "::error::No push or scheduled 'Run Tests' (build-and-test.yml) run found for commit $TARGET_SHA. Wait for CI to start and finish, or re-run the Release workflow with 'skip_ci_check' enabled to override."
             exit 1
           fi
 
@@ -422,7 +423,7 @@ jobs:
 
       # Because tags pushed by GITHUB_TOKEN do not trigger 'on: push' workflows automatically,
       # explicitly dispatch a run of build-and-test.yml against the new release tag to run the
-      # full test matrix across all OSes and SDK channels.
+      # full test matrix (stable across all OSes and beta on Linux).
       - name: Trigger full test suite on release tag (stable only)
         if: inputs.release_type == 'stable'
         env:

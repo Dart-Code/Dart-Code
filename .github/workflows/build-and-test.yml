@@ -16,6 +16,37 @@ on:
      # 1:50am UTC Monday (scheduled early and off-hour due to GitHub cron delays).
      - cron: '50 1 * * 1'
   workflow_dispatch:
+    inputs:
+      stable-windows:
+        description: "Run stable on Windows"
+        required: false
+        type: boolean
+        default: true
+      stable-macos:
+        description: "Run stable on macOS"
+        required: false
+        type: boolean
+        default: true
+      stable-linux:
+        description: "Run stable on Linux"
+        required: false
+        type: boolean
+        default: true
+      beta-windows:
+        description: "Run beta on Windows"
+        required: false
+        type: boolean
+        default: false
+      beta-macos:
+        description: "Run beta on macOS"
+        required: false
+        type: boolean
+        default: false
+      beta-linux:
+        description: "Run beta on Linux"
+        required: false
+        type: boolean
+        default: true
 
 concurrency:
   # Cancel superseded runs on pull_request events only; non-PR runs use a unique run_id and never cancel.
@@ -40,14 +71,45 @@ jobs:
       run_tests: ${{ github.event_name != 'merge_group' && steps.docs_check.outputs.docs_only != 'true' }}
       check_links: ${{ github.event_name != 'merge_group' }}
     steps:
-      - id: no_exclude
-        name: Run all builds
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
-        # On scheduled runs, manual workflow dispatches, and tag pushes, run the full matrix across
-        # all OSes and SDK channels. We only exclude combinations that aren't valid:
+      - id: exclude_scheduled
+        name: Exclude non-Linux beta and invalid builds on scheduled and tag runs
+        if: github.event_name == 'schedule' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/'))
+        # On scheduled runs and tag pushes, run stable builds across all OSes and beta builds only
+        # on Linux (to catch SDK beta issues without bottlenecking on macOS/Windows runner capacity).
+        # We exclude:
+        # - non-Linux beta builds (Windows and macOS)
         # - beta versions of "other IDEs" that don't have insiders versions
         # - non-Linux / beta versions of flutter_snap
-        run: echo 'excludes=[{"build-version":"beta","bot":"dart-antigravity"},{"build-version":"beta","bot":"dart_debug-antigravity"},{"build-version":"beta","bot":"flutter_snap"},{"os":"windows-latest","bot":"flutter_snap"},{"os":"macos-latest","bot":"flutter_snap"}]' >> $GITHUB_OUTPUT
+        run: echo 'excludes=[{"build-version":"beta","os":"windows-latest"},{"build-version":"beta","os":"macos-latest"},{"build-version":"beta","bot":"dart-antigravity"},{"build-version":"beta","bot":"dart_debug-antigravity"},{"build-version":"beta","bot":"flutter_snap"},{"os":"windows-latest","bot":"flutter_snap"},{"os":"macos-latest","bot":"flutter_snap"}]' >> $GITHUB_OUTPUT
+      - id: exclude_workflow_dispatch
+        name: Build exclusions from workflow_dispatch inputs
+        if: github.event_name == 'workflow_dispatch'
+        # Manual runs (including release.yml dispatching build-and-test.yml on release tags) allow
+        # toggling OS/channel combinations via checkboxes, defaulting to all stable OSes + Linux
+        # beta. Invalid combinations (beta "other IDEs" and non-Linux / beta flutter_snap) are
+        # always excluded.
+        env:
+          STABLE_WINDOWS: ${{ inputs.stable-windows }}
+          STABLE_MACOS: ${{ inputs.stable-macos }}
+          STABLE_LINUX: ${{ inputs.stable-linux }}
+          BETA_WINDOWS: ${{ inputs.beta-windows }}
+          BETA_MACOS: ${{ inputs.beta-macos }}
+          BETA_LINUX: ${{ inputs.beta-linux }}
+        run: |
+          selected=0
+          excludes='[{"build-version":"beta","bot":"dart-antigravity"},{"build-version":"beta","bot":"dart_debug-antigravity"},{"build-version":"beta","bot":"flutter_snap"},{"os":"windows-latest","bot":"flutter_snap"},{"os":"macos-latest","bot":"flutter_snap"}'
+          if [ "$STABLE_WINDOWS" = "false" ]; then excludes+=',{"build-version":"stable","os":"windows-latest"}'; else selected=$((selected + 1)); fi
+          if [ "$STABLE_MACOS" = "false" ]; then excludes+=',{"build-version":"stable","os":"macos-latest"}'; else selected=$((selected + 1)); fi
+          if [ "$STABLE_LINUX" = "false" ]; then excludes+=',{"build-version":"stable","os":"ubuntu-latest"}'; else selected=$((selected + 1)); fi
+          if [ "$BETA_WINDOWS" = "true" ]; then selected=$((selected + 1)); else excludes+=',{"build-version":"beta","os":"windows-latest"}'; fi
+          if [ "$BETA_MACOS" = "true" ]; then selected=$((selected + 1)); else excludes+=',{"build-version":"beta","os":"macos-latest"}'; fi
+          if [ "$BETA_LINUX" = "false" ]; then excludes+=',{"build-version":"beta","os":"ubuntu-latest"}'; else selected=$((selected + 1)); fi
+          excludes+=']'
+          if [ "$selected" -eq 0 ]; then
+            echo "::error::At least one OS/channel combination must be selected."
+            exit 1
+          fi
+          echo "excludes=$excludes" >> "$GITHUB_OUTPUT"
       - id: exclude_master
         name: Exclude beta and non-Linux builds on master
         if: github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/')
