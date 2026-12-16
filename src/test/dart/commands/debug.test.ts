@@ -74,6 +74,21 @@ describe("debug commands", () => {
 		assert.ok(showInputBox.calledOnceWithExactly(sinon.match.object));
 	});
 
+	it("dart.attach starts debugging with DebuggerType.Dart", async () => {
+		const startDebugging = sb.stub(vs.debug, "startDebugging").resolves(true);
+
+		await vs.commands.executeCommand("dart.attach");
+
+		assert.ok(startDebugging.calledOnce);
+		assert.equal(startDebugging.firstCall.args[0], undefined);
+		assert.deepEqual(startDebugging.firstCall.args[1], {
+			debuggerType: DebuggerType.Dart,
+			name: "Dart: Attach to Process",
+			request: "attach",
+			type: "dart",
+		});
+	});
+
 	it("createLaunchConfiguration adds a workspace-folder launch config for nested projects", async () => {
 		const update = sb.stub().resolves();
 		const inspect = sb.stub().returns({

@@ -158,6 +158,39 @@ describe(`flutter run debugger`, () => {
 			assert.ok(showInformationMessage.notCalled);
 		});
 
+		it("when running dart.attach in a Flutter workspace uses Dart debugger and prompts for VM service URI", async () => {
+			const dm = privateApi.deviceManager;
+			assert.ok(dm);
+			const originalDevice = dm.currentDevice;
+			defer("Restore currentDevice", () => { dm.currentDevice = originalDevice; });
+			dm.currentDevice = emulatedAndroidMobile;
+
+			const startDebugging = sb.stub(vs.debug, "startDebugging").resolves(true);
+			const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
+			const promptForVmService = executeCommand.withArgs("dart.promptForVmService").resolves("8181");
+
+			await vs.commands.executeCommand("dart.attach");
+
+			assert.ok(startDebugging.calledOnce);
+			const [folder, rawDebugConfig] = startDebugging.firstCall.args;
+			assert.equal(folder, undefined);
+			assert.ok(rawDebugConfig && typeof rawDebugConfig !== "string");
+
+			const resolvedConfig = await privateApi.debugProvider.resolveDebugConfigurationWithSubstitutedVariables?.(
+				folder,
+				Object.assign({}, rawDebugConfig),
+			);
+
+			assert.ok(resolvedConfig);
+			assert.ok(promptForVmService.calledOnce);
+			assert.equal(resolvedConfig.debuggerType, DebuggerType.Dart);
+			assert.equal(resolvedConfig.vmServiceUri, "http://127.0.0.1:8181");
+			assert.equal(resolvedConfig.name, "Dart: Attach to Process");
+			assert.equal(resolvedConfig.deviceId, undefined);
+			assert.ok(Array.isArray(resolvedConfig.toolArgs));
+			assert.equal(resolvedConfig.toolArgs.includes("-d"), false);
+		});
+
 		it("when emulatorId matches an already-running emulator device", async () => {
 			const dm = privateApi.deviceManager!;
 			sb.stub(dm, "findBestEmulatorDevice").withArgs(androidEmulator.id).returns(emulatedAndroidMobile);
