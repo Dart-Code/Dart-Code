@@ -191,8 +191,9 @@ function buildDiscoveredVmServiceItems(
 			.map(fileUriStringToPath)
 			.filter((p): p is string => !!p);
 
-		// Match workingDirectory strictly within/equal to a workspace folder so
-		// fallback directories like $HOME or system temp do not false-match.
+		// Match workingDirectory and workspaceRoots strictly within/equal to a
+		// workspace folder so parent workspaces, sibling subprojects, or $HOME do
+		// not false-match.
 		const workingDirMatch = workingDirPath
 			? folderInfos.find((wf) => isWithinPathOrEqual(workingDirPath, wf.path))
 			: undefined;
@@ -201,7 +202,7 @@ function buildDiscoveredVmServiceItems(
 		if (!matchedFolder) {
 			for (const wf of folderInfos) {
 				const matchingRoot = workspaceRootPaths.find(
-					(rootPath) => isWithinPathOrEqual(rootPath, wf.path) || isWithinPathOrEqual(wf.path, rootPath),
+					(rootPath) => isWithinPathOrEqual(rootPath, wf.path),
 				);
 				if (matchingRoot) {
 					matchedFolder = wf;
@@ -214,7 +215,7 @@ function buildDiscoveredVmServiceItems(
 		let locationLabel: string | undefined;
 		if (matchedFolder && matchedTargetPath) {
 			const rel = path.relative(matchedFolder.path, matchedTargetPath);
-			if (!rel || rel.startsWith(".."))
+			if (!rel)
 				locationLabel = matchedFolder.folder.name;
 			else
 				locationLabel = folderInfos.length > 1 ? path.join(matchedFolder.folder.name, rel) : rel;
@@ -293,8 +294,12 @@ async function showVmServiceQuickPick(
 				label: `$(plug) Connect to ${normalized}`,
 				vmServiceUri: normalized,
 			};
-			// Append after discovered items so matching running sessions stay at the top.
-			quickPick.items = [...discoveredItems, customItem];
+			// Append after discovered items (with an empty separator) so matching
+			// running sessions stay at the top and the manual entry does not
+			// inherit the previous section header.
+			quickPick.items = discoveredItems.length
+				? [...discoveredItems, { kind: vs.QuickPickItemKind.Separator, label: "" }, customItem]
+				: [customItem];
 		} else {
 			quickPick.items = discoveredItems;
 		}

@@ -776,7 +776,7 @@ describe("dart tooling daemon", () => {
 			async () => { },
 		);
 		defer("Dispose daemon", () => daemon.dispose());
-		daemon.setOpenConnectionForTest(socket, "test-dtd-secret");
+		daemon.setConnectionForTest(socket, "test-dtd-secret");
 
 		const discovered: VmServiceInfo[] = [
 			{
@@ -844,19 +844,13 @@ class TestDartToolingDaemon extends DartToolingDaemon {
 		this.connection?.socket.terminate();
 	}
 
-	public setConnectionForTest(socket: ws.WebSocket): void {
+	public setConnectionForTest(socket: ws.WebSocket, dtdSecret = ""): void {
 		// Swallow "error" events like the real error handler in connect() would,
 		// otherwise closing a CONNECTING socket produces an uncaught error event.
 		socket.on("error", () => { });
-		this.connection = { socket, dtdUri: "ws://127.0.0.1", dtdSecret: "" };
+		this.connection = { dtdSecret, dtdUri: "ws://127.0.0.1", socket };
 		// A connection exists, so anything awaiting `connected` should proceed
 		// (the real connect() resolves this when the socket opens).
-		this.connectedCompleter.resolve(this.connection);
-	}
-
-	public setOpenConnectionForTest(socket: ws.WebSocket, dtdSecret = ""): void {
-		socket.on("error", () => { });
-		this.connection = { dtdSecret, dtdUri: "ws://127.0.0.1", socket };
 		this.connectedCompleter.resolve(this.connection);
 	}
 

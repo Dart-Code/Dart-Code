@@ -6,6 +6,7 @@ import * as sinon from "sinon";
 import * as vs from "vscode";
 import { debugLaunchProgressId, debugTerminatingProgressId, doNotAskAgainAction, doNotShowAgainAction, moreInfoAction, widgetInspectorPage } from "../../../shared/constants";
 import { DebugOption, DebuggerType, debugOptionNames, LogCategory, LogSeverity } from "../../../shared/enums";
+import { DartToolingDaemon } from "../../../shared/services/tooling_daemon";
 import { VmServiceInfo } from "../../../shared/services/tooling_daemon_services";
 import { PromiseCompleter } from "../../../shared/utils";
 import { fsPath, homeRelativePath, isWithinPathOrEqual } from "../../../shared/utils/fs";
@@ -59,6 +60,25 @@ describe("debug commands", () => {
 	});
 
 	describe("dart.promptForVmService", () => {
+		function ensureToolingDaemon(): DartToolingDaemon {
+			if (privateApi.toolingDaemon)
+				return privateApi.toolingDaemon;
+
+			const fakeDaemon = new DartToolingDaemon(
+				privateApi.logger,
+				{ dart: "does-not-exist", dartSdkIsFromFlutter: false, isPreReleaseSdk: false },
+				privateApi.dartCapabilities,
+				undefined,
+				[],
+				1000,
+				() => ({}),
+				async () => { },
+			);
+			defer("Dispose fake daemon", () => fakeDaemon.dispose());
+			sb.stub(privateApi.debugCommands, "toolingDaemon").value(fakeDaemon);
+			return fakeDaemon;
+		}
+
 		it("falls back to showInputBox and normalizes ports when DTD cross-instance discovery is unsupported", async () => {
 			sb.stub(privateApi.dartCapabilities, "supportsDtdIncludeOtherDtds").get(() => false);
 			// eslint-disable-next-line @typescript-eslint/require-await -- Keep exceptions async.
@@ -93,9 +113,7 @@ describe("debug commands", () => {
 		});
 
 		it("groups discovered DTD VM services by workspace and attach state and returns the selected URI", async () => {
-			const daemon = privateApi.toolingDaemon;
-			if (!daemon)
-				return;
+			const daemon = ensureToolingDaemon();
 
 			sb.stub(privateApi.dartCapabilities, "supportsDtdIncludeOtherDtds").get(() => true);
 			const attachedSession = startFakeDebugSession({ debuggerType: DebuggerType.Dart, id: "already-attached-session", name: "Existing App" });
@@ -104,6 +122,8 @@ describe("debug commands", () => {
 			attachedDartSession.vmServiceUri = "http://127.0.0.1:41000/abc=/";
 
 			const externalDir = path.join(os.tmpdir(), "other_dart_app");
+			const parentWorkspaceDir = path.dirname(fsPath(helloWorldFolder));
+			const siblingAppDir = path.join(parentWorkspaceDir, "sibling_app");
 			const subFolderDir = path.join(fsPath(helloWorldFolder), "example");
 			const discoveredServices: VmServiceInfo[] = [
 				{
@@ -120,6 +140,14 @@ describe("debug commands", () => {
 					name: "Kind: Flutter - Device: Chrome - Package: other_app",
 					uri: "ws://127.0.0.1:41003/jkl=/ws",
 					workspaceRoots: [vs.Uri.file(externalDir).toString()],
+				},
+				// Sibling subproject opened under a shared parent root must stay in Other Workspaces.
+				{
+					ideName: "Visual Studio Code",
+					name: "Sibling App",
+					uri: "ws://127.0.0.1:41004/mno=/ws",
+					workingDirectory: vs.Uri.file(siblingAppDir).toString(),
+					workspaceRoots: [vs.Uri.file(parentWorkspaceDir).toString()],
 				},
 				{
 					name: "Existing App",
@@ -157,6 +185,7 @@ describe("debug commands", () => {
 					{ description: "example", detail: "ws://127.0.0.1:41002/ghi=/ws", kind: undefined, label: "example" },
 					{ description: undefined, detail: undefined, kind: vs.QuickPickItemKind.Separator, label: "Other Workspaces" },
 					{ description: `${homeRelativePath(externalDir)} · Visual Studio Code`, detail: "ws://127.0.0.1:41003/jkl=/ws", kind: undefined, label: "Kind: Flutter - Device: Chrome - Package: other_app" },
+					{ description: `${homeRelativePath(parentWorkspaceDir)} · Visual Studio Code`, detail: "ws://127.0.0.1:41004/mno=/ws", kind: undefined, label: "Sibling App" },
 					{ description: undefined, detail: undefined, kind: vs.QuickPickItemKind.Separator, label: "Already Attached" },
 					{ description: "Already attached in this window", detail: "ws://127.0.0.1:41000/abc=/ws", kind: undefined, label: "$(check) Existing App" },
 				],
@@ -172,9 +201,7 @@ describe("debug commands", () => {
 		});
 
 		it("prevents re-attaching already-attached items, warns on invalid input, and supports custom port/URI fallback", async () => {
-			const daemon = privateApi.toolingDaemon;
-			if (!daemon)
-				return;
+			const daemon = ensureToolingDaemon();
 
 			sb.stub(privateApi.dartCapabilities, "supportsDtdIncludeOtherDtds").get(() => true);
 			const attachedSession = startFakeDebugSession({ debuggerType: DebuggerType.Dart, id: "already-attached-2", name: "Attached App" });
@@ -211,9 +238,11 @@ describe("debug commands", () => {
 			assert.ok(showWarning.calledOnceWithExactly("Please enter a valid VM Service URI or a port number"));
 			assert.equal(quickPick.disposed, false);
 
-			// Entering a port appends the Connect item after discovered items without a Custom VM Service URI description.
+			// Entering a port appends an empty separator and Connect item after discovered items.
 			quickPick.setValue("8181");
+			const customSeparator = quickPick.items.at(-2);
 			const customItem = quickPick.items.at(-1);
+			assert.deepStrictEqual(customSeparator, { kind: vs.QuickPickItemKind.Separator, label: "" });
 			assert.ok(customItem);
 			assert.equal(customItem.alwaysShow, true);
 			assert.equal(customItem.label, "$(plug) Connect to http://127.0.0.1:8181");
@@ -228,9 +257,7 @@ describe("debug commands", () => {
 		});
 
 		it("supports refresh, ignores stale fetches, and handles cancel with an in-flight fetch", async () => {
-			const daemon = privateApi.toolingDaemon;
-			if (!daemon)
-				return;
+			const daemon = ensureToolingDaemon();
 
 			sb.stub(privateApi.dartCapabilities, "supportsDtdIncludeOtherDtds").get(() => true);
 			const firstFetch = new PromiseCompleter<VmServiceInfo[] | undefined>();
