@@ -422,7 +422,7 @@ jobs:
 
       # Because tags pushed by GITHUB_TOKEN do not trigger 'on: push' workflows automatically,
       # explicitly dispatch a run of build-and-test.yml against the new release tag to run the
-      # full test matrix across all OSes and SDK channels.
+      # full test matrix (stable across all OSes and beta on Linux).
       - name: Trigger full test suite on release tag (stable only)
         if: inputs.release_type == 'stable'
         env:

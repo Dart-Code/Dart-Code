@@ -40,14 +40,16 @@ jobs:
       run_tests: ${{ github.event_name != 'merge_group' && steps.docs_check.outputs.docs_only != 'true' }}
       check_links: ${{ github.event_name != 'merge_group' }}
     steps:
-      - id: no_exclude
-        name: Run all builds
+      - id: exclude_full_runs
+        name: Exclude non-Linux beta and invalid builds on full runs
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
-        # On scheduled runs, manual workflow dispatches, and tag pushes, run the full matrix across
-        # all OSes and SDK channels. We only exclude combinations that aren't valid:
+        # On scheduled runs, manual workflow dispatches, and tag pushes, run stable builds across all
+        # OSes and beta builds only on Linux (to catch SDK beta issues without bottlenecking on
+        # macOS/Windows runner capacity). We exclude:
+        # - non-Linux beta builds (Windows and macOS)
         # - beta versions of "other IDEs" that don't have insiders versions
         # - non-Linux / beta versions of flutter_snap
-        run: echo 'excludes=[{"build-version":"beta","bot":"dart-antigravity"},{"build-version":"beta","bot":"dart_debug-antigravity"},{"build-version":"beta","bot":"flutter_snap"},{"os":"windows-latest","bot":"flutter_snap"},{"os":"macos-latest","bot":"flutter_snap"}]' >> $GITHUB_OUTPUT
+        run: echo 'excludes=[{"build-version":"beta","os":"windows-latest"},{"build-version":"beta","os":"macos-latest"},{"build-version":"beta","bot":"dart-antigravity"},{"build-version":"beta","bot":"dart_debug-antigravity"},{"build-version":"beta","bot":"flutter_snap"},{"os":"windows-latest","bot":"flutter_snap"},{"os":"macos-latest","bot":"flutter_snap"}]' >> $GITHUB_OUTPUT
       - id: exclude_master
         name: Exclude beta and non-Linux builds on master
         if: github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/')

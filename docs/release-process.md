@@ -73,7 +73,7 @@ When triggered manually and approved in the `release` environment, the workflow 
 9. **Create a GitHub Release (`stable` only)**:
    - Creates a single GitHub Release (`Dart Code vX.Y.Z`) for `vX.Y.Z` with both `.vsix` files attached and release notes linking to both extensions on the VS Code Marketplace and `dartcode.org/releases/vX-Y/`.
 10. **Trigger the full test suite on the release tag (`stable` only)**:
-    - Because tags pushed by `GITHUB_TOKEN` do not trigger `on: push` workflows automatically, the workflow explicitly dispatches a run of `build-and-test.yml` against the new `vX.Y.Z` tag to run the full test matrix.
+    - Because tags pushed by `GITHUB_TOKEN` do not trigger `on: push` workflows automatically, the workflow explicitly dispatches a run of `build-and-test.yml` against the new `vX.Y.Z` tag to run the full test matrix (stable across all OSes and beta on Linux).
 11. **Open a pull request for the next `-dev` version (`.0` `stable` releases only)**:
     - Branches `version-bump/X.(Y+2).0-dev` from the commit prior to the `Publish vX.Y.Z` commit, updates both `extensions/*/package.json` manifests to the next `-dev` version, and opens a pull request against the base branch (requires **Allow GitHub Actions to create and approve pull requests** in repository settings).
     - Because GitHub treats PRs opened by `github-actions[bot]` as requiring contributor workflow approval when *"Require approval for first-time contributors"* is enabled, a maintainer must click **Approve and run** on the PR for its CI checks to start.
