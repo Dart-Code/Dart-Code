@@ -689,6 +689,120 @@ describe("pub package commands", () => {
 			assert.equal(showQuickPick.called, false);
 			assert.equal(folder, workspaceRoot);
 		});
+
+		describe("flutterOnly", () => {
+			function createTempProject(root: string, relativePath: string, isFlutter: boolean): { projectFolder: string; mainFile: string } {
+				const projectFolder = path.join(root, relativePath);
+				const mainFile = path.join(projectFolder, "lib", "main.dart");
+				fs.mkdirSync(path.dirname(mainFile), { recursive: true });
+				fs.writeFileSync(
+					path.join(projectFolder, "pubspec.yaml"),
+					isFlutter
+						? "name: flutter_pkg\ndependencies:\n  flutter:\n    sdk: flutter\n"
+						: "name: dart_pkg\n",
+				);
+				fs.writeFileSync(mainFile, "void main() {}\n");
+				return { projectFolder, mainFile };
+			}
+
+			function stubTempWorkspace(folders: string[], activeFile?: string): { setActiveFile: (file?: string) => void } {
+				const workspaceFolders = folders.map((p, index) => ({ index, name: path.basename(p), uri: vs.Uri.file(p) }));
+				sb.stub(vs.workspace, "workspaceFolders").value(workspaceFolders);
+				sb.stub(vs.workspace, "getWorkspaceFolder").callsFake((uri: vs.Uri) => {
+					const targetPath = fsPath(uri);
+					return workspaceFolders.find((wf) => isWithinPathOrEqual(targetPath, fsPath(wf.uri)));
+				});
+				let currentEditor = activeFile
+					? ({ document: { uri: vs.Uri.file(activeFile) } } as unknown as vs.TextEditor)
+					: undefined;
+				sb.stub(vs.window, "activeTextEditor").get(() => currentEditor);
+				sb.stub(vs.window, "visibleTextEditors").get(() => (currentEditor ? [currentEditor] : []));
+				privateApi.clearCaches();
+				return {
+					setActiveFile: (file?: string) => {
+						currentEditor = file
+							? ({ document: { uri: vs.Uri.file(file) } } as unknown as vs.TextEditor)
+							: undefined;
+					},
+				};
+			}
+
+			it("ignores active editor in a non-Flutter Dart package and auto-selects single Flutter project", async () => {
+				const root = fsPath(vs.Uri.file(getRandomTempFolder()));
+				defer("delete temp workspace", () => tryDelete(root));
+				const dartPkg = createTempProject(root, "dart_pkg", false);
+				const flutterApp = createTempProject(root, "flutter_app", true);
+				stubTempWorkspace([dartPkg.projectFolder, flutterApp.projectFolder], dartPkg.mainFile);
+				const showQuickPick = sb.stub(vs.window, "showQuickPick");
+
+				const folder = await privateApi.getFolderToRunCommandIn(privateApi.logger, "Select Flutter project", { flutterOnly: true });
+
+				assert.equal(showQuickPick.called, false);
+				assert.equal(folder, flutterApp.projectFolder);
+			});
+
+			it("ignores non-Flutter selection URI and falls back to single Flutter project", async () => {
+				const root = fsPath(vs.Uri.file(getRandomTempFolder()));
+				defer("delete temp workspace", () => tryDelete(root));
+				const dartPkg = createTempProject(root, "dart_pkg", false);
+				const flutterApp = createTempProject(root, "flutter_app", true);
+				stubTempWorkspace([dartPkg.projectFolder, flutterApp.projectFolder]);
+				const showQuickPick = sb.stub(vs.window, "showQuickPick");
+
+				const folder = await privateApi.getFolderToRunCommandIn(privateApi.logger, "Select Flutter project", {
+					flutterOnly: true,
+					selection: vs.Uri.file(dartPkg.mainFile),
+				});
+
+				assert.equal(showQuickPick.called, false);
+				assert.equal(folder, flutterApp.projectFolder);
+			});
+
+			it("returns active editor's Flutter project directly when multiple Flutter projects exist", async () => {
+				const root = fsPath(vs.Uri.file(getRandomTempFolder()));
+				defer("delete temp workspace", () => tryDelete(root));
+				const flutterApp1 = createTempProject(root, "flutter_app_1", true);
+				const flutterApp2 = createTempProject(root, "flutter_app_2", true);
+				stubTempWorkspace([flutterApp1.projectFolder, flutterApp2.projectFolder], flutterApp2.mainFile);
+				const showQuickPick = sb.stub(vs.window, "showQuickPick");
+
+				const folder = await privateApi.getFolderToRunCommandIn(privateApi.logger, "Select Flutter project", { flutterOnly: true });
+
+				assert.equal(showQuickPick.called, false);
+				assert.equal(folder, flutterApp2.projectFolder);
+			});
+
+			it("prompts with only Flutter projects when multiple exist and active editor is in a Dart package or absent", async () => {
+				const root = fsPath(vs.Uri.file(getRandomTempFolder()));
+				defer("delete temp workspace", () => tryDelete(root));
+				const dartPkg = createTempProject(root, "dart_pkg", false);
+				const flutterApp1 = createTempProject(root, "flutter_app_1", true);
+				const flutterApp2 = createTempProject(root, "flutter_app_2", true);
+
+				// Active editor in Dart package should still filter out the Dart package from picker items.
+				const workspace = stubTempWorkspace([dartPkg.projectFolder, flutterApp1.projectFolder, flutterApp2.projectFolder], dartPkg.mainFile);
+				const showQuickPick = sb.stub(vs.window, "showQuickPick").resolves({ path: flutterApp1.projectFolder });
+
+				let folder = await privateApi.getFolderToRunCommandIn(privateApi.logger, "Select Flutter project", { flutterOnly: true });
+
+				assert.ok(showQuickPick.calledOnce);
+				let items = showQuickPick.firstCall.args[0] as Array<vs.QuickPickItem & { path: string }>;
+				assert.deepStrictEqual(items.map((item) => item.path), [flutterApp1.projectFolder, flutterApp2.projectFolder]);
+				assert.equal(folder, flutterApp1.projectFolder);
+
+				// No active editor should also prompt with only the Flutter projects.
+				showQuickPick.resetHistory();
+				showQuickPick.resolves({ path: flutterApp2.projectFolder });
+				workspace.setActiveFile(undefined);
+
+				folder = await privateApi.getFolderToRunCommandIn(privateApi.logger, "Select Flutter project", { flutterOnly: true });
+
+				assert.ok(showQuickPick.calledOnce);
+				items = showQuickPick.firstCall.args[0] as Array<vs.QuickPickItem & { path: string }>;
+				assert.deepStrictEqual(items.map((item) => item.path), [flutterApp1.projectFolder, flutterApp2.projectFolder]);
+				assert.equal(folder, flutterApp2.projectFolder);
+			});
+		});
 	});
 
 	describe("pub prompts", () => {

@@ -1,12 +1,13 @@
 import { strict as assert } from "assert";
+import * as fs from "fs";
 import * as path from "path";
 import * as sinon from "sinon";
 import * as vs from "vscode";
 import { debugLaunchProgressId, debugTerminatingProgressId, doNotAskAgainAction, doNotShowAgainAction, moreInfoAction, widgetInspectorPage } from "../../../shared/constants";
 import { DebugOption, DebuggerType, debugOptionNames, LogCategory, LogSeverity } from "../../../shared/enums";
-import { fsPath } from "../../../shared/utils/fs";
+import { fsPath, isWithinPathOrEqual } from "../../../shared/utils/fs";
 import { startFakeDebugSession } from "../../debug_helpers";
-import { activate, currentDoc, defer, getLaunchConfiguration, helloWorldExampleSubFolderMainFile, helloWorldFolder, helloWorldMainFile, helloWorldTestMainFile, myPackageThingFile, privateApi, sb, setConfigForTest, setTestContent, waitForResult } from "../../helpers";
+import { activate, currentDoc, defer, getLaunchConfiguration, getRandomTempFolder, helloWorldExampleSubFolderMainFile, helloWorldFolder, helloWorldMainFile, helloWorldTestMainFile, myPackageThingFile, privateApi, sb, setConfigForTest, setTestContent, tryDelete, waitForResult } from "../../helpers";
 
 describe("debug commands", () => {
 	before("activate", () => activate());
@@ -907,6 +908,180 @@ describe("debug commands", () => {
 			showInformationMessage.resetHistory();
 			await vs.commands.executeCommand("dart.openDevTools");
 			assert.ok(showInformationMessage.calledOnceWithExactly("This debug session is not ready yet."));
+		});
+	});
+
+	describe("flutter.attach and flutter.attachProcess", () => {
+		const attachCommands = [
+			{
+				command: "flutter.attach",
+				expectedConfig: {
+					debuggerType: DebuggerType.Flutter,
+					name: "Flutter: Attach to Device",
+					request: "attach",
+					type: "dart",
+				},
+			},
+			{
+				command: "flutter.attachProcess",
+				expectedConfig: {
+					debuggerType: DebuggerType.Flutter,
+					name: "Flutter: Attach to Process",
+					request: "attach",
+					type: "dart",
+					vmServiceUri: "${command:dart.promptForVmService}",
+				},
+			},
+		] as const;
+
+		function createProject(root: string, relativePath: string, isFlutter: boolean): { projectFolder: string; mainFile: string } {
+			const projectFolder = path.join(root, relativePath);
+			const mainFile = path.join(projectFolder, "lib", "main.dart");
+			fs.mkdirSync(path.dirname(mainFile), { recursive: true });
+			fs.writeFileSync(
+				path.join(projectFolder, "pubspec.yaml"),
+				isFlutter
+					? "name: flutter_app\ndependencies:\n  flutter:\n    sdk: flutter\n"
+					: "name: dart_pkg\n",
+			);
+			fs.writeFileSync(mainFile, "void main() {}\n");
+			return { projectFolder, mainFile };
+		}
+
+		function stubWorkspace(folders: string[], activeFile?: string): { workspaceFolders: vs.WorkspaceFolder[]; setActiveFile: (file?: string) => void } {
+			const workspaceFolders = folders.map((p, index) => ({ index, name: path.basename(p), uri: vs.Uri.file(p) }));
+			sb.stub(vs.workspace, "workspaceFolders").value(workspaceFolders);
+			sb.stub(vs.workspace, "getWorkspaceFolder").callsFake((uri: vs.Uri) => {
+				const targetPath = fsPath(uri);
+				return workspaceFolders.find((wf) => isWithinPathOrEqual(targetPath, fsPath(wf.uri)));
+			});
+			let currentEditor = activeFile
+				? ({ document: { uri: vs.Uri.file(activeFile) } } as unknown as vs.TextEditor)
+				: undefined;
+			sb.stub(vs.window, "activeTextEditor").get(() => currentEditor);
+			sb.stub(vs.window, "visibleTextEditors").get(() => (currentEditor ? [currentEditor] : []));
+			privateApi.clearCaches();
+			return {
+				setActiveFile: (file?: string) => {
+					currentEditor = file
+						? ({ document: { uri: vs.Uri.file(file) } } as unknown as vs.TextEditor)
+						: undefined;
+				},
+				workspaceFolders,
+			};
+		}
+
+		it("resolves single Flutter project in multi-root workspace when active editor is in a Dart package", async () => {
+			const root = fsPath(vs.Uri.file(getRandomTempFolder()));
+			defer("delete temp workspace", () => tryDelete(root));
+			const dartPkg = createProject(root, "dart_pkg", false);
+			const flutterApp = createProject(root, "flutter_app", true);
+			const { workspaceFolders } = stubWorkspace([dartPkg.projectFolder, flutterApp.projectFolder], dartPkg.mainFile);
+			const showQuickPick = sb.stub(vs.window, "showQuickPick");
+			const startDebugging = sb.stub(vs.debug, "startDebugging").resolves(true);
+
+			for (const { command, expectedConfig } of attachCommands) {
+				startDebugging.resetHistory();
+				await vs.commands.executeCommand(command);
+
+				assert.ok(showQuickPick.notCalled);
+				assert.ok(startDebugging.calledOnceWithExactly(workspaceFolders[1], {
+					...expectedConfig,
+					cwd: flutterApp.projectFolder,
+				}));
+			}
+		});
+
+		it("prompts when multiple Flutter projects exist without an active Flutter editor and aborts if cancelled", async () => {
+			const root = fsPath(vs.Uri.file(getRandomTempFolder()));
+			defer("delete temp workspace", () => tryDelete(root));
+			const dartPkg = createProject(root, "dart_pkg", false);
+			const flutterApp1 = createProject(root, "flutter_app_1", true);
+			const flutterApp2 = createProject(root, "flutter_app_2", true);
+			const { workspaceFolders } = stubWorkspace([dartPkg.projectFolder, flutterApp1.projectFolder, flutterApp2.projectFolder]);
+			const showQuickPick = sb.stub(vs.window, "showQuickPick");
+			const startDebugging = sb.stub(vs.debug, "startDebugging").resolves(true);
+
+			for (const { command, expectedConfig } of attachCommands) {
+				showQuickPick.resetHistory();
+				startDebugging.resetHistory();
+				showQuickPick.resolves({ path: flutterApp2.projectFolder });
+
+				await vs.commands.executeCommand(command);
+
+				assert.ok(showQuickPick.calledOnce);
+				const items = showQuickPick.firstCall.args[0] as Array<vs.QuickPickItem & { path: string }>;
+				const options = showQuickPick.firstCall.args[1] as vs.QuickPickOptions;
+				assert.equal(options.placeHolder, "Select the Flutter project to attach to");
+				assert.deepStrictEqual(items.map((item) => item.path), [flutterApp1.projectFolder, flutterApp2.projectFolder]);
+				assert.ok(startDebugging.calledOnceWithExactly(workspaceFolders[2], {
+					...expectedConfig,
+					cwd: flutterApp2.projectFolder,
+				}));
+
+				// Cancelling the picker should abort without starting debugging.
+				showQuickPick.resetHistory();
+				startDebugging.resetHistory();
+				showQuickPick.resolves(undefined);
+
+				await vs.commands.executeCommand(command);
+
+				assert.ok(showQuickPick.calledOnce);
+				assert.ok(startDebugging.notCalled);
+			}
+		});
+
+		it("resolves nested Flutter project in single-folder monorepo with or without an active editor", async () => {
+			const root = fsPath(vs.Uri.file(getRandomTempFolder()));
+			defer("delete temp workspace", () => tryDelete(root));
+			const monorepoRoot = path.join(root, "monorepo");
+			fs.mkdirSync(monorepoRoot, { recursive: true });
+			const nestedFlutterApp = createProject(monorepoRoot, path.join("apps", "my_flutter_app"), true);
+			const showQuickPick = sb.stub(vs.window, "showQuickPick");
+			const startDebugging = sb.stub(vs.debug, "startDebugging").resolves(true);
+			const { workspaceFolders, setActiveFile } = stubWorkspace([monorepoRoot]);
+
+			for (const activeFile of [nestedFlutterApp.mainFile, undefined]) {
+				setActiveFile(activeFile);
+				for (const { command, expectedConfig } of attachCommands) {
+					startDebugging.resetHistory();
+					await vs.commands.executeCommand(command);
+
+					assert.ok(showQuickPick.notCalled);
+					assert.ok(startDebugging.calledOnceWithExactly(workspaceFolders[0], {
+						...expectedConfig,
+						cwd: nestedFlutterApp.projectFolder,
+					}));
+				}
+			}
+		});
+
+		it("skips pubspec lookup in forced-Flutter workspaces without pubspec.yaml", async () => {
+			const root = fsPath(vs.Uri.file(getRandomTempFolder()));
+			defer("delete temp workspace", () => tryDelete(root));
+			const bazelRoot = path.join(root, "bazel_workspace");
+			fs.mkdirSync(bazelRoot, { recursive: true });
+			stubWorkspace([bazelRoot]);
+			sb.stub(privateApi.workspaceContext, "config").value({
+				...privateApi.workspaceContext.config,
+				forceFlutterWorkspace: true,
+			});
+			const showWarningMessage = sb.stub(vs.window, "showWarningMessage");
+			const showQuickPick = sb.stub(vs.window, "showQuickPick");
+			const startDebugging = sb.stub(vs.debug, "startDebugging").resolves(true);
+
+			for (const { command, expectedConfig } of attachCommands) {
+				startDebugging.resetHistory();
+				await vs.commands.executeCommand(command);
+
+				assert.ok(showWarningMessage.notCalled);
+				assert.ok(showQuickPick.notCalled);
+				assert.ok(startDebugging.calledOnce);
+				assert.equal(startDebugging.firstCall.args[0], undefined);
+				const passedConfig = startDebugging.firstCall.args[1];
+				assert.deepStrictEqual(passedConfig, expectedConfig);
+				assert.equal("cwd" in passedConfig, false);
+			}
 		});
 	});
 });

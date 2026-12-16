@@ -34,7 +34,7 @@ export async function getFolderToRunCommandIn(
 	}
 	const bestProjectRoot = file && locateBestProjectRoot(file, !!selection);
 
-	if (bestProjectRoot)
+	if (bestProjectRoot && (!flutterOnly || isFlutterProjectFolder(bestProjectRoot)))
 		return bestProjectRoot;
 
 	// Otherwise look for what projects we have.

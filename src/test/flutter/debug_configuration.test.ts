@@ -5,9 +5,9 @@ import * as sinon from "sinon";
 import * as vs from "vscode";
 import { DebuggerType, VmServiceExtension } from "../../shared/enums";
 import { TestSource } from "../../shared/test/test_model";
-import { fsPath } from "../../shared/utils/fs";
+import { fsPath, isWithinPathOrEqual } from "../../shared/utils/fs";
 import { flutterTestDeviceId, startFakeDebugSession, waitForFlutterTestDevice } from "../debug_helpers";
-import { activate, clearTestTree, createTempTestFile, defer, ensureArrayContainsArray, flutterHelloWorldFolder, flutterHelloWorldMainFile, flutterIntegrationTestFile, flutterTestDriverTestFile, flutterTestMainFile, flutterTestSelective1File, flutterTestSelective2File, getAttachConfiguration, getResolvedDebugConfiguration, privateApi, sb, setConfigForTest, tryDelete } from "../helpers";
+import { activate, clearTestTree, createTempTestFile, defer, ensureArrayContainsArray, flutterHelloWorldFolder, flutterHelloWorldMainFile, flutterIntegrationTestFile, flutterTestDriverTestFile, flutterTestMainFile, flutterTestSelective1File, flutterTestSelective2File, getAttachConfiguration, getRandomTempFolder, getResolvedDebugConfiguration, privateApi, sb, setConfigForTest, tryDelete } from "../helpers";
 import { androidEmulator, emulatedAndroidMobile, emulatediOSMobile } from "./flutter_test_devices";
 
 describe(`flutter run debugger`, () => {
@@ -189,6 +189,75 @@ describe(`flutter run debugger`, () => {
 			assert.equal(resolvedConfig.deviceId, undefined);
 			assert.ok(Array.isArray(resolvedConfig.toolArgs));
 			assert.equal(resolvedConfig.toolArgs.includes("-d"), false);
+		});
+
+		it("resolves flutter.attach and flutter.attachProcess to Flutter debugger and Flutter project cwd when active editor is in a Dart package", async () => {
+			const root = fsPath(vs.Uri.file(getRandomTempFolder()));
+			defer("delete temp workspace", () => tryDelete(root));
+
+			const dartPackage = path.join(root, "dart_pkg");
+			const dartMainFile = path.join(dartPackage, "lib", "main.dart");
+			fs.mkdirSync(path.dirname(dartMainFile), { recursive: true });
+			fs.writeFileSync(path.join(dartPackage, "pubspec.yaml"), "name: dart_pkg\n");
+			fs.writeFileSync(dartMainFile, "void main() {}\n");
+
+			const flutterProject = path.join(root, "flutter_app");
+			const flutterMainFile = path.join(flutterProject, "lib", "main.dart");
+			fs.mkdirSync(path.dirname(flutterMainFile), { recursive: true });
+			fs.writeFileSync(path.join(flutterProject, "pubspec.yaml"), "name: flutter_app\ndependencies:\n  flutter:\n    sdk: flutter\n");
+			fs.writeFileSync(flutterMainFile, "void main() {}\n");
+
+			const workspaceFolders = [dartPackage, flutterProject].map((p, index) => ({ index, name: path.basename(p), uri: vs.Uri.file(p) }));
+			sb.stub(vs.workspace, "workspaceFolders").value(workspaceFolders);
+			sb.stub(vs.workspace, "getWorkspaceFolder").callsFake((uri: vs.Uri) => {
+				const targetPath = fsPath(uri);
+				return workspaceFolders.find((wf) => isWithinPathOrEqual(targetPath, fsPath(wf.uri)));
+			});
+			const activeEditor = { document: { uri: vs.Uri.file(dartMainFile) } } as unknown as vs.TextEditor;
+			sb.stub(vs.window, "activeTextEditor").value(activeEditor);
+			sb.stub(vs.window, "visibleTextEditors").value([activeEditor]);
+			privateApi.clearCaches();
+
+			const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
+			const promptForVmService = executeCommand.withArgs("dart.promptForVmService").resolves("http://127.0.0.1:8123");
+
+			const resolvedConfigs: Array<vs.DebugConfiguration & { debuggerType?: DebuggerType; flutterSdkPath?: string; vmServiceUri?: string }> = [];
+			const startDebugging = sb.stub(vs.debug, "startDebugging").callsFake(async (folder, nameOrConfig) => {
+				if (typeof nameOrConfig === "string")
+					return false;
+				const preResolved = await privateApi.debugProvider.resolveDebugConfiguration!(folder, { ...nameOrConfig });
+				if (!preResolved)
+					return false;
+				if (preResolved.vmServiceUri === "${command:dart.promptForVmService}")
+					preResolved.vmServiceUri = await vs.commands.executeCommand<string>("dart.promptForVmService");
+				const resolved = await privateApi.debugProvider.resolveDebugConfigurationWithSubstitutedVariables!(folder, preResolved);
+				if (resolved)
+					resolvedConfigs.push(resolved);
+				return !!resolved;
+			});
+
+			// flutter.attach should resolve to Flutter debugger + Flutter cwd without calling dart.promptForVmService.
+			await vs.commands.executeCommand("flutter.attach");
+			assert.ok(startDebugging.calledOnce);
+			assert.ok(promptForVmService.notCalled);
+			assert.equal(resolvedConfigs.length, 1);
+			assert.equal(resolvedConfigs[0].debuggerType, DebuggerType.Flutter);
+			assert.equal(resolvedConfigs[0].cwd, flutterProject);
+			assert.ok(resolvedConfigs[0].flutterSdkPath);
+
+			// flutter.attachProcess should substitute the VM service URI and resolve to Flutter debugger + Flutter cwd.
+			startDebugging.resetHistory();
+			promptForVmService.resetHistory();
+			resolvedConfigs.length = 0;
+
+			await vs.commands.executeCommand("flutter.attachProcess");
+			assert.ok(startDebugging.calledOnce);
+			assert.ok(promptForVmService.calledOnce);
+			assert.equal(resolvedConfigs.length, 1);
+			assert.equal(resolvedConfigs[0].debuggerType, DebuggerType.Flutter);
+			assert.equal(resolvedConfigs[0].cwd, flutterProject);
+			assert.equal(resolvedConfigs[0].vmServiceUri, "http://127.0.0.1:8123");
+			assert.ok(resolvedConfigs[0].flutterSdkPath);
 		});
 
 		it("when emulatorId matches an already-running emulator device", async () => {
