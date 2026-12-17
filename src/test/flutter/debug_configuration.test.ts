@@ -104,6 +104,157 @@ describe(`flutter run debugger`, () => {
 			ensureArrayContainsArray(resolvedConfig.toolArgs!, ["--host-vmservice-port", "12345"]);
 		});
 
+		it("does not duplicate or override -d from toolArgs", async () => {
+			for (const toolArgs of [["-d", "web-server"], ["-dweb-server"], ["--device-id", "web-server"], ["--device-id=web-server"]]) {
+				const resolvedConfig = await getResolvedDebugConfiguration({
+					deviceId: flutterTestDeviceId,
+					program: fsPath(flutterHelloWorldMainFile),
+					toolArgs,
+				});
+
+				assert.deepStrictEqual(resolvedConfig.toolArgs!.slice(0, toolArgs.length), toolArgs);
+				assert.equal(resolvedConfig.toolArgs!.includes(flutterTestDeviceId), false, `Did not expect ${flutterTestDeviceId} in ${JSON.stringify(resolvedConfig.toolArgs)}`);
+				if (!toolArgs.includes("-d"))
+					assert.equal(resolvedConfig.toolArgs!.includes("-d"), false, `Did not expect -d in ${JSON.stringify(resolvedConfig.toolArgs)}`);
+			}
+		});
+
+		it("does not duplicate or override Flutter run options from toolArgs", async () => {
+			for (const toolArgs of [["--target-platform", "android-x64"], ["--target-platform=android-x64"]]) {
+				const resolvedConfig = await getResolvedDebugConfiguration({
+					deviceId: flutterTestDeviceId,
+					flutterPlatform: "android-arm",
+					program: fsPath(flutterHelloWorldMainFile),
+					toolArgs,
+				});
+
+				assert.deepStrictEqual(resolvedConfig.toolArgs!.slice(0, toolArgs.length), toolArgs);
+				assert.equal(resolvedConfig.toolArgs!.includes("android-arm"), false);
+				assert.equal(resolvedConfig.toolArgs!.filter((a) => a === "--target-platform").length, toolArgs.includes("--target-platform") ? 1 : 0);
+			}
+
+			for (const toolArgs of [["--host-vmservice-port", "54321"], ["--host-vmservice-port=54321"]]) {
+				const resolvedConfig = await getResolvedDebugConfiguration({
+					deviceId: flutterTestDeviceId,
+					program: fsPath(flutterHelloWorldMainFile),
+					toolArgs,
+					vmServicePort: 12345,
+				});
+
+				assert.deepStrictEqual(resolvedConfig.toolArgs!.slice(0, toolArgs.length), toolArgs);
+				assert.equal(resolvedConfig.toolArgs!.includes("12345"), false);
+				assert.equal(resolvedConfig.toolArgs!.filter((a) => a === "--host-vmservice-port").length, toolArgs.includes("--host-vmservice-port") ? 1 : 0);
+			}
+
+			const releaseConfig = await getResolvedDebugConfiguration({
+				deviceId: flutterTestDeviceId,
+				flutterMode: "release",
+				program: fsPath(flutterHelloWorldMainFile),
+				toolArgs: ["--release"],
+			});
+			assert.equal(releaseConfig.toolArgs!.filter((a) => a === "--release").length, 1);
+
+			await setConfigForTest("dart", "debugExtensionBackendProtocol", "ws");
+			const webProtocolArgs = [
+				"--web-server-debug-protocol=sse",
+				"--web-server-debug-backend-protocol=sse",
+				"--web-server-debug-injected-client-protocol",
+				"sse",
+			];
+			const webProtocolConfig = await getResolvedDebugConfiguration({
+				deviceId: "web-server",
+				program: fsPath(flutterHelloWorldMainFile),
+				toolArgs: webProtocolArgs,
+			});
+			assert.deepStrictEqual(webProtocolConfig.toolArgs!.slice(0, webProtocolArgs.length), webProtocolArgs);
+			assert.equal(webProtocolConfig.toolArgs!.includes("--web-server-debug-protocol"), false);
+			assert.equal(webProtocolConfig.toolArgs!.includes("--web-server-debug-backend-protocol"), false);
+			assert.equal(webProtocolConfig.toolArgs!.filter((a) => a === "--web-server-debug-injected-client-protocol").length, 1);
+			assert.equal(webProtocolConfig.toolArgs!.includes("ws"), false);
+
+			await setConfigForTest("dart", "flutterWebRenderer", "html");
+			for (const toolArgs of [["--web-renderer", "canvaskit"], ["--web-renderer=canvaskit"]]) {
+				const rendererConfig = await getResolvedDebugConfiguration({
+					deviceId: "web-server",
+					program: fsPath(flutterHelloWorldMainFile),
+					toolArgs,
+				});
+
+				assert.deepStrictEqual(rendererConfig.toolArgs!.slice(0, toolArgs.length), toolArgs);
+				assert.equal(rendererConfig.toolArgs!.includes("html"), false);
+				assert.equal(rendererConfig.toolArgs!.filter((a) => a === "--web-renderer").length, toolArgs.includes("--web-renderer") ? 1 : 0);
+			}
+
+			const analyticsConfig = await getResolvedDebugConfiguration({
+				deviceId: flutterTestDeviceId,
+				program: fsPath(flutterHelloWorldMainFile),
+				toolArgs: ["--suppress-analytics"],
+			});
+			assert.equal(analyticsConfig.toolArgs!.filter((a) => a === "--suppress-analytics").length, 1);
+		});
+
+		it("does not append --devtools-server-address when --devtools-server-address or --no-devtools is in toolArgs", async () => {
+			const originalDevToolsUrl = privateApi.devTools.devtoolsUrl;
+			defer("Restore devtoolsUrl", () => { privateApi.devTools.devtoolsUrl = originalDevToolsUrl; });
+			privateApi.devTools.devtoolsUrl = Promise.resolve("http://127.0.0.1:9100/");
+
+			const defaultConfig = await getResolvedDebugConfiguration({
+				deviceId: flutterTestDeviceId,
+				program: fsPath(flutterHelloWorldMainFile),
+			});
+			ensureArrayContainsArray(defaultConfig.toolArgs!, ["--devtools-server-address", "http://127.0.0.1:9100/"]);
+
+			for (const toolArgs of [
+				["--devtools-server-address", "http://127.0.0.1:9999/"],
+				["--devtools-server-address=http://127.0.0.1:9999/"],
+				["--no-devtools"],
+			]) {
+				const resolvedConfig = await getResolvedDebugConfiguration({
+					deviceId: flutterTestDeviceId,
+					program: fsPath(flutterHelloWorldMainFile),
+					toolArgs,
+				});
+
+				assert.deepStrictEqual(resolvedConfig.toolArgs!.slice(0, toolArgs.length), toolArgs);
+				assert.equal(resolvedConfig.toolArgs!.includes("http://127.0.0.1:9100/"), false);
+				assert.equal(
+					resolvedConfig.toolArgs!.filter((a) => a === "--devtools-server-address").length,
+					toolArgs.includes("--devtools-server-address") ? 1 : 0,
+				);
+			}
+		});
+
+		it("does not append -v when verbose flags are in toolArgs, without matching --verbose-system-logs", async () => {
+			for (const toolArgs of [["-v"], ["-vv"], ["--verbose"]]) {
+				const resolvedConfig = await getResolvedDebugConfiguration({
+					deviceId: flutterTestDeviceId,
+					program: fsPath(flutterHelloWorldMainFile),
+					toolArgs,
+				});
+
+				assert.deepStrictEqual(resolvedConfig.toolArgs!.slice(0, toolArgs.length), toolArgs);
+				assert.equal(resolvedConfig.toolArgs!.filter((a) => a === "-v").length, toolArgs.includes("-v") ? 1 : 0);
+			}
+
+			const systemLogsConfig = await getResolvedDebugConfiguration({
+				deviceId: flutterTestDeviceId,
+				program: fsPath(flutterHelloWorldMainFile),
+				toolArgs: ["--verbose-system-logs"],
+			});
+			assert.ok(systemLogsConfig.toolArgs!.includes("-v"));
+		});
+
+		it("preserves all flutterRunAdditionalArgs when toolArgs shares its first flag", async () => {
+			await setConfigForTest("dart", "flutterRunAdditionalArgs", ["--dart-define", "B=2", "--flavor", "dev"]);
+			const resolvedConfig = await getResolvedDebugConfiguration({
+				deviceId: flutterTestDeviceId,
+				program: fsPath(flutterHelloWorldMainFile),
+				toolArgs: ["--dart-define", "A=1"],
+			});
+
+			ensureArrayContainsArray(resolvedConfig.toolArgs!, ["--dart-define", "A=1", "--dart-define", "B=2", "--flavor", "dev"]);
+		});
+
 		it("when attaching with flutterAttachAdditionalArgs", async () => {
 			await setConfigForTest("dart", "flutterAttachAdditionalArgs", ["--fake-attach-arg"]);
 			const resolvedConfig = await getAttachConfiguration({
@@ -518,6 +669,36 @@ describe("flutter test debugger", () => {
 			});
 
 			ensureArrayContainsArray(resolvedConfig.toolArgs!, ["--timeout"]);
+		});
+
+		it("does not append --timeout when suppressTestTimeouts is active and toolArgs specifies a timeout", async () => {
+			await setConfigForTest("dart", "suppressTestTimeouts", "always");
+
+			for (const toolArgs of [["--timeout", "100ms"], ["--timeout=100ms"], ["--ignore-timeouts"]]) {
+				const resolvedConfig = await getResolvedDebugConfiguration({
+					program: fsPath(flutterTestMainFile),
+					toolArgs,
+				});
+
+				assert.deepStrictEqual(resolvedConfig.toolArgs!.slice(0, toolArgs.length), toolArgs);
+				assert.equal(resolvedConfig.toolArgs!.includes("1d"), false);
+				assert.equal(resolvedConfig.toolArgs!.filter((a) => a === "--timeout").length, toolArgs.includes("--timeout") ? 1 : 0);
+			}
+		});
+
+		it("does not duplicate or override -d from toolArgs", async () => {
+			for (const toolArgs of [["-d", "custom-device"], ["-dcustom-device"], ["--device-id", "custom-device"], ["--device-id=custom-device"]]) {
+				const resolvedConfig = await getResolvedDebugConfiguration({
+					deviceId: flutterTestDeviceId,
+					program: fsPath(flutterTestMainFile),
+					toolArgs,
+				});
+
+				assert.deepStrictEqual(resolvedConfig.toolArgs!.slice(0, toolArgs.length), toolArgs);
+				assert.equal(resolvedConfig.toolArgs!.includes(flutterTestDeviceId), false);
+				if (!toolArgs.includes("-d"))
+					assert.equal(resolvedConfig.toolArgs!.includes("-d"), false);
+			}
 		});
 
 		it("when running a test folder", async () => {
