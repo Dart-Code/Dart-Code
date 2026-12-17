@@ -1,6 +1,6 @@
 import { ConfigurationTarget, Uri, workspace, WorkspaceConfiguration } from "vscode";
 import { CustomDevToolsConfig, GetSDKCommandConfig } from "../../../../src/shared/interfaces";
-import { NullAsUndefined, nullToUndefined } from "../../../../src/shared/utils";
+import { notUndefined, NullAsUndefined, nullToUndefined } from "../../../../src/shared/utils";
 import { prepareLogFilePath } from "../../../../src/shared/utils/fs";
 import { TestFileMappings } from "../../../../src/shared/utils/test_file_mappings";
 import { resolvePaths } from "../../../../src/shared/vscode/utils";
@@ -147,7 +147,7 @@ class Config {
 	get flutterRememberSelectedDevice(): boolean { return this.getConfig<boolean>("flutterRememberSelectedDevice", true); }
 	get flutterScreenshotPath(): undefined | string { return resolvePaths(this.getConfig<null | string>("flutterScreenshotPath", null)); }
 	get flutterSdkPath(): undefined | string { return resolvePaths(this.getConfig<null | string>("flutterSdkPath", null)); }
-	get flutterSdkPaths(): string[] { return this.getConfig<string[]>("flutterSdkPaths", []).map(resolvePaths); }
+	get flutterSdkPaths(): string[] { return this.getConfig<string[]>("flutterSdkPaths", []).map(resolvePaths).filter(notUndefined); }
 	get flutterSelectDeviceWhenConnected(): boolean { return this.getConfig<boolean>("flutterSelectDeviceWhenConnected", true); }
 	get flutterShowEmulators(): "local" | "always" | "never" { return this.getConfig<"local" | "always" | "never">("flutterShowEmulators", "local"); }
 	get flutterShowWebServerDevice(): "remote" | "always" { return this.getConfig<"remote" | "always">("flutterShowWebServerDevice", "remote"); }
@@ -186,7 +186,7 @@ class Config {
 	get runPubGetOnNestedProjects(): "none" | "both" | "above" | "below" { return this.getConfig<"none" | "both" | "above" | "below">("runPubGetOnNestedProjects", "none"); }
 	get runPubConcurrently(): boolean { return this.getConfig<boolean>("runPubConcurrently", true); }
 	get sdkPath(): undefined | string { return resolvePaths(this.getConfig<null | string>("sdkPath", null)); }
-	get sdkPaths(): string[] { return this.getConfig<string[]>("sdkPaths", []).map(resolvePaths); }
+	get sdkPaths(): string[] { return this.getConfig<string[]>("sdkPaths", []).map(resolvePaths).filter(notUndefined); }
 	get sdkSwitchingTarget(): "workspace" | "global" { return this.getConfig<"workspace" | "global">("sdkSwitchingTarget", "workspace"); }
 	get shareDevToolsWithFlutter(): boolean { return this.getConfig<boolean>("shareDevToolsWithFlutter", true); }
 	get showDartPadSampleCodeLens(): boolean { return this.getConfig<boolean>("showDartPadSampleCodeLens", true); }

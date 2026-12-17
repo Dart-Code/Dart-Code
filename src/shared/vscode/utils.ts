@@ -53,9 +53,16 @@ export const isRunningLocally =
 	!isKnownCloudIde(vs.env.appName)
 	&& (!dartExtension || dartExtension.extensionKind === ExtensionKind.UI);
 
-export function resolvePaths<T extends string | undefined>(p: T): string | (undefined extends T ? undefined : never) {
-	if (typeof p !== "string")
-		return undefined as (undefined extends T ? undefined : never);
+/**
+ * Resolves a configured path by expanding a leading `~/` to the home directory and resolving
+ * relative paths against the workspace file directory or first workspace folder.
+ *
+ * Returns `undefined` for `undefined`, non-string, or empty string inputs so blank settings
+ * behave as unset instead of resolving to the workspace root directory.
+ */
+export function resolvePaths(p: string | undefined): string | undefined {
+	if (typeof p !== "string" || !p)
+		return undefined;
 
 	if (p.startsWith("~/"))
 		return path.join(os.homedir(), p.substr(2));

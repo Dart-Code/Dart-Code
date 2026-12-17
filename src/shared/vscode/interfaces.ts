@@ -137,15 +137,23 @@ export interface InternalExtensionApi {
 	};
 	config: {
 		analyzerAdditionalArgs: string[];
+		analyzerPath: string | undefined;
 		analyzerVmAdditionalArgs: string[];
 		configChangeDebounceDelayMs: number;
+		customDartDapPath: string | undefined;
+		customFlutterDapPath: string | undefined;
 		daemonPort: number | undefined;
 		flutterHotReloadOnSave: "never" | "manual" | "manualIfDirty" | "all" | "allIfDirty";
+		flutterScreenshotPath: string | undefined;
+		flutterSdkPath: string | undefined;
+		flutterSdkPaths: string[];
 		hasExplicitShowTodosSetting: boolean;
 		hotReloadOnSave: "never" | "manual" | "manualIfDirty" | "all" | "allIfDirty";
 		previewHotReloadOnSaveWatcher: boolean;
 		reload(): void;
 		runPubGetOnNestedProjects: "none" | "both" | "above" | "below";
+		sdkPath: string | undefined;
+		sdkPaths: string[];
 		workspaceSdkPath: string | undefined;
 	};
 	context: Context;
