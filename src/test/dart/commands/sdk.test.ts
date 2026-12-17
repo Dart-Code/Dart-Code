@@ -1,8 +1,10 @@
 import { strict as assert } from "assert";
 import * as sinon from "sinon";
 import * as vs from "vscode";
+import { fsPath } from "../../../shared/utils/fs";
+import { PublicRunResult } from "../../../shared/vscode/extension_api";
 import { OperationProgress } from "../../../shared/vscode/interfaces";
-import { activateWithoutAnalysis, defer, helloWorldFolder, privateApi, sb, waitForResult } from "../../helpers";
+import { activateWithoutAnalysis, defer, extApi, helloWorldFolder, privateApi, sb, waitForResult } from "../../helpers";
 import { ChildProcessSpawnStub, FakeProcess } from "../../mocks/child_process_spawn_stub";
 
 describe("sdk command execution", () => {
@@ -317,5 +319,91 @@ describe("sdk command execution", () => {
 		closeProcess(proc, null, "SIGTERM");
 		const result = await runPromise;
 		assert.equal(result?.exitCode, 1);
+	});
+
+	it("terminates an unparented child process when cancelled synchronously during spawn", async () => {
+		const { operationProgress, tokenSource } = createOperationProgress();
+		const channel = privateApi.getOutputChannel("dart (package:hello_world)");
+		const channelShow = sb.spy(channel, "show");
+
+		ChildProcessSpawnStub.dartPub(() => {
+			tokenSource.cancel();
+			return { stdout: "should not complete" };
+		});
+
+		const result = await privateApi.packageCommands.upgradePackagesForUri(helloWorldFolder, operationProgress);
+
+		// FakeProcess emits SIGTERM with exitCode 1 and no stdout only when proc.kill() was called.
+		assert.equal(result?.exitCode, 1);
+		assert.equal(result?.stdout, "");
+		await flushMicrotasks();
+		assert.equal(channelShow.called, false);
+	});
+
+	it("does not append dividers or show the output channel when withProgress starts already cancelled", async () => {
+		const { spawn } = createManualPubStub();
+		const channel = privateApi.getOutputChannel("dart (package:hello_world)");
+		const channelAppendLine = sb.spy(channel, "appendLine");
+		const channelShow = sb.spy(channel, "show");
+
+		const tokenSource = new vs.CancellationTokenSource();
+		defer("Dispose cancellation token source", () => tokenSource.dispose());
+		tokenSource.cancel();
+
+		sb.stub(vs.window, "withProgress").callsFake(
+			(_options, task) => task({ report: sb.spy() }, tokenSource.token),
+		);
+
+		const result = await privateApi.packageCommands.upgradePackagesForUri(helloWorldFolder);
+
+		assert.equal(result, undefined);
+		assert.equal(spawn.calls.length, 0);
+		assert.equal(channelAppendLine.called, false);
+		assert.equal(channelShow.called, false);
+	});
+
+	it("cleans up running state and unblocks queued runs when spawn throws synchronously", async () => {
+		const tokenSource = new vs.CancellationTokenSource();
+		defer("Dispose cancellation token source", () => tokenSource.dispose());
+		sb.stub(vs.window, "withProgress").callsFake(
+			(_options, task) => task({ report: sb.spy() }, tokenSource.token),
+		);
+
+		let queuedRunPromise: Promise<PublicRunResult | undefined> | undefined;
+		let callCount = 0;
+		const spawn = ChildProcessSpawnStub.dartPub(() => {
+			callCount++;
+			if (callCount === 1) {
+				// Re-entrantly queue a second run while the first is still inside spawn(),
+				// then throw synchronously so the follow-up must unblock via parent rejection.
+				queuedRunPromise = extApi.sdk.runPub(fsPath(helloWorldFolder), ["upgrade"]);
+				return { syncError: new Error("sync spawn failed") };
+			}
+			return { manual: true };
+		});
+		defer("Close any remaining faked pub processes", () => {
+			for (const proc of spawn.processes) {
+				if (proc.exitCode === null && proc.signalCode === null)
+					proc.emit("close", 1, null);
+			}
+		});
+
+		await assert.rejects(
+			extApi.sdk.runPub(fsPath(helloWorldFolder), ["upgrade"]),
+			/sync spawn failed/,
+		);
+		assert.ok(queuedRunPromise);
+
+		await waitForResult(() => spawn.processes.length === 1);
+		spawn.processes[0].exitCode = 0;
+		spawn.processes[0].emit("close", 0, null);
+		assert.equal((await queuedRunPromise)?.exitCode, 0);
+
+		// Verify runningCommands is clean after both the rejected parent and completed follow-up.
+		const afterPromise = extApi.sdk.runPub(fsPath(helloWorldFolder), ["upgrade"]);
+		await waitForResult(() => spawn.processes.length === 2);
+		spawn.processes[1].exitCode = 0;
+		spawn.processes[1].emit("close", 0, null);
+		assert.equal((await afterPromise)?.exitCode, 0);
 	});
 });

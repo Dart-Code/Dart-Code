@@ -109,14 +109,6 @@ export class BaseSdkCommands implements IAmDisposable {
 			return undefined;
 		}
 
-		const channelName =
-			commandName === packageOrFolderDisplayName
-				? commandName
-				: `${commandName} (${packageOrFolderDisplayName})`;
-		const channel = channels.getOutputChannel(channelName, true);
-		if (alwaysShowOutput)
-			channel.show();
-
 		const runWithProgress = async (progress: vs.Progress<{ message?: string; increment?: number }>, token: vs.CancellationToken) => {
 			if (token.isCancellationRequested)
 				return undefined;
@@ -124,6 +116,14 @@ export class BaseSdkCommands implements IAmDisposable {
 			const currentExistingProcess = this.runningCommands[commandId];
 			if (currentExistingProcess && !currentExistingProcess.hasStarted && !currentExistingProcess.isCancelled)
 				return undefined;
+
+			const channelName =
+				commandName === packageOrFolderDisplayName
+					? commandName
+					: `${commandName} (${packageOrFolderDisplayName})`;
+			const channel = channels.getOutputChannel(channelName, true);
+			if (alwaysShowOutput)
+				channel.show();
 
 			if (currentExistingProcess) {
 				progress.report({ message: "terminating previous command..." });
@@ -161,6 +161,9 @@ export class BaseSdkCommands implements IAmDisposable {
 			const cancelSubscription = token.onCancellationRequested(() => chainedProcess.cancel());
 
 			try {
+				if (token.isCancellationRequested)
+					chainedProcess.cancel();
+				chainedProcess.start();
 				return await chainedProcess.completed;
 			} finally {
 				cancelSubscription.dispose();
@@ -308,8 +311,10 @@ class ChainedProcess {
 	private process: SpawnedProcess | undefined;
 	private _isCancelled = false;
 	private hasCompleted = false;
+	private hasScheduled = false;
+	private isSpawning = false;
 	public get hasStarted(): boolean {
-		return this.process !== undefined;
+		return this.process !== undefined || this.isSpawning;
 	}
 	public get isCancelled(): boolean {
 		return this._isCancelled;
@@ -318,31 +323,43 @@ class ChainedProcess {
 	constructor(
 		private readonly logger: Logger,
 		private readonly spawn: (chainedProcess: ChainedProcess) => SpawnedProcess,
-		parent: ChainedProcess | undefined,
-	) {
+		private readonly parent: ChainedProcess | undefined,
+	) { }
+
+	/**
+	 * Starts this process immediately, or chains it to start once its parent completes.
+	 */
+	public start(): void {
+		if (this.hasScheduled)
+			throw new Error(`${this.processNumber} Can't start an already started process!`);
+		this.hasScheduled = true;
+
 		// We'll either start immediately, or if given a parent process only when it completes.
-		if (parent)
-			void parent.completed.then(() => this.start(), () => this.start());
+		if (this.parent)
+			void this.parent.completed.then(() => this.spawnProcess(), () => this.spawnProcess());
 		else
-			this.start();
+			this.spawnProcess();
 	}
 
 	/**
 	 * Spawns the underlying child process, or resolves immediately with `undefined` if already cancelled.
 	 */
-	public start(): void {
+	private spawnProcess(): void {
 		if (this.process)
 			throw new Error(`${this.processNumber} Can't start an already started process!`);
 		if (this._isCancelled) {
 			this.complete(undefined);
 			return;
 		}
+		this.isSpawning = true;
 		try {
 			this.process = this.spawn(this);
 		} catch (e) {
 			this.hasCompleted = true;
 			this.completer.reject(e instanceof Error ? e : new Error(String(e)));
 			return;
+		} finally {
+			this.isSpawning = false;
 		}
 		this.process.stdout?.setEncoding("utf8");
 		this.process.stderr?.setEncoding("utf8");
