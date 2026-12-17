@@ -119,7 +119,7 @@ export class LoggingCommands implements IAmDisposable {
 	private generateFilename(): string {
 		const pad = (s: string | number) => `0${s.toString()}`.slice(-2);
 		const now = new Date();
-		const formattedDate = `${now.getFullYear()}-${pad(now.getMonth())}-${pad(now.getDay())} ${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}`;
+		const formattedDate = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}`;
 		return `Dart-Code-Log-${formattedDate}.txt`;
 	}
 

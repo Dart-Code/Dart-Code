@@ -1,5 +1,6 @@
 import { strict as assert } from "assert";
 import * as fs from "fs";
+import * as path from "path";
 import * as vs from "vscode";
 import { platformEol } from "../../../shared/constants";
 import { LogCategory } from "../../../shared/enums";
@@ -188,5 +189,23 @@ describe("capture logs command", () => {
 		assert.ok(labels.includes("Flutter Test"));
 		assert.ok(labels.includes("Flutter Widget Preview"));
 		assert.equal(log.withProgress.firstCall.args[0].title, "Dart and Flutter logs are being captured. Reproduce your issue then click Cancel.");
+	});
+
+	it("formats the log filename with 1-indexed month and day of month", async () => {
+		const clock = sb.useFakeTimers({
+			now: new Date(2026, 0, 5, 8, 7, 6).getTime(),
+			toFake: ["Date"],
+		});
+
+		const janLog = logWithCommand("dart.startLoggingExtensionOnly");
+		const janFilename = await janLog.stopLogging();
+		assert.ok(fs.existsSync(janFilename));
+		assert.equal(path.basename(janFilename), "Dart-Code-Log-2026-01-05 08-07-06.txt");
+
+		clock.setSystemTime(new Date(2026, 11, 17, 21, 4, 39).getTime());
+		const decLog = logWithCommand("dart.startLoggingExtensionOnly");
+		const decFilename = await decLog.stopLogging();
+		assert.ok(fs.existsSync(decFilename));
+		assert.equal(path.basename(decFilename), "Dart-Code-Log-2026-12-17 21-04-39.txt");
 	});
 });
