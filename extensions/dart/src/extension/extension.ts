@@ -14,7 +14,7 @@ import { PubApi } from "../../../../src/shared/pub/api";
 import { internalApiSymbol } from "../../../../src/shared/symbols";
 import { TestSessionCoordinator } from "../../../../src/shared/test/coordinator";
 import { TestModel } from "../../../../src/shared/test/test_model";
-import { disposeAllAsync, withTimeout } from "../../../../src/shared/utils";
+import { disposeAll, disposeAllAsync, withTimeout } from "../../../../src/shared/utils";
 import { fsPath, getRandomInt } from "../../../../src/shared/utils/fs";
 import { runWhenReadyOrAfterTimeout } from "../../../../src/shared/utils/promises";
 import { AutoLaunch } from "../../../../src/shared/vscode/autolaunch";
@@ -350,6 +350,7 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 		context.subscriptions.push(flutterDaemon);
 
 		setUpDaemonMessageHandler(logger, context, flutterDaemon);
+		flutterDaemon.start();
 		// Exposed for use in user-tasks.
 		context.subscriptions.push(vs.commands.registerCommand("flutter.getSelectedDeviceId", () => deviceManager?.currentDevice?.id));
 
@@ -767,6 +768,25 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 			commandState,
 			config,
 			context: extContext,
+			createFlutterDaemonForTest: workspaceContext.hasAnyFlutterProjects && sdks.flutter
+				? (options?: { isolateLogger?: boolean }) => {
+					const subscriptions: IAmDisposable[] = [];
+					const daemonLogger = options?.isolateLogger ? new EmittingLogger() : logger;
+					const daemon = new FlutterDaemon(daemonLogger, analytics, workspaceContext as FlutterWorkspaceContext, flutterCapabilities);
+					if (options?.isolateLogger)
+						setUpDaemonMessageHandler(daemonLogger, { subscriptions }, daemon);
+					daemon.start();
+					return {
+						daemon,
+						dispose: async () => {
+							disposeAll(subscriptions);
+							if (options?.isolateLogger)
+								daemonLogger.dispose();
+							await daemon.dispose();
+						},
+					};
+				}
+				: undefined,
 			createHotReloadOnSaveHandler: () => new HotReloadOnSaveHandler(),
 			currentAnalysis: () => withTimeout(analyzer.onCurrentAnalysisComplete, "In-progress analysis did not complete", 120),
 			dartCapabilities,

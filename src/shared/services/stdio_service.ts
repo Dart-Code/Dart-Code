@@ -80,6 +80,8 @@ export abstract class StdIOService<T> implements IAmDisposable {
 	}
 
 	protected handleClose(code: number | null, signal: NodeJS.Signals | null) {
+		// Flush any remaining stdout without a trailing newline so partial startup/error output is not lost when the process closes.
+		this.processMessageBuffer(true);
 		if (!this.isShuttingDown && !this.isDisposed)
 			this.rejectAllRequests(new Error(`Process${this.description ? ` ${this.description}` : ""} closed unexpectedly (${code}, ${signal})`));
 		else
@@ -122,7 +124,7 @@ export abstract class StdIOService<T> implements IAmDisposable {
 	}
 
 	protected handleError(error: unknown) {
-		this.logTraffic(`Process errored! ${String(error)}`);
+		this.logTraffic(`Process errored! ${String(error)}`, true);
 	}
 
 	protected buildRequest<TReq>(id: number, method: string, params?: TReq): { id: string, method: string, params?: TReq } {
@@ -191,16 +193,27 @@ export abstract class StdIOService<T> implements IAmDisposable {
 			this.process.stdin.write(json);
 	}
 
-	protected processMessageBuffer() {
+	/**
+	 * Processes buffered `stdout` chunks into newline-delimited messages and dispatches each non-empty line to `handleMessage`.
+	 *
+	 * When `flush` is `false`, any trailing incomplete fragment without a newline is kept in `messageBuffers` until more data arrives.
+	 * When `flush` is `true` (for example on stream close), all remaining buffered text is processed immediately.
+	 */
+	protected processMessageBuffer(flush = false) {
+		if (!this.messageBuffers.length)
+			return;
+
 		let fullBuffer = Buffer.concat(this.messageBuffers);
 		this.messageBuffers = [];
 
-		// If the message doesn't end with \n then put the last part back into the buffer.
-		const lastNewline = fullBuffer.lastIndexOf("\n");
-		if (lastNewline !== fullBuffer.length - 1) {
-			const incompleteMessage = fullBuffer.slice(lastNewline + 1);
-			fullBuffer = fullBuffer.slice(0, lastNewline);
-			this.messageBuffers.push(incompleteMessage);
+		if (!flush) {
+			// If the message doesn't end with \n then put the last part back into the buffer.
+			const lastNewline = fullBuffer.lastIndexOf("\n");
+			if (lastNewline !== fullBuffer.length - 1) {
+				const incompleteMessage = fullBuffer.slice(lastNewline + 1);
+				fullBuffer = fullBuffer.slice(0, lastNewline);
+				this.messageBuffers.push(incompleteMessage);
+			}
 		}
 
 		// Process the complete messages in the buffer.

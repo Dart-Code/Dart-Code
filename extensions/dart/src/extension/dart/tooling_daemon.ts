@@ -35,15 +35,19 @@ export class VsCodeDartToolingDaemon extends DartToolingDaemon {
 		workingDirectory: string | undefined,
 		deviceManager: FlutterDeviceManager | undefined,
 	) {
+		const additionalArgs = config.toolingDaemonAdditionalArgs;
 		super(
 			logger,
 			sdks,
 			dartCapabilities,
 			workingDirectory,
-			config.toolingDaemonAdditionalArgs,
+			additionalArgs,
 			config.maxLogLineLength,
 			getToolEnv,
-			promptToReloadExtension,
+			(log, options) => promptToReloadExtension(log, {
+				...options,
+				additionalArgsSettings: additionalArgs?.length ? ["dart.toolingDaemonAdditionalArgs"] : undefined,
+			}),
 		);
 		context.subscriptions.push(this);
 

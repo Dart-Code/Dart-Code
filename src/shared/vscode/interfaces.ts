@@ -135,6 +135,8 @@ export interface InternalExtensionApi {
 		numProjectCreationsInProgress: number;
 	};
 	config: {
+		analyzerAdditionalArgs: string[];
+		analyzerVmAdditionalArgs: string[];
 		configChangeDebounceDelayMs: number;
 		flutterHotReloadOnSave: "never" | "manual" | "manualIfDirty" | "all" | "allIfDirty";
 		hasExplicitShowTodosSetting: boolean;
@@ -246,6 +248,10 @@ export interface InternalExtensionApi {
 	webClient: WebClient;
 	workspaceContext: DartWorkspaceContext;
 	// Only available in test runs.
+	createFlutterDaemonForTest?: (options?: { isolateLogger?: boolean }) => {
+		daemon: NonNullable<InternalExtensionApi["flutterDaemon"]>;
+		dispose(): Promise<void>;
+	};
 	createHotReloadOnSaveHandler?: () => IAmDisposable & { readonly hasFileSystemWatcher: boolean };
 	getExperiments?: (logger: Logger, workspaceContext: WorkspaceContext, context: Context) => unknown;
 	hotReloadOnSaveHandler?: {

@@ -2,7 +2,7 @@ import { strict as assert } from "assert";
 import { EventEmitter } from "events";
 import { PassThrough } from "stream";
 import { SpawnedProcess } from "../../../shared/interfaces";
-import { sb } from "../../helpers";
+import { logger, sb } from "../../helpers";
 import { FakeProcessStdIOService } from "../../mocks/fake_stdio_service";
 
 function createFakeSpawnedProcess(options?: { pid?: number }): SpawnedProcess {
@@ -204,5 +204,21 @@ describe("stdio_service", () => {
 		await validService.dispose();
 
 		assert.equal(validKillSpy.calledOnce, true);
+	});
+
+	it("flushes trailing stdout without newline on close and logs process errors at error level", () => {
+		const proc = createFakeSpawnedProcess();
+		const errorSpy = sb.spy(logger, "error");
+		service.attachFakeProcess(proc);
+
+		proc.stdout.emit("data", Buffer.from("trailing stdout without newline"));
+		assert.deepStrictEqual(service.unhandledMessages, []);
+
+		proc.emit("close", 1, null);
+		assert.deepStrictEqual(service.unhandledMessages, ["trailing stdout without newline\n"]);
+
+		const err = new Error("spawn ENOENT");
+		proc.emit("error", err);
+		assert.equal(errorSpy.calledWithExactly(`Process errored! ${String(err)}`), true);
 	});
 });

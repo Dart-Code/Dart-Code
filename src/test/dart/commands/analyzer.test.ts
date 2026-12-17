@@ -882,6 +882,33 @@ describe("analyzer", () => {
 			await new Promise((resolve) => setImmediate(resolve));
 		});
 
+		it("mentions configured analyzer additional args settings in startup failure prompt", async () => {
+			const showErrorMessage = sb.stub(vs.window, "showErrorMessage").resolves();
+			sb.stub(privateApi.config, "analyzerVmAdditionalArgs").get(() => ["--bad-vm-flag"]);
+
+			const handler = createErrorHandler({ checkDuringStartup: () => true });
+			assert.deepEqual(handler.closed(), { action: ls.CloseAction.DoNotRestart, handled: true });
+			assert.equal(showErrorMessage.callCount, 1);
+			assert.deepEqual(showErrorMessage.firstCall.args, [
+				"The Dart Analyzer could not be started. Please review the log and check your [dart.analyzerVmAdditionalArgs](command:workbench.action.openSettings?%22@id:dart.analyzerVmAdditionalArgs%22) setting.",
+				"Restart Extension",
+				"Show Log",
+			]);
+
+			await new Promise((resolve) => setImmediate(resolve));
+
+			sb.stub(privateApi.config, "analyzerAdditionalArgs").get(() => ["--bad-analyzer-flag"]);
+			assert.deepEqual(handler.closed(), { action: ls.CloseAction.DoNotRestart, handled: true });
+			assert.equal(showErrorMessage.callCount, 2);
+			assert.deepEqual(showErrorMessage.secondCall.args, [
+				"The Dart Analyzer could not be started. Please review the log and check your [dart.analyzerAdditionalArgs](command:workbench.action.openSettings?%22@id:dart.analyzerAdditionalArgs%22) and [dart.analyzerVmAdditionalArgs](command:workbench.action.openSettings?%22@id:dart.analyzerVmAdditionalArgs%22) settings.",
+				"Restart Extension",
+				"Show Log",
+			]);
+
+			await new Promise((resolve) => setImmediate(resolve));
+		});
+
 		it("restarts on close up to maxRestartCount and stops if crashing repeatedly within 3 minutes", () => {
 			defer("Reset serverStartReason", () => privateApi.analyzer.setServerStartReason(undefined));
 

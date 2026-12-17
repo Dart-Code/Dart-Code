@@ -24,6 +24,15 @@ export class EmittingLogger implements Logger, IAmDisposable {
 	private readonly onLogEmitter = new LogEmitter();
 	public readonly onLog = (listener: (message: LogMessage) => void) => this.onLogEmitter.onLog(listener);
 
+	/**
+	 * Subscribes to log messages matching `category`.
+	 */
+	public readonly onCategoryLog = (category: LogCategory, listener: (message: LogMessage) => void): IAmDisposable =>
+		this.onLog((message) => {
+			if (message.category === category)
+				listener(message);
+		});
+
 	private log(message: string, severity: LogSeverity, category = LogCategory.General): void {
 		this.onLogEmitter.fire(new LogMessageImpl(message, severity, category));
 	}

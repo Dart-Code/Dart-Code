@@ -1,10 +1,12 @@
 import { strict as assert } from "assert";
 import * as path from "path";
 import * as vs from "vscode";
-import { flutterPath, twentySecondsInMs, twoMinutesInMs } from "../../shared/constants";
+import { flutterPath, showLogAction, twentySecondsInMs, twoMinutesInMs } from "../../shared/constants";
+import { LogCategory } from "../../shared/enums";
 import { PromiseCompleter } from "../../shared/utils";
+import { fsPath } from "../../shared/utils/fs";
 import { InternalExtensionApi } from "../../shared/vscode/interfaces";
-import { activate, defer, fakeCancellationToken, privateApi, sb, waitForResult } from "../helpers";
+import { activate, defer, fakeCancellationToken, privateApi, sb, setConfigForTest, tryDelete, waitForResult } from "../helpers";
 import { ChildProcessSpawnStub } from "../mocks/child_process_spawn_stub";
 
 describe("flutter daemon", () => {
@@ -163,6 +165,7 @@ describe("flutter daemon", () => {
 			pingIntervalId?: NodeJS.Timeout;
 			startPing: (customMessage?: string) => void;
 			handleExit: (code: number | null, signal: NodeJS.Signals | null) => void;
+			handleClose: (code: number | null, signal: NodeJS.Signals | null) => void;
 		}
 		const internals = daemon as unknown as PingDaemonInternals;
 		const originalIsShuttingDown = internals.isShuttingDown;
@@ -227,6 +230,7 @@ describe("flutter daemon", () => {
 
 		internals.startPing("Custom remote lost message");
 		internals.handleExit(1, null);
+		internals.handleClose(1, null);
 		assert.equal(showWarning.callCount, 1);
 		assert.equal(showInfo.callCount, 1);
 
@@ -361,5 +365,128 @@ describe("flutter daemon", () => {
 		await clock.tickAsync(twoMinutesInMs);
 		assert.equal(logTimeout.notCalled, true);
 		assert.equal(internals.hasLoggedDaemonTimeout, false);
+	});
+
+	function createIsolatedDaemon(options?: { isolateLogger?: boolean }) {
+		assert.ok(privateApi.createFlutterDaemonForTest, "Expected createFlutterDaemonForTest to be defined");
+		const channel = privateApi.getOutputChannel("flutter daemon");
+		const appendLine = sb.spy(channel, "appendLine");
+		const testDaemon = privateApi.createFlutterDaemonForTest(options);
+		defer("dispose test daemon", () => testDaemon.dispose());
+
+		const getAppendedDaemonLines = () => {
+			const lines = appendLine.getCalls().map((c) => c.args[0]);
+			if (!options?.isolateLogger)
+				return lines;
+			const dividerIndex = lines.lastIndexOf("--");
+			return dividerIndex >= 0 ? lines.slice(dividerIndex + 2) : lines;
+		};
+
+		return { getAppendedDaemonLines };
+	}
+
+	function stubPromptAndShowLog() {
+		const existingDocUris = new Set(vs.workspace.textDocuments.map((d) => d.uri.toString()));
+		const showWarningMessage = sb.stub(vs.window, "showWarningMessage");
+		showWarningMessage.onFirstCall().resolves(showLogAction);
+		showWarningMessage.onSecondCall().resolves(undefined);
+		const showTextDocument = sb.stub(vs.window, "showTextDocument").resolves(undefined);
+
+		const getShownLogText = (): string => {
+			const doc = vs.workspace.textDocuments.find((d) => !existingDocUris.has(d.uri.toString()) && path.basename(fsPath(d.uri)).startsWith("log-"));
+			assert.ok(doc, "Expected Show Log to open a log TextDocument");
+			const text = doc.getText();
+			tryDelete(fsPath(doc.uri));
+			return text;
+		};
+
+		return { showWarningMessage, showTextDocument, getShownLogText };
+	}
+
+	it("logs stderr and termination error on startup failure with flutterAdditionalArgs", async () => {
+		await setConfigForTest("dart", "flutterAdditionalArgs", ["--dart-define-from-file=.env"]);
+		const stderr = [
+			"Could not find an option named \"--dart-define-from-file\".",
+			"",
+			"Run 'flutter -h' (or 'flutter <command> -h') for available flutter commands and options.",
+			"",
+		].join("\n");
+		const spawn = ChildProcessSpawnStub.flutterDaemon({ exitCode: 64, stderr });
+		const { showWarningMessage, showTextDocument, getShownLogText } = stubPromptAndShowLog();
+		const { getAppendedDaemonLines } = createIsolatedDaemon();
+
+		await waitForResult(() => showWarningMessage.calledTwice && showTextDocument.calledOnce);
+
+		assert.equal(
+			showWarningMessage.firstCall.args[0],
+			"The Flutter Daemon failed to start. Please review the log and check your [dart.flutterAdditionalArgs](command:workbench.action.openSettings?%22@id:dart.flutterAdditionalArgs%22) setting.",
+		);
+		assert.equal(spawn.calls.length, 1);
+		assert.equal(ChildProcessSpawnStub.includesArg(spawn.calls[0].args, "--dart-define-from-file=.env"), true);
+		assert.equal(ChildProcessSpawnStub.includesArg(spawn.calls[0].args, "daemon"), true);
+
+		const lines = getAppendedDaemonLines();
+		assert.equal(lines.length, 4);
+		assert.deepStrictEqual(lines.slice(0, 3), [
+			"[ERR] Could not find an option named \"--dart-define-from-file\".",
+			"",
+			"[ERR] Run 'flutter -h' (or 'flutter <command> -h') for available flutter commands and options.",
+		]);
+		assert.equal(lines[3].startsWith("[ERR] Process ") && lines[3].endsWith("terminated! 64, null"), true);
+
+		const logText = getShownLogText();
+		assert.equal(logText.includes("Spawning ") && logText.includes("--dart-define-from-file=.env"), true);
+		assert.equal(logText.includes("Could not find an option named \"--dart-define-from-file\"."), true);
+		assert.equal(logText.includes("terminated! 64, null"), true);
+	});
+
+	it("waits for close to flush late stderr and unterminated stdout before prompting to reload", async () => {
+		const spawn = ChildProcessSpawnStub.flutterDaemon({ manual: true });
+		const { showWarningMessage, showTextDocument, getShownLogText } = stubPromptAndShowLog();
+		const { getAppendedDaemonLines } = createIsolatedDaemon();
+		const proc = spawn.processes[0];
+
+		proc.emit("exit", 64, null);
+		assert.equal(showWarningMessage.notCalled, true);
+
+		proc.stderr.emit("data", Buffer.from("late stderr error\n"));
+		proc.stdout.emit("data", Buffer.from("unhandled stdout without newline"));
+		proc.emit("close", 64, null);
+
+		await waitForResult(() => showWarningMessage.calledTwice && showTextDocument.calledOnce);
+
+		assert.equal(
+			showWarningMessage.firstCall.args[0],
+			"The Flutter Daemon failed to start. Please review the log and file an issue on GitHub.",
+		);
+		const lines = getAppendedDaemonLines();
+		assert.equal(lines.includes("[ERR] late stderr error"), true);
+		assert.equal(lines.includes("unhandled stdout without newline"), false);
+		assert.equal(lines.some((l) => l.startsWith("[ERR] Process ") && l.endsWith("terminated! 64, null")), true);
+
+		const logText = getShownLogText();
+		assert.equal(logText.includes("terminated! 64, null"), true);
+		assert.equal(logText.includes("late stderr error"), true);
+		assert.equal(logText.includes("unhandled stdout without newline"), true);
+	});
+
+	it("logs process spawn errors to the output channel and at error level", async () => {
+		ChildProcessSpawnStub.flutterDaemon({ error: new Error("spawn ENOENT") });
+		const loggerErrorSpy = sb.spy(privateApi.logger, "error");
+		const { getAppendedDaemonLines } = createIsolatedDaemon();
+
+		await waitForResult(() => getAppendedDaemonLines().includes("[ERR] Process errored! Error: spawn ENOENT"));
+
+		assert.equal(loggerErrorSpy.calledWithExactly("Process errored! Error: spawn ENOENT", LogCategory.FlutterDaemon), true);
+	});
+
+	it("logs synchronous spawn errors to the output channel", () => {
+		const syncError = new Error("Process argument contains unsupported control characters (CR, LF, or NUL) for Windows batch execution.");
+		ChildProcessSpawnStub.flutterDaemon({ syncError });
+		const { getAppendedDaemonLines } = createIsolatedDaemon({ isolateLogger: true });
+
+		const lines = getAppendedDaemonLines();
+		assert.equal(lines.includes(`[ERR] Failed to spawn process! ${String(syncError)}`), true);
+		assert.equal(lines.includes(`[ERR] Process errored! ${String(syncError)}`), true);
 	});
 });
