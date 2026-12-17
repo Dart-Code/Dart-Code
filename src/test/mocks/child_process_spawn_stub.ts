@@ -209,6 +209,11 @@ export class ChildProcessSpawnStub {
 		);
 	}
 
+	/** Fakes `nc` invocations (used for connecting to forwarded remote Flutter daemons). */
+	static nc(options?: FakeSpawnResult) {
+		return new ChildProcessSpawnStub((bin) => bin === "nc", options);
+	}
+
 	static flutterConfig(options?: FakeSpawnResult) {
 		return new ChildProcessSpawnStub(
 			(bin, args) => ChildProcessSpawnStub.isExecutable(bin, executableNames.flutter) && ChildProcessSpawnStub.includesArg(args, "config"),
