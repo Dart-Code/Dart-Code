@@ -111,6 +111,7 @@ export interface DartCommandHandler {
 }
 
 export interface FlutterCommandHandler {
+	flutterScreenshotPath?: string;
 	runFlutterInFolder(folder: string, args: string[], packageOrFolderDisplayName: string | undefined, alwaysShowOutput: boolean, operationProgress?: OperationProgress, customScript?: CustomScript): Promise<RunProcessResult | undefined>;
 	writeDefaultLaunchJson(projectPath: string): void;
 	getFlutterTemplates(): Array<QuickPickItem & { template?: FlutterProjectTemplate }>;
