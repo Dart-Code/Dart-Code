@@ -22,6 +22,7 @@ export interface FakeSpawnResult {
 	stdout?: string;
 	stderr?: string;
 	error?: Error;
+	manual?: boolean;
 }
 
 export interface FakeProcess extends EventEmitter {
@@ -126,6 +127,9 @@ export class ChildProcessSpawnStub {
 			return true;
 		};
 
+		if (res.manual)
+			return proc;
+
 		// Simulate the process completing right away.
 		setImmediate(() => {
 			if (res.error) {
@@ -193,6 +197,13 @@ export class ChildProcessSpawnStub {
 				return options(args, cwd);
 			return options ?? {};
 		});
+	}
+
+	static flutterDaemon(options?: FakeSpawnResult) {
+		return new ChildProcessSpawnStub(
+			(bin, args) => ChildProcessSpawnStub.isExecutable(bin, executableNames.flutter) && ChildProcessSpawnStub.includesArg(args, "daemon"),
+			options,
+		);
 	}
 
 	static flutterConfig(options?: FakeSpawnResult) {

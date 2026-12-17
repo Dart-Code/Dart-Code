@@ -1,9 +1,9 @@
-import { ExtensionContext, window } from "vscode";
+import { window } from "vscode";
 import { DaemonLog, DaemonLogMessage, ShowMessage } from "../../../../../src/shared/flutter/daemon_interfaces";
-import { IFlutterDaemon, Logger } from "../../../../../src/shared/interfaces";
+import { IAmDisposable, IFlutterDaemon, Logger } from "../../../../../src/shared/interfaces";
 import { getOutputChannel } from "../commands/channels";
 
-export function setUpDaemonMessageHandler(logger: Logger, context: ExtensionContext, daemon: IFlutterDaemon) {
+export function setUpDaemonMessageHandler(logger: Logger, context: { subscriptions: IAmDisposable[] }, daemon: IFlutterDaemon) {
 	function showShouldOutput(log: DaemonLog | DaemonLogMessage): boolean {
 		const isError = "error" in log ? log.error : log.level === "error";
 		if (!isError)
@@ -29,7 +29,7 @@ export function setUpDaemonMessageHandler(logger: Logger, context: ExtensionCont
 	context.subscriptions.push(daemon.registerForDaemonLog((l: DaemonLog) => {
 		if (showShouldOutput(l))
 			channel.show(true);
-		const prefix = l.error ? "[ERR] " : "";
+		const prefix = l.error && l.log ? "[ERR] " : "";
 		channel.appendLine(`${prefix}${l.log}`);
 	}));
 	context.subscriptions.push(daemon.registerForDaemonLogMessage((l: DaemonLogMessage) => {

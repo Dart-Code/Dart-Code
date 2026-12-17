@@ -34,6 +34,12 @@ export class FlutterDaemon extends StdIOService<UnknownNotification> implements 
 	private pingIntervalId?: NodeJS.Timeout;
 	public capabilities: DaemonCapabilities = DaemonCapabilities.empty;
 	private didSpawnWithAdditionalArgs = false;
+	private hasDaemonLogSubscriber = false;
+	private readonly pendingDaemonLogs: f.DaemonLog[] = [];
+	private stderrBuffer = "";
+	private pendingUncleanExitCode: number | null | undefined;
+	private uncleanExitTimerId?: NodeJS.Timeout;
+	private hasReportedUncleanExit = false;
 
 	constructor(logger: Logger, private readonly analytics: Analytics, private readonly workspaceContext: FlutterWorkspaceContext, flutterCapabilities: FlutterCapabilities, private readonly runIfNoDevices?: () => void, portFromLocalExtension?: number) {
 		super(new CategoryLogger(logger, LogCategory.FlutterDaemon), config.maxLogLineLength, true, true);
@@ -113,18 +119,66 @@ export class FlutterDaemon extends StdIOService<UnknownNotification> implements 
 		}, 60 * 1000).unref();
 	}
 
+	/**
+	 * Emits a log entry to `daemon.log` subscribers (which populate the "flutter daemon" output channel),
+	 * buffering early entries until the first subscriber attaches so startup output is not lost.
+	 */
+	private emitDaemonLog(log: string, error = false): void {
+		const entry: f.DaemonLog = { error, log };
+		if (!this.hasDaemonLogSubscriber) {
+			if (this.pendingDaemonLogs.length < 100)
+				this.pendingDaemonLogs.push(entry);
+			return;
+		}
+		void this.notify(this.daemonLogSubscriptions, entry);
+	}
+
+	protected override createProcess(workingDirectory: string | undefined, binPath: string, args: string[], envOverrides: { envOverrides?: Record<string, string | undefined>, toolEnv?: Record<string, string | undefined> }) {
+		if (!this.isDisposed)
+			this.emitDaemonLog(`Spawning ${binPath} with args ${JSON.stringify(args)}`);
+		super.createProcess(workingDirectory, binPath, args, envOverrides);
+	}
+
 	// This is for the case where a user has started a flutter daemon process on their local machine where devices are available, and
 	// has forwarded this port to the remote machine where the Dart extension is running. Netcat is used to access the local devices,
 	// instead of starting another daemon process on the remote machine.
 	protected createNcProcess(port: number) {
 		this.description = "nc";
-		this.process = child_process.spawn("nc", ["localhost", port.toString()]) satisfies SpawnedProcess;
+		const args = ["localhost", port.toString()];
+		this.emitDaemonLog(`Spawning nc with args ${JSON.stringify(args)}`);
+		this.process = child_process.spawn("nc", args) satisfies SpawnedProcess;
 
 		this.registerProcessListeners(this.process);
 		this.process.on("error", (error) => {
 			void vs.window.showErrorMessage(`Remote daemon startup had an error: ${error}. Check the instructions for using dart.daemonPort`);
 			this.handleError(error);
 		});
+	}
+
+	protected override handleStdErr(data: Buffer | string) {
+		super.handleStdErr(data);
+		this.emitStdErrLines(data.toString(), false);
+	}
+
+	/**
+	 * Buffers partial `stderr` chunks so each complete line (or remaining tail on `flush`) is emitted once to `daemon.log`.
+	 */
+	private emitStdErrLines(chunk: string, flush: boolean): void {
+		this.stderrBuffer += chunk;
+		if (!this.stderrBuffer)
+			return;
+
+		const lines = this.stderrBuffer.split("\n");
+		this.stderrBuffer = flush ? "" : (lines.pop() ?? "");
+		for (const line of lines) {
+			const cleaned = line.endsWith("\r") ? line.slice(0, -1) : line;
+			this.emitDaemonLog(cleaned, true);
+		}
+	}
+
+	protected override handleError(error: unknown) {
+		super.handleError(error);
+		this.emitDaemonLog(`Process errored! ${String(error)}`, true);
 	}
 
 	private clearStartupTimers() {
@@ -134,12 +188,48 @@ export class FlutterDaemon extends StdIOService<UnknownNotification> implements 
 		this.daemonResponsiveCompleter.resolve();
 	}
 
-	protected handleExit(code: number | null, signal: NodeJS.Signals | null) {
-		if (code && !this.isShuttingDown)
-			this.handleUncleanExit();
+	private clearUncleanExitTimer() {
+		clearTimeout(this.uncleanExitTimerId);
+		this.uncleanExitTimerId = undefined;
+		this.pendingUncleanExitCode = undefined;
+	}
 
+	protected handleExit(code: number | null, signal: NodeJS.Signals | null) {
 		super.handleExit(code, signal);
 		this.clearStartupTimers();
+
+		if (code && !this.isShuttingDown) {
+			// Stop remote ping watchdog right away so it cannot race while waiting for `close`.
+			clearInterval(this.pingIntervalId);
+			this.pingIntervalId = undefined;
+			this.pendingUncleanExitCode = code;
+			// Wait for `close` so trailing stdout/stderr is flushed to the output channel and ring log
+			// before `promptToReloadExtension` snapshots the log, with a short fallback in case a child
+			// process inherited stdio handles and delays `close`.
+			this.uncleanExitTimerId = setTimeout(() => this.finishUncleanExit(code, signal), 1000).unref();
+		}
+	}
+
+	protected override handleClose(code: number | null, signal: NodeJS.Signals | null) {
+		const exitCode = code ?? this.pendingUncleanExitCode;
+		this.clearUncleanExitTimer();
+		super.handleClose(code, signal);
+		this.emitStdErrLines("", true);
+		if (exitCode && !this.isShuttingDown && !this.isDisposed)
+			this.finishUncleanExit(exitCode, signal);
+	}
+
+	private finishUncleanExit(code: number, signal: NodeJS.Signals | null) {
+		this.clearUncleanExitTimer();
+		if (this.isShuttingDown || this.isDisposed)
+			return;
+
+		if (!this.hasReportedUncleanExit) {
+			this.hasReportedUncleanExit = true;
+			this.emitStdErrLines("", true);
+			this.emitDaemonLog(`Process exited with code ${code}${signal ? ` (${signal})` : ""}`, true);
+		}
+		this.handleUncleanExit();
 	}
 
 	private handleUncleanExit() {
@@ -188,6 +278,7 @@ export class FlutterDaemon extends StdIOService<UnknownNotification> implements 
 	public async dispose(): Promise<void> {
 		this.isShuttingDown = true;
 		this.clearStartupTimers();
+		this.clearUncleanExitTimer();
 		clearInterval(this.pingIntervalId);
 		this.pingIntervalId = undefined;
 
@@ -228,6 +319,10 @@ export class FlutterDaemon extends StdIOService<UnknownNotification> implements 
 	private static readonly newVersionMessage = "A new version of Flutter is available";
 	public hasShownStartupError = false;
 	protected async processUnhandledMessage(message: string): Promise<void> {
+		const trimmedMessage = message.trimEnd();
+		if (trimmedMessage)
+			this.emitDaemonLog(trimmedMessage);
+
 		let upgradeMessage: string | undefined;
 		const matches = FlutterDaemon.outOfDateWarning.exec(message);
 		if (matches?.length === 2)
@@ -370,6 +465,7 @@ export class FlutterDaemon extends StdIOService<UnknownNotification> implements 
 	public async shutdown(): Promise<void> {
 		this.isShuttingDown = true;
 		this.clearStartupTimers();
+		this.clearUncleanExitTimer();
 		clearInterval(this.pingIntervalId);
 		this.pingIntervalId = undefined;
 		if (!this.hasStarted || this.hasShownTerminatedError || this.processExited || this.isDisposed || !this.process?.stdin.writable)
@@ -454,7 +550,13 @@ export class FlutterDaemon extends StdIOService<UnknownNotification> implements 
 	}
 
 	public registerForDaemonLog(subscriber: (notification: f.DaemonLog) => void): IAmDisposable {
-		return this.subscribe(this.daemonLogSubscriptions, subscriber);
+		const subscription = this.subscribe(this.daemonLogSubscriptions, subscriber);
+		if (!this.hasDaemonLogSubscriber) {
+			this.hasDaemonLogSubscriber = true;
+			for (const entry of this.pendingDaemonLogs.splice(0))
+				subscriber(entry);
+		}
+		return subscription;
 	}
 
 	public registerForDaemonShowMessage(subscriber: (notification: f.ShowMessage) => void): IAmDisposable {

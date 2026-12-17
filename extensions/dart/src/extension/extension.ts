@@ -14,7 +14,7 @@ import { PubApi } from "../../../../src/shared/pub/api";
 import { internalApiSymbol } from "../../../../src/shared/symbols";
 import { TestSessionCoordinator } from "../../../../src/shared/test/coordinator";
 import { TestModel } from "../../../../src/shared/test/test_model";
-import { disposeAllAsync, withTimeout } from "../../../../src/shared/utils";
+import { disposeAll, disposeAllAsync, withTimeout } from "../../../../src/shared/utils";
 import { fsPath, getRandomInt } from "../../../../src/shared/utils/fs";
 import { runWhenReadyOrAfterTimeout } from "../../../../src/shared/utils/promises";
 import { AutoLaunch } from "../../../../src/shared/vscode/autolaunch";
@@ -767,6 +767,21 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 			commandState,
 			config,
 			context: extContext,
+			createFlutterDaemonForTest: workspaceContext.hasAnyFlutterProjects && sdks.flutter
+				? () => {
+					const daemon = new FlutterDaemon(logger, analytics, workspaceContext as FlutterWorkspaceContext, flutterCapabilities);
+					return {
+						daemon,
+						connectMessageHandler: () => {
+							const subscriptions: IAmDisposable[] = [];
+							setUpDaemonMessageHandler(logger, { subscriptions }, daemon);
+							return {
+								dispose: () => disposeAll(subscriptions),
+							};
+						},
+					};
+				}
+				: undefined,
 			createHotReloadOnSaveHandler: () => new HotReloadOnSaveHandler(),
 			currentAnalysis: () => withTimeout(analyzer.onCurrentAnalysisComplete, "In-progress analysis did not complete", 120),
 			dartCapabilities,

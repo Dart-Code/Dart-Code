@@ -246,6 +246,12 @@ export interface InternalExtensionApi {
 	webClient: WebClient;
 	workspaceContext: DartWorkspaceContext;
 	// Only available in test runs.
+	createFlutterDaemonForTest?: () => {
+		daemon: NonNullable<InternalExtensionApi["flutterDaemon"]> & {
+			dispose(): Promise<void>;
+		};
+		connectMessageHandler: () => IAmDisposable;
+	};
 	createHotReloadOnSaveHandler?: () => IAmDisposable & { readonly hasFileSystemWatcher: boolean };
 	getExperiments?: (logger: Logger, workspaceContext: WorkspaceContext, context: Context) => unknown;
 	hotReloadOnSaveHandler?: {
