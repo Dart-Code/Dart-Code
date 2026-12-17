@@ -136,7 +136,10 @@ export interface InternalExtensionApi {
 	};
 	config: {
 		configChangeDebounceDelayMs: number;
+		flutterHotReloadOnSave: "never" | "manual" | "manualIfDirty" | "all" | "allIfDirty";
 		hasExplicitShowTodosSetting: boolean;
+		hotReloadOnSave: "never" | "manual" | "manualIfDirty" | "all" | "allIfDirty";
+		previewHotReloadOnSaveWatcher: boolean;
 		reload(): void;
 		runPubGetOnNestedProjects: "none" | "both" | "above" | "below";
 		workspaceSdkPath: string | undefined;
@@ -243,6 +246,7 @@ export interface InternalExtensionApi {
 	webClient: WebClient;
 	workspaceContext: DartWorkspaceContext;
 	// Only available in test runs.
+	createHotReloadOnSaveHandler?: () => IAmDisposable & { readonly hasFileSystemWatcher: boolean };
 	getExperiments?: (logger: Logger, workspaceContext: WorkspaceContext, context: Context) => unknown;
 	hotReloadOnSaveHandler?: {
 		readonly hasFileSystemWatcher: boolean;

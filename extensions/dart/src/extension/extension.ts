@@ -767,6 +767,7 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 			commandState,
 			config,
 			context: extContext,
+			createHotReloadOnSaveHandler: () => new HotReloadOnSaveHandler(),
 			currentAnalysis: () => withTimeout(analyzer.onCurrentAnalysisComplete, "In-progress analysis did not complete", 120),
 			dartCapabilities,
 			dartCommands,
