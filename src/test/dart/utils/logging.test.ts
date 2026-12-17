@@ -70,3 +70,21 @@ Line 25`,
 		assert.deepStrictEqual(ringLog.rawLines.filter((l) => l), lines);
 	});
 });
+
+describe("emitting_logger", () => {
+	it("onCategoryLog filters messages by category and stops after dispose", () => {
+		const logger = new EmittingLogger();
+		const received: string[] = [];
+		const sub = logger.onCategoryLog(LogCategory.FlutterDaemon, (m) => received.push(m.message));
+		defer("dispose category log listener", () => sub.dispose());
+
+		logger.info("general info", LogCategory.General);
+		logger.info("daemon info", LogCategory.FlutterDaemon);
+		logger.error("daemon error", LogCategory.FlutterDaemon);
+		assert.deepStrictEqual(received, ["daemon info", "daemon error"]);
+
+		sub.dispose();
+		logger.info("after dispose", LogCategory.FlutterDaemon);
+		assert.deepStrictEqual(received, ["daemon info", "daemon error"]);
+	});
+});

@@ -80,6 +80,7 @@ export abstract class StdIOService<T> implements IAmDisposable {
 	}
 
 	protected handleClose(code: number | null, signal: NodeJS.Signals | null) {
+		// Flush any remaining stdout without a trailing newline so partial startup/error output is not lost when the process closes.
 		this.processMessageBuffer(true);
 		if (!this.isShuttingDown && !this.isDisposed)
 			this.rejectAllRequests(new Error(`Process${this.description ? ` ${this.description}` : ""} closed unexpectedly (${code}, ${signal})`));
@@ -192,6 +193,12 @@ export abstract class StdIOService<T> implements IAmDisposable {
 			this.process.stdin.write(json);
 	}
 
+	/**
+	 * Processes buffered `stdout` chunks into newline-delimited messages and dispatches each non-empty line to `handleMessage`.
+	 *
+	 * When `flush` is `false`, any trailing incomplete fragment without a newline is kept in `messageBuffers` until more data arrives.
+	 * When `flush` is `true` (for example on stream close), all remaining buffered text is processed immediately.
+	 */
 	protected processMessageBuffer(flush = false) {
 		if (!this.messageBuffers.length)
 			return;
