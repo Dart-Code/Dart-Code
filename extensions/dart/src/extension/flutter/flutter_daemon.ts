@@ -35,8 +35,10 @@ export class FlutterDaemon extends StdIOService<UnknownNotification> implements 
 	public capabilities: DaemonCapabilities = DaemonCapabilities.empty;
 	private didSpawnWithAdditionalArgs = false;
 
-	constructor(logger: Logger, private readonly analytics: Analytics, private readonly workspaceContext: FlutterWorkspaceContext, flutterCapabilities: FlutterCapabilities, private readonly runIfNoDevices?: () => void, private readonly portFromLocalExtension?: number) {
+	constructor(logger: Logger, private readonly analytics: Analytics, private readonly workspaceContext: FlutterWorkspaceContext, flutterCapabilities: FlutterCapabilities, private readonly runIfNoDevices?: () => void, portFromLocalExtension?: number) {
 		super(new CategoryLogger(logger, LogCategory.FlutterDaemon), config.maxLogLineLength, true, true);
+
+		const folder = workspaceContext.sdks.flutter;
 
 		this.registerForDaemonConnected((e) => {
 			this.additionalPidsToTerminate.push(e.pid);
@@ -56,18 +58,6 @@ export class FlutterDaemon extends StdIOService<UnknownNotification> implements 
 			};
 			void this.deviceEnable().then(markInitializedAfterDelay, markInitializedAfterDelay);
 		});
-	}
-
-	/**
-	 * Spawns or connects to the Flutter daemon process.
-	 *
-	 * Called after message/log handlers are attached so early spawn and startup errors are captured.
-	 */
-	public start(): void {
-		if (this.process || this.isDisposed)
-			return;
-
-		const folder = this.workspaceContext.sdks.flutter;
 
 		const daemonArgs = [];
 
@@ -78,17 +68,17 @@ export class FlutterDaemon extends StdIOService<UnknownNotification> implements 
 		if (isDartCodeTestRun)
 			daemonArgs.push("--show-test-device");
 
-		if (this.portFromLocalExtension) {
-			this.createNcProcess(this.portFromLocalExtension);
+		if (portFromLocalExtension) {
+			this.createNcProcess(portFromLocalExtension);
 			this.startPing();
-		} else if (this.workspaceContext.config.forceFlutterWorkspace && config.daemonPort) {
+		} else if (workspaceContext.config.forceFlutterWorkspace && config.daemonPort) {
 			this.createNcProcess(config.daemonPort);
-			this.startPing(this.workspaceContext.config.restartMacDaemonMessage);
+			this.startPing(workspaceContext.config.restartMacDaemonMessage);
 		} else {
 			const execution = usingCustomScript(
-				path.join(this.workspaceContext.sdks.flutter, flutterPath),
+				path.join(workspaceContext.sdks.flutter, flutterPath),
 				["daemon"].concat(daemonArgs),
-				this.workspaceContext.config?.flutterDaemonScript,
+				workspaceContext.config?.flutterDaemonScript,
 			);
 
 			const flutterAdditionalArgs = config.for(vs.Uri.file(folder)).flutterAdditionalArgs;
@@ -98,9 +88,9 @@ export class FlutterDaemon extends StdIOService<UnknownNotification> implements 
 		}
 
 		if (isChromeOS && config.flutterAdbConnectOnChromeOs) {
-			this.logger.info("Running ADB Connect on Chrome OS", LogCategory.General);
+			logger.info("Running ADB Connect on Chrome OS");
 			const adbConnectProc = safeToolSpawn(undefined, "adb", ["connect", "100.115.92.2:5555"]);
-			logProcess(this.logger, LogCategory.General, adbConnectProc);
+			logProcess(logger, LogCategory.General, adbConnectProc);
 		}
 	}
 
@@ -128,9 +118,7 @@ export class FlutterDaemon extends StdIOService<UnknownNotification> implements 
 	// instead of starting another daemon process on the remote machine.
 	protected createNcProcess(port: number) {
 		this.description = "nc";
-		const args = ["localhost", port.toString()];
-		this.logTraffic(`Spawning nc with args ${JSON.stringify(args)}`);
-		this.process = child_process.spawn("nc", args) satisfies SpawnedProcess;
+		this.process = child_process.spawn("nc", ["localhost", port.toString()]) satisfies SpawnedProcess;
 
 		this.registerProcessListeners(this.process);
 		this.process.on("error", (error) => {

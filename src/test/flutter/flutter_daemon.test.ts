@@ -374,11 +374,7 @@ describe("flutter daemon", () => {
 		const testDaemon = privateApi.createFlutterDaemonForTest();
 		defer("dispose test daemon", () => testDaemon.dispose());
 
-		const getAppendedDaemonLines = () => {
-			const lines = appendLine.getCalls().map((c) => c.args[0]);
-			const dividerIndex = lines.lastIndexOf("--");
-			return dividerIndex >= 0 ? lines.slice(dividerIndex + 2) : lines;
-		};
+		const getAppendedDaemonLines = () => appendLine.getCalls().map((c) => c.args[0]);
 
 		return { getAppendedDaemonLines };
 	}
@@ -401,7 +397,7 @@ describe("flutter daemon", () => {
 		return { showWarningMessage, showTextDocument, getShownLogText };
 	}
 
-	it("logs spawned command, stderr, and exit code on startup failure with flutterAdditionalArgs", async () => {
+	it("logs stderr and termination error on startup failure with flutterAdditionalArgs", async () => {
 		await setConfigForTest("dart", "flutterAdditionalArgs", ["--dart-define-from-file=.env"]);
 		const stderr = [
 			"Could not find an option named \"--dart-define-from-file\".",
@@ -420,11 +416,13 @@ describe("flutter daemon", () => {
 		assert.equal(ChildProcessSpawnStub.includesArg(spawn.calls[0].args, "daemon"), true);
 
 		const lines = getAppendedDaemonLines();
-		assert.equal(lines[0].startsWith("Spawning ") && lines[0].includes("--dart-define-from-file=.env") && lines[0].includes("daemon"), true);
-		assert.equal(lines.includes("[ERR] Could not find an option named \"--dart-define-from-file\"."), true);
-		assert.equal(lines.includes(""), true);
-		assert.equal(lines.includes("[ERR] Run 'flutter -h' (or 'flutter <command> -h') for available flutter commands and options."), true);
-		assert.equal(lines.some((l) => l.startsWith("[ERR] Process ") && l.endsWith("terminated! 64, null")), true);
+		assert.equal(lines.length, 4);
+		assert.deepStrictEqual(lines.slice(0, 3), [
+			"[ERR] Could not find an option named \"--dart-define-from-file\".",
+			"",
+			"[ERR] Run 'flutter -h' (or 'flutter <command> -h') for available flutter commands and options.",
+		]);
+		assert.equal(lines[3].startsWith("[ERR] Process ") && lines[3].endsWith("terminated! 64, null"), true);
 
 		const logText = getShownLogText();
 		assert.equal(logText.includes("Spawning ") && logText.includes("--dart-define-from-file=.env"), true);
@@ -449,7 +447,7 @@ describe("flutter daemon", () => {
 
 		const lines = getAppendedDaemonLines();
 		assert.equal(lines.includes("[ERR] late stderr error"), true);
-		assert.equal(lines.includes("unhandled stdout without newline"), true);
+		assert.equal(lines.includes("unhandled stdout without newline"), false);
 		assert.equal(lines.some((l) => l.startsWith("[ERR] Process ") && l.endsWith("terminated! 64, null")), true);
 
 		const logText = getShownLogText();

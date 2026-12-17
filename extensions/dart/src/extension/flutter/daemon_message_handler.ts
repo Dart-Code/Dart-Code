@@ -29,20 +29,15 @@ export function setUpDaemonMessageHandler(logger: EmittingLogger, context: { sub
 
 	const channel = getOutputChannel("flutter daemon", true);
 
-	// Forward process-level FlutterDaemon logs (spawn command, errors/warnings, exit status, and non-JSON stdout)
+	// Forward FlutterDaemon errors (including raw stderr and process termination)
 	// into the "flutter daemon" output channel so startup failures before the JSON protocol connects are visible.
 	// TODO(dantup): Convert this to a VS Code LogOutputChannel backed by logger.onLog:
 	//   https://github.com/Dart-Code/Dart-Code/issues/6650
 	context.subscriptions.push(logger.onCategoryLog(LogCategory.FlutterDaemon, (m) => {
-		if (m.severity === LogSeverity.Error || m.severity === LogSeverity.Warn) {
-			const prefix = m.severity === LogSeverity.Error ? "[ERR] " : "[WARN] ";
-			for (const line of m.message.trimEnd().split(/\r?\n/))
-				channel.appendLine(line ? `${prefix}${line}` : "");
-		} else if (m.message.startsWith("Spawning ")) {
-			channel.appendLine(m.message.trimEnd());
-		} else if (m.message.startsWith("<== ") && !m.message.startsWith("<== [{")) {
-			channel.appendLine(m.message.slice(4).trimEnd());
-		}
+		if (m.severity !== LogSeverity.Error)
+			return;
+		for (const line of m.message.trimEnd().split(/\r?\n/))
+			channel.appendLine(line ? `[ERR] ${line}` : "");
 	}));
 
 	context.subscriptions.push(daemon.registerForDaemonLog((l: DaemonLog) => {
