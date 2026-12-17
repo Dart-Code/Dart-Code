@@ -278,6 +278,10 @@ export class VsCodeTestController implements TestEventListener, IAmDisposable {
 			return;
 		}
 
+		// When a node changes parents, remove its old TestItem before recreating/updating under the new parent.
+		if (event.previousParent)
+			this.removeNode(event.node, event.previousParent, false);
+
 		this.createOrUpdateNode(event.node, false);
 	}
 
@@ -287,19 +291,14 @@ export class VsCodeTestController implements TestEventListener, IAmDisposable {
 	 * If this is a top-level node, returns the root items collection.
 	 */
 	private getParentCollection(node: TreeNode): vs.TestItemCollection | undefined {
-		let collection: vs.TestItemCollection | undefined;
+		return this.getCollectionForParent(node.parent);
+	}
 
-		// Find the parent whose child collection we belong to.
-		const parent = node.parent;
-		if (parent) {
-			const parentItem = this.itemForNode.get(parent);
-			collection = parentItem?.children;
-		} else {
-			// No parent, so we are top level.
-			collection = this.controller.items;
-		}
+	private getCollectionForParent(parent: TreeNode | undefined): vs.TestItemCollection | undefined {
+		if (!parent)
+			return this.controller.items;
 
-		return collection;
+		return this.itemForNode.get(parent)?.children;
 	}
 
 	/**
@@ -366,19 +365,27 @@ export class VsCodeTestController implements TestEventListener, IAmDisposable {
 		return existingItem;
 	}
 
-	/// Removes a node from the tree.
-	private removeNode(node: TreeNode): void {
-		const collection = this.getParentCollection(node);
-		if (!collection)
-			return;
-
-		const nodeId = this.idForNode(node);
-		const existingItem = collection.get(nodeId);
-		if (existingItem) {
-			collection.delete(nodeId);
-			this.nodeForItem.delete(existingItem);
+	/** Removes a node's `TestItem` from `parent` and cleans up item-node mappings. */
+	private removeNode(node: TreeNode, parent: TreeNode | undefined = node.parent, isPermanentRemoval = true): void {
+		const collection = this.getCollectionForParent(parent);
+		const existingItem = collection?.get(this.idForNode(node));
+		if (collection && existingItem) {
+			collection.delete(existingItem.id);
+			this.deleteItemMappings(existingItem);
 		}
-		this.itemForNode.delete(node);
+		if (isPermanentRemoval) {
+			const mappedItem = this.itemForNode.get(node);
+			if (mappedItem)
+				this.deleteItemMappings(mappedItem);
+		}
+	}
+
+	private deleteItemMappings(item: vs.TestItem): void {
+		const node = this.nodeForItem.get(item);
+		if (node && this.itemForNode.get(node) === item)
+			this.itemForNode.delete(node);
+		this.nodeForItem.delete(item);
+		item.children.forEach((child) => this.deleteItemMappings(child));
 	}
 
 	private shouldShowNode(node: TreeNode): boolean {

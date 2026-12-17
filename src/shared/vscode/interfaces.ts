@@ -140,6 +140,7 @@ export interface InternalExtensionApi {
 		analyzerVmAdditionalArgs: string[];
 		configChangeDebounceDelayMs: number;
 		daemonPort: number | undefined;
+		dynamicTestTracking: boolean;
 		flutterHotReloadOnSave: "never" | "manual" | "manualIfDirty" | "all" | "allIfDirty";
 		hasExplicitShowTodosSetting: boolean;
 		hotReloadOnSave: "never" | "manual" | "manualIfDirty" | "all" | "allIfDirty";
