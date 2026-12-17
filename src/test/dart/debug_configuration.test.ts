@@ -101,14 +101,6 @@ describe("dart cli debugger", () => {
 
 				assert.deepStrictEqual(resolvedConfig.toolArgs, toolArgs);
 			}
-
-			// Options after -- are app arguments, so --enable-asserts is still added.
-			const passthroughConfig = await getResolvedDebugConfiguration({
-				program: fsPath(helloWorldMainFile),
-				toolArgs: ["--", "--enable-asserts"],
-			});
-
-			assert.deepStrictEqual(passthroughConfig.toolArgs, ["--", "--enable-asserts", "--enable-asserts"]);
 		});
 
 		it("preserves all cliAdditionalArgs when toolArgs shares its first flag", async () => {

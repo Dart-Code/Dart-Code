@@ -146,13 +146,24 @@ describe(`flutter run debugger`, () => {
 				assert.equal(resolvedConfig.toolArgs!.filter((a) => a === "--host-vmservice-port").length, toolArgs.includes("--host-vmservice-port") ? 1 : 0);
 			}
 
-			const releaseConfig = await getResolvedDebugConfiguration({
+			for (const toolArgs of [["--release"], ["--debug"], ["--profile"], ["--jit-release"]]) {
+				const modeConfig = await getResolvedDebugConfiguration({
+					deviceId: flutterTestDeviceId,
+					flutterMode: "release",
+					program: fsPath(flutterHelloWorldMainFile),
+					toolArgs,
+				});
+				assert.deepStrictEqual(modeConfig.toolArgs!.slice(0, toolArgs.length), toolArgs);
+				assert.equal(modeConfig.toolArgs!.filter((a) => a === "--release").length, toolArgs.includes("--release") ? 1 : 0);
+			}
+
+			const profileStartupConfig = await getResolvedDebugConfiguration({
 				deviceId: flutterTestDeviceId,
 				flutterMode: "release",
 				program: fsPath(flutterHelloWorldMainFile),
-				toolArgs: ["--release"],
+				toolArgs: ["--profile-startup"],
 			});
-			assert.equal(releaseConfig.toolArgs!.filter((a) => a === "--release").length, 1);
+			assert.ok(profileStartupConfig.toolArgs!.includes("--release"));
 
 			await setConfigForTest("dart", "debugExtensionBackendProtocol", "ws");
 			const webProtocolArgs = [

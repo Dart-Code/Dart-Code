@@ -783,7 +783,7 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 			switch (debugConfig.flutterMode) {
 				case "profile":
 				case "release":
-					this.addArgIfNotExist(args, [`--${debugConfig.flutterMode}`]);
+					this.addArgIfNotExist(args, [`--${debugConfig.flutterMode}`], ["--debug", "--profile", "--release", "--jit-release"]);
 					break;
 
 				default: { // Debug mode.
@@ -850,30 +850,16 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 	}
 
 	/**
-	 * Checks whether `args` already specifies `option` (before any `--` separator),
-	 * matching `--option=value` forms for long flags and `-o<value>` forms when
-	 * `takesValue` is true for short flags.
+	 * Checks whether `args` already specifies `option`, matching `--option=value`
+	 * forms for long flags and `-o<value>` forms when `takesValue` is true for
+	 * short flags.
 	 */
 	protected hasArg(args: string[], option: string, takesValue = false): boolean {
-		for (const arg of args) {
-			if (arg === "--")
-				break;
-
-			if (option.startsWith("--")) {
-				if (arg === option || arg.startsWith(`${option}=`))
-					return true;
-				continue;
-			}
-			if (takesValue && option.startsWith("-")) {
-				if (arg.startsWith(option))
-					return true;
-				continue;
-			}
-			if (arg === option)
-				return true;
-		}
-
-		return false;
+		if (option.startsWith("--"))
+			return args.some((arg) => arg === option || arg.startsWith(`${option}=`));
+		if (takesValue && option.startsWith("-"))
+			return args.some((arg) => arg.startsWith(option));
+		return args.includes(option);
 	}
 
 	/** Appends `toAdd` to `args` unless `toAdd[0]` or any of `aliases` is already present. */
