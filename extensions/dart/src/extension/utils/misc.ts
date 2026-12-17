@@ -22,15 +22,22 @@ export function reportAnalyzerTerminatedWithError(logger: Logger, { duringStartu
 	if (isShowingAnalyzerError)
 		return;
 	isShowingAnalyzerError = true;
+	const additionalArgsSettings = [
+		...(config.analyzerAdditionalArgs?.length ? ["dart.analyzerAdditionalArgs"] : []),
+		...(config.analyzerVmAdditionalArgs?.length ? ["dart.analyzerVmAdditionalArgs"] : []),
+	];
 	const prompt = duringStartup
 		? "The Dart Analyzer could not be started."
-		: "The Dart Analyzer has terminated. Please [file an issue on GitHub](https://github.com/dart-lang/sdk/issues/new/choose) with any error from the end of the log.";
+		: additionalArgsSettings.length
+			? "The Dart Analyzer has terminated."
+			: "The Dart Analyzer has terminated. Please [file an issue on GitHub](https://github.com/dart-lang/sdk/issues/new/choose) with any error from the end of the log.";
 	void promptToReloadExtension(logger, {
 		prompt,
 		offerLog: true,
 		severity: "ERROR",
 		specificLog: config.analyzerLogFile,
 		restartReason: ExtensionRestartReason.AnalyzerTerminated,
+		additionalArgsSettings,
 	}).then(() => isShowingAnalyzerError = false);
 }
 

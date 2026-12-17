@@ -200,12 +200,15 @@ export class FlutterDaemon extends StdIOService<UnknownNotification> implements 
 		// something tries to interact with the API (`notifyRequestAfterExit`).
 		this.hasShownTerminatedError = true;
 		void promptToReloadExtension(this.logger, {
-			prompt: `The Flutter Daemon ${message}. Please review the log and file an issue on GitHub.`,
+			prompt: this.didSpawnWithAdditionalArgs
+				? `The Flutter Daemon ${message}.`
+				: `The Flutter Daemon ${message}. Please review the log and file an issue on GitHub.`,
 			severity: "WARNING",
 			offerLog: true,
 			specificLog: config.flutterDaemonLogFile,
 			restartReason: ExtensionRestartReason.FlutterDaemonTerminatedExit,
 			restartData: this.didSpawnWithAdditionalArgs ? "hasAdditionalArgs" : "noAdditionalArgs",
+			additionalArgsSettings: this.didSpawnWithAdditionalArgs ? ["dart.flutterAdditionalArgs"] : undefined,
 		});
 	}
 
@@ -229,6 +232,7 @@ export class FlutterDaemon extends StdIOService<UnknownNotification> implements 
 					offerLog: true,
 					specificLog: config.flutterDaemonLogFile,
 					restartReason: ExtensionRestartReason.FlutterDaemonTerminatedSend,
+					additionalArgsSettings: this.didSpawnWithAdditionalArgs ? ["dart.flutterAdditionalArgs"] : undefined,
 				});
 			}
 			throw e;

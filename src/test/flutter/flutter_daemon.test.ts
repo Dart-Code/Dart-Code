@@ -417,6 +417,10 @@ describe("flutter daemon", () => {
 
 		await waitForResult(() => showWarningMessage.calledTwice && showTextDocument.calledOnce);
 
+		assert.equal(
+			showWarningMessage.firstCall.args[0],
+			"The Flutter Daemon failed to start. Please review the log and check your [dart.flutterAdditionalArgs](command:workbench.action.openSettings?%22@id:dart.flutterAdditionalArgs%22) setting.",
+		);
 		assert.equal(spawn.calls.length, 1);
 		assert.equal(ChildProcessSpawnStub.includesArg(spawn.calls[0].args, "--dart-define-from-file=.env"), true);
 		assert.equal(ChildProcessSpawnStub.includesArg(spawn.calls[0].args, "daemon"), true);
@@ -451,6 +455,10 @@ describe("flutter daemon", () => {
 
 		await waitForResult(() => showWarningMessage.calledTwice && showTextDocument.calledOnce);
 
+		assert.equal(
+			showWarningMessage.firstCall.args[0],
+			"The Flutter Daemon failed to start. Please review the log and file an issue on GitHub.",
+		);
 		const lines = getAppendedDaemonLines();
 		assert.equal(lines.includes("[ERR] late stderr error"), true);
 		assert.equal(lines.includes("unhandled stdout without newline"), false);

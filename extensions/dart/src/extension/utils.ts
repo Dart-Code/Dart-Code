@@ -171,9 +171,17 @@ export function showLog(specificLog: string | undefined, logContents: string, te
 
 export async function promptToReloadExtension(
 	logger: Logger,
-	{ prompt, buttonText, offerLog, specificLog, severity, restartReason, restartData }:
-		{ prompt?: string; buttonText?: string; offerLog?: boolean; specificLog?: string; severity?: "ERROR" | "WARNING"; restartReason: ExtensionRestartReason, restartData?: string, },
+	{ prompt, buttonText, offerLog, specificLog, severity, restartReason, restartData, additionalArgsSettings }:
+		{ prompt?: string; buttonText?: string; offerLog?: boolean; specificLog?: string; severity?: "ERROR" | "WARNING"; restartReason: ExtensionRestartReason; restartData?: string; additionalArgsSettings?: string[] },
 ): Promise<void> {
+	if (prompt && additionalArgsSettings?.length) {
+		const settingLinks = additionalArgsSettings.map((setting) => `[${setting}](command:workbench.action.openSettings?%22@id:${encodeURIComponent(setting)}%22)`);
+		const settingsText = settingLinks.length === 1
+			? `${settingLinks[0]} setting`
+			: `${settingLinks.join(" and ")} settings`;
+		prompt = `${prompt} Please review the log and check your ${settingsText}.`;
+	}
+
 	const restartAction = buttonText ?? "Restart Extension";
 	const actions = offerLog ? [restartAction, showLogAction] : [restartAction];
 

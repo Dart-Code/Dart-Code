@@ -135,6 +135,8 @@ export interface InternalExtensionApi {
 		numProjectCreationsInProgress: number;
 	};
 	config: {
+		analyzerAdditionalArgs: string[];
+		analyzerVmAdditionalArgs: string[];
 		configChangeDebounceDelayMs: number;
 		flutterHotReloadOnSave: "never" | "manual" | "manualIfDirty" | "all" | "allIfDirty";
 		hasExplicitShowTodosSetting: boolean;
