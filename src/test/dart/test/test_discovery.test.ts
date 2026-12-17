@@ -772,7 +772,8 @@ hello_world
 		model.updateSuiteTestCountLabels(suite, true);
 
 		const suiteItem = findSuiteNode(suitePath);
-		const authItem = suiteItem.children.get(`GROUP:${suitePath}:auth`)!;
+		const authItem = suiteItem.children.get(`GROUP:${suitePath}:auth`);
+		assert.ok(authItem);
 		assert.equal(authItem.children.get(`GROUP:${suitePath}:auth login`), undefined);
 		assert.equal(authItem.children.get(`TEST:${suitePath}:auth logout works`), undefined);
 		assert.equal(authItem.children.get(`TEST:${suitePath}:auth reset works`)?.label, "reset works");
@@ -810,7 +811,8 @@ hello_world
 
 		assert.equal(authItem.children.get(`TEST:${suitePath}:auth case 1`), undefined);
 		assert.equal(suiteItem.children.get(`TEST:${suitePath}:auth case 1`), undefined);
-		const dynamicItem = suiteItem.children.get(`TEST:${suitePath}:auth case $i`)!;
+		const dynamicItem = suiteItem.children.get(`TEST:${suitePath}:auth case $i`);
+		assert.ok(dynamicItem);
 		assert.equal(dynamicItem.children.get(`TEST:${suitePath}:auth case 1`)?.label, "auth case 1");
 	});
 

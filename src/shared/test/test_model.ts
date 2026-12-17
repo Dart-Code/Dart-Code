@@ -777,16 +777,14 @@ export class TestModel {
 	}
 
 	public testOutput(dartCodeDebugSessionID: string, suitePath: string, testID: number, message: string) {
-		const suite = this.suites.getForPath(suitePath)!;
-		const test = suite.getCurrentTest(dartCodeDebugSessionID, testID);
+		const test = this.suites.getForPath(suitePath)?.getCurrentTest(dartCodeDebugSessionID, testID);
 
 		if (test)
 			this.testEventListeners.forEach((l) => l.testOutput(dartCodeDebugSessionID, test, message));
 	}
 
 	public testErrorOutput(dartCodeDebugSessionID: string, suitePath: string, testID: number, isFailure: boolean, message: string, stack: string) {
-		const suite = this.suites.getForPath(suitePath)!;
-		const test = suite.getCurrentTest(dartCodeDebugSessionID, testID);
+		const test = this.suites.getForPath(suitePath)?.getCurrentTest(dartCodeDebugSessionID, testID);
 
 		if (test)
 			this.testEventListeners.forEach((l) => l.testErrorOutput(dartCodeDebugSessionID, test, message, isFailure, stack));
