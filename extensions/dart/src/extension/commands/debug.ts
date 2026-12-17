@@ -349,14 +349,14 @@ export class DebugCommands implements IAmDisposable {
 		this.disposables.push(vs.commands.registerCommand("dart.createLaunchConfiguration", this.createLaunchConfiguration.bind(this)));
 		this.disposables.push(vs.commands.registerCommand("dart.rerunLastDebugSession", async () => {
 			if (LastDebugSession.debugConfig) {
-				await vs.debug.startDebugging(LastDebugSession.workspaceFolder, LastDebugSession.debugConfig);
+				await vs.debug.startDebugging(LastDebugSession.workspaceFolder, structuredClone(LastDebugSession.debugConfig));
 			} else {
 				void vs.window.showErrorMessage("There is no previous debug session to run.");
 			}
 		}));
 		this.disposables.push(vs.commands.registerCommand("dart.rerunLastTestDebugSession", async () => {
 			if (LastTestDebugSession.debugConfig) {
-				await vs.debug.startDebugging(LastTestDebugSession.workspaceFolder, LastTestDebugSession.debugConfig);
+				await vs.debug.startDebugging(LastTestDebugSession.workspaceFolder, structuredClone(LastTestDebugSession.debugConfig));
 			} else {
 				void vs.window.showErrorMessage("There is no previous test session to run.");
 			}

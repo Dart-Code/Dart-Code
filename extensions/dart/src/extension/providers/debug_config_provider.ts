@@ -61,6 +61,13 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 	}
 
 	public async resolveDebugConfigurationWithSubstitutedVariables(folder: WorkspaceFolder | undefined, debugConfig: DebugConfiguration & DartVsCodeLaunchArgs, token?: CancellationToken): Promise<DebugConfiguration | undefined | null> {
+		// Capture a pre-setup snapshot for "Rerun Last Debug/Test Session" before mutating
+		// `debugConfig` so reruns re-resolve cleanly (fresh session ID, active device, and
+		// non-duplicated name suffixes and toolArgs).
+		const rerunDebugConfig = structuredClone(debugConfig);
+		delete rerunDebugConfig.dartCodeDebugSessionID;
+		delete rerunDebugConfig.programQuery;
+
 		ensureDebugLaunchUniqueId(debugConfig);
 		const isAttachRequest = debugConfig.request === "attach";
 		const logger = this.logger;
@@ -291,16 +298,25 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 			delete debugConfig.programQuery;
 		}
 
-		// Stash configs (preserving internal additionalTestPaths so reruns still flag extra suites)
-		// before stripping internal-only properties not understood by the debug adapter.
+		// Preserve the default name and resolved target paths (including any reattached
+		// programQuery) on the pre-setup snapshot so reruns target the same entry point/cwd
+		// even if the active editor changes, while keeping internal additionalTestPaths for
+		// suite flagging before stripping internal-only properties from the launched config.
+		if (!rerunDebugConfig.name)
+			rerunDebugConfig.name = isFlutter ? "Flutter" : "Dart";
+		if (debugConfig.program)
+			rerunDebugConfig.program = debugConfig.program;
+		if (debugConfig.cwd)
+			rerunDebugConfig.cwd = debugConfig.cwd;
+
 		LastDebugSession.workspaceFolder = folder;
-		LastDebugSession.debugConfig = Object.assign({}, debugConfig);
+		LastDebugSession.debugConfig = rerunDebugConfig;
 		void vs.commands.executeCommand("setContext", HAS_LAST_DEBUG_CONFIG, true);
 
 		// Stash the config to support the "rerun last test(s)" command.
 		if (isTest) {
 			LastTestDebugSession.workspaceFolder = folder;
-			LastTestDebugSession.debugConfig = Object.assign({}, debugConfig);
+			LastTestDebugSession.debugConfig = structuredClone(rerunDebugConfig);
 			void vs.commands.executeCommand("setContext", HAS_LAST_TEST_DEBUG_CONFIG, true);
 		}
 

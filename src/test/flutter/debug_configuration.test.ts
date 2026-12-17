@@ -3,6 +3,7 @@ import * as fs from "fs";
 import * as path from "path";
 import * as sinon from "sinon";
 import * as vs from "vscode";
+import { DartVsCodeLaunchArgs } from "../../shared/debugging/interfaces";
 import { DebuggerType, VmServiceExtension } from "../../shared/enums";
 import { VmServiceInfo } from "../../shared/services/tooling_daemon_services";
 import { TestSource } from "../../shared/test/test_model";
@@ -10,6 +11,26 @@ import { fsPath, isWithinPathOrEqual } from "../../shared/utils/fs";
 import { flutterTestDeviceId, startFakeDebugSession, waitForFlutterTestDevice } from "../debug_helpers";
 import { activate, clearTestTree, createTempTestFile, defer, ensureArrayContainsArray, FakeQuickPick, flutterHelloWorldFolder, flutterHelloWorldMainFile, flutterIntegrationTestFile, flutterTestDriverTestFile, flutterTestMainFile, flutterTestSelective1File, flutterTestSelective2File, getAttachConfiguration, getRandomTempFolder, getResolvedDebugConfiguration, openFile, privateApi, sb, setConfigForTest, tryDelete, waitForResult } from "../helpers";
 import { androidEmulator, emulatedAndroidMobile, emulatediOSMobile } from "./flutter_test_devices";
+
+type ResolvedFlutterConfig = vs.DebugConfiguration & DartVsCodeLaunchArgs & { dartCodeDebugSessionID?: string; debuggerType?: DebuggerType };
+
+async function resolveWithProvider(folder: vs.WorkspaceFolder | undefined, config: vs.DebugConfiguration): Promise<ResolvedFlutterConfig | undefined | null> {
+	const preResolved = await privateApi.debugProvider.resolveDebugConfiguration?.(folder, Object.assign({}, config));
+	if (!preResolved)
+		return preResolved;
+	return await privateApi.debugProvider.resolveDebugConfigurationWithSubstitutedVariables?.(folder, preResolved) as ResolvedFlutterConfig | undefined | null;
+}
+
+function stubStartDebuggingWithResolution(resolvedConfigs: ResolvedFlutterConfig[]) {
+	return sb.stub(vs.debug, "startDebugging").callsFake(async (folder, nameOrConfig) => {
+		if (typeof nameOrConfig === "string")
+			return false;
+		const resolved = await resolveWithProvider(folder, nameOrConfig);
+		if (resolved)
+			resolvedConfigs.push(resolved);
+		return !!resolved;
+	});
+}
 
 describe(`flutter run debugger`, () => {
 	before("activate", () => activate(null));
@@ -483,6 +504,102 @@ describe(`flutter run debugger`, () => {
 			assert.ok(resolvedConfig);
 			assert.ok(showWarningMessage.calledOnceWithExactly(`Flutter projects do not support "terminal" or "externalTerminal" for the "console" setting of a launch configuration. This setting will be ignored.`));
 		});
+
+		it("reruns following active status bar device without duplicating name suffix, toolArgs, or session IDs", async () => {
+			const dm = privateApi.deviceManager!;
+			const originalDevice = dm.currentDevice;
+			defer("Restore currentDevice", () => { dm.currentDevice = originalDevice; });
+
+			sb.stub(dm, "updateStatusBar").resolves();
+			sb.stub(privateApi.flutterDaemon!.capabilities, "providesPlatformTypes").get(() => true);
+			sb.stub(dm, "tryGetSupportedPlatformTypes").resolves(["android", "ios", "web"]);
+
+			const workspaceFolder = vs.workspace.workspaceFolders?.[0];
+			assert.ok(workspaceFolder);
+			dm.currentDevice = emulatedAndroidMobile;
+
+			const initialResolved = await resolveWithProvider(workspaceFolder, {
+				name: "Flutter",
+				program: fsPath(flutterHelloWorldMainFile),
+				request: "launch",
+				toolArgs: ["--user-flag"],
+				type: "dart",
+			});
+			assert.ok(initialResolved);
+			assert.equal(initialResolved.name, `Flutter (${emulatedAndroidMobile.name})`);
+			assert.equal(initialResolved.deviceId, emulatedAndroidMobile.id);
+
+			dm.currentDevice = emulatediOSMobile;
+			const rerunConfigs: ResolvedFlutterConfig[] = [];
+			stubStartDebuggingWithResolution(rerunConfigs);
+			await vs.commands.executeCommand("dart.rerunLastDebugSession");
+			await vs.commands.executeCommand("dart.rerunLastDebugSession");
+
+			assert.equal(rerunConfigs.length, 2);
+			const sessionIds = new Set([
+				initialResolved.dartCodeDebugSessionID,
+				rerunConfigs[0].dartCodeDebugSessionID,
+				rerunConfigs[1].dartCodeDebugSessionID,
+			]);
+			assert.equal(sessionIds.size, 3);
+			for (const rerunConfig of rerunConfigs) {
+				assert.equal(rerunConfig.name, `Flutter (${emulatediOSMobile.name})`);
+				assert.equal(rerunConfig.deviceId, emulatediOSMobile.id);
+				assert.equal(rerunConfig.toolArgs?.filter((a) => a === "--user-flag").length, 1);
+				assert.equal(rerunConfig.toolArgs?.filter((a) => a === "-d").length, 1);
+				assert.equal(rerunConfig.toolArgs?.filter((a) => a === emulatediOSMobile.id).length, 1);
+				assert.equal(rerunConfig.toolArgs?.includes(emulatedAndroidMobile.id), false);
+				assert.ok((rerunConfig.toolArgs?.filter((a) => a === "--suppress-analytics").length ?? 0) <= 1);
+				assert.ok((rerunConfig.toolArgs?.filter((a) => a === "-v").length ?? 0) <= 1);
+				assert.ok((rerunConfig.toolArgs?.filter((a) => a === "--devtools-server-address").length ?? 0) <= 1);
+			}
+		});
+
+		it("reruns with explicit deviceId preserved and without duplicating name suffix, toolArgs, or session IDs", async () => {
+			const dm = privateApi.deviceManager!;
+			const originalDevice = dm.currentDevice;
+			defer("Restore currentDevice", () => { dm.currentDevice = originalDevice; });
+
+			sb.stub(dm, "updateStatusBar").resolves();
+			sb.stub(privateApi.flutterDaemon!.capabilities, "providesPlatformTypes").get(() => true);
+			sb.stub(dm, "tryGetSupportedPlatformTypes").resolves(["android", "ios", "web"]);
+
+			const workspaceFolder = vs.workspace.workspaceFolders?.[0];
+			assert.ok(workspaceFolder);
+			dm.currentDevice = emulatedAndroidMobile;
+
+			const initialResolved = await resolveWithProvider(workspaceFolder, {
+				deviceId: "web-server",
+				name: "Web App",
+				program: fsPath(flutterHelloWorldMainFile),
+				request: "launch",
+				type: "dart",
+			});
+			assert.ok(initialResolved);
+			assert.equal(initialResolved.deviceId, "web-server");
+			assert.equal(initialResolved.name, "Web App (Web Server)");
+
+			dm.currentDevice = emulatediOSMobile;
+			const rerunConfigs: ResolvedFlutterConfig[] = [];
+			stubStartDebuggingWithResolution(rerunConfigs);
+			await vs.commands.executeCommand("dart.rerunLastDebugSession");
+			await vs.commands.executeCommand("dart.rerunLastDebugSession");
+
+			assert.equal(rerunConfigs.length, 2);
+			const sessionIds = new Set([
+				initialResolved.dartCodeDebugSessionID,
+				rerunConfigs[0].dartCodeDebugSessionID,
+				rerunConfigs[1].dartCodeDebugSessionID,
+			]);
+			assert.equal(sessionIds.size, 3);
+			for (const rerunConfig of rerunConfigs) {
+				assert.equal(rerunConfig.deviceId, "web-server");
+				assert.equal(rerunConfig.name, "Web App (Web Server)");
+				assert.equal(rerunConfig.toolArgs?.filter((a) => a === "-d").length, 1);
+				assert.equal(rerunConfig.toolArgs?.filter((a) => a === "web-server").length, 1);
+				assert.equal(rerunConfig.toolArgs?.filter((a) => a === "--web-server-debug-protocol").length, 1);
+			}
+		});
 	});
 });
 
@@ -796,6 +913,76 @@ describe("flutter test debugger", () => {
 			ensureArrayContainsArray(integrationConfig.toolArgs, ["-d", emulatedAndroidMobile.id]);
 			assert.equal(tryGetSupportedPlatformTypes.withArgs(fsPath(flutterHelloWorldFolder)).callCount, 2);
 			assert.equal(isSupported.withArgs(["android"], emulatedAndroidMobile).callCount, 2);
+		});
+
+		it("reruns test_driver and integration_test sessions cleanly without duplicating env, deviceId, name suffix, or toolArgs", async () => {
+			const workspaceFolder = vs.workspace.workspaceFolders?.[0];
+			assert.ok(workspaceFolder);
+
+			// 1. test_driver rerun re-queries live VM_SERVICE_URL and hot-restarts without leaking prior env.
+			const driverAppSession = startFakeDebugSession({ id: "driver-rerun-1" });
+			const driverDartSession = privateApi.debugSessions.find((s) => s.session === driverAppSession);
+			assert.ok(driverDartSession);
+			driverDartSession.loadedServiceExtensions.push(VmServiceExtension.Driver);
+			driverDartSession.vmServiceUri = "ws://127.0.0.1:11111/ws";
+			const customRequest = sb.spy(driverAppSession, "customRequest");
+
+			const initialDriver = await resolveWithProvider(workspaceFolder, {
+				env: { CUSTOM: "1" },
+				name: "Driver Tests",
+				program: fsPath(flutterTestDriverTestFile),
+				request: "launch",
+				type: "dart",
+			});
+			assert.ok(initialDriver);
+			assert.ok(customRequest.calledOnceWithExactly("hotRestart"));
+			assert.deepStrictEqual(initialDriver.env, { CUSTOM: "1", VM_SERVICE_URL: "ws://127.0.0.1:11111/ws" });
+
+			driverDartSession.vmServiceUri = "ws://127.0.0.1:22222/ws";
+			const rerunConfigs: ResolvedFlutterConfig[] = [];
+			const startDebugging = stubStartDebuggingWithResolution(rerunConfigs);
+			await vs.commands.executeCommand("dart.rerunLastTestDebugSession");
+
+			assert.equal(rerunConfigs.length, 1);
+			const rerunDriver = rerunConfigs[0];
+			assert.equal(customRequest.callCount, 2);
+			assert.deepStrictEqual(rerunDriver.env, { CUSTOM: "1", VM_SERVICE_URL: "ws://127.0.0.1:22222/ws" });
+			assert.notEqual(rerunDriver.dartCodeDebugSessionID, initialDriver.dartCodeDebugSessionID);
+			assert.ok((rerunDriver.toolArgs?.filter((a) => a === "--timeout").length ?? 0) <= 1);
+			privateApi.debugCommands.handleDebugSessionEnd(driverAppSession);
+
+			// 2. integration_test rerun follows switched status bar device without duplicating name or toolArgs.
+			const dm = privateApi.deviceManager!;
+			const originalDevice = dm.currentDevice;
+			defer("Restore currentDevice", () => { dm.currentDevice = originalDevice; });
+			sb.stub(dm, "updateStatusBar").resolves();
+			sb.stub(privateApi.flutterDaemon!.capabilities, "providesPlatformTypes").get(() => true);
+			sb.stub(dm, "tryGetSupportedPlatformTypes").resolves(["android", "ios", "web"]);
+
+			dm.currentDevice = emulatedAndroidMobile;
+			const initialIntegration = await resolveWithProvider(workspaceFolder, {
+				name: "Integration Tests",
+				program: fsPath(flutterIntegrationTestFile),
+				request: "launch",
+				type: "dart",
+			});
+			assert.ok(initialIntegration);
+			assert.equal(initialIntegration.deviceId, emulatedAndroidMobile.id);
+			assert.equal(initialIntegration.name, `Integration Tests (${emulatedAndroidMobile.name})`);
+
+			dm.currentDevice = emulatediOSMobile;
+			startDebugging.resetHistory();
+			await vs.commands.executeCommand("dart.rerunLastTestDebugSession");
+
+			assert.equal(rerunConfigs.length, 2);
+			const rerunIntegration = rerunConfigs[1];
+			assert.equal(rerunIntegration.deviceId, emulatediOSMobile.id);
+			assert.equal(rerunIntegration.name, `Integration Tests (${emulatediOSMobile.name})`);
+			assert.notEqual(rerunIntegration.dartCodeDebugSessionID, initialIntegration.dartCodeDebugSessionID);
+			assert.equal(rerunIntegration.toolArgs?.filter((a) => a === "-d").length, 1);
+			assert.equal(rerunIntegration.toolArgs?.filter((a) => a === emulatediOSMobile.id).length, 1);
+			assert.equal(rerunIntegration.toolArgs?.includes(emulatedAndroidMobile.id), false);
+			assert.ok((rerunIntegration.toolArgs?.filter((a) => a === "--timeout").length ?? 0) <= 1);
 		});
 	});
 
