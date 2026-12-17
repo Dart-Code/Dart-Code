@@ -54,7 +54,7 @@ Pub Workspaces share one root lockfile and `.dart_tool/package_config.json` acro
 
 > **Why `pub get` always passes `--no-example`:** Without `--no-example`, `pub get` implicitly resolves nested `example/` subpackages with the same CLI—failing when a pure-Dart package has a Flutter `example/` subpackage (which requires `flutter pub get`, [#4709](https://github.com/Dart-Code/Dart-Code/issues/4709)) and redundantly resolving nested projects Dart-Code already manages independently.
 
-- **Chaining, output visibility, and concurrency**: Identical command invocations in the same folder chain onto an active process with at most one queued follow-up, auto-revealing output only on failures or slow runs. Multi-folder `pub get` and `pub upgrade` batches share one cancellable progress notification and run with bounded concurrency when `dart.runPubConcurrently` is enabled.
+- **Chaining, output visibility, and concurrency**: Identical command invocations in the same folder terminate any running instance and chain at most one queued follow-up behind it, while cancelling a command (either via its progress notification or by re-running it) terminates the running process and skips auto-revealing output (which otherwise opens only on failures or slow runs). Multi-folder `pub get` and `pub upgrade` batches share one cancellable progress notification and run with bounded concurrency when `dart.runPubConcurrently` is enabled.
 
 ---
 
