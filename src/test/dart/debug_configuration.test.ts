@@ -8,27 +8,8 @@ import { DebuggerType } from "../../shared/enums";
 import { TestSource } from "../../shared/test/test_model";
 import { getPackageTestCapabilitiesForDartProject } from "../../shared/test/version";
 import { fsPath } from "../../shared/utils/fs";
+import { ResolvedDartDebugConfig, resolveWithProvider, stubStartDebuggingWithResolution } from "../debug_helpers";
 import { activate, clearTestTree, closeAllOpenFiles, createTempPubPackage, createTempTestFile, defer, ensureArrayContainsArray, flutterHelloWorldMainFile, getAttachConfiguration, getRandomTempFolder, getResolvedDebugConfiguration, helloWorldFolder, helloWorldMainFile, helloWorldTestMainFile, helloWorldTestSelective1File, helloWorldTestSelective2File, helloWorldTestShortFile, openFile, privateApi, sb, setConfigForTest, tryDelete, webHelloWorldFolder } from "../helpers";
-
-type ResolvedDartConfig = vs.DebugConfiguration & DartVsCodeLaunchArgs & { dartCodeDebugSessionID?: string; debuggerType?: DebuggerType };
-
-async function resolveWithProvider(folder: vs.WorkspaceFolder | undefined, config: vs.DebugConfiguration): Promise<ResolvedDartConfig | undefined | null> {
-	const preResolved = await privateApi.debugProvider.resolveDebugConfiguration?.(folder, Object.assign({}, config));
-	if (!preResolved)
-		return preResolved;
-	return await privateApi.debugProvider.resolveDebugConfigurationWithSubstitutedVariables?.(folder, preResolved) as ResolvedDartConfig | undefined | null;
-}
-
-function stubStartDebuggingWithResolution(resolvedConfigs: ResolvedDartConfig[]) {
-	return sb.stub(vs.debug, "startDebugging").callsFake(async (folder, nameOrConfig) => {
-		if (typeof nameOrConfig === "string")
-			return false;
-		const resolved = await resolveWithProvider(folder, nameOrConfig);
-		if (resolved)
-			resolvedConfigs.push(resolved);
-		return !!resolved;
-	});
-}
 
 describe("dart cli debugger", () => {
 	before("activate", () => activate(null));
@@ -292,7 +273,7 @@ describe("dart cli debugger", () => {
 			await closeAllOpenFiles();
 			await setConfigForTest("dart", "cliAdditionalArgs", ["--extra-cli"]);
 
-			const rerunConfigs: ResolvedDartConfig[] = [];
+			const rerunConfigs: ResolvedDartDebugConfig[] = [];
 			stubStartDebuggingWithResolution(rerunConfigs);
 			await vs.commands.executeCommand("dart.rerunLastDebugSession");
 			await vs.commands.executeCommand("dart.rerunLastDebugSession");
@@ -327,7 +308,7 @@ describe("dart cli debugger", () => {
 			assert.ok(initialPrompted);
 			assert.equal(initialPrompted.vmServiceUri, "http://127.0.0.1:8181");
 
-			const rerunConfigs: ResolvedDartConfig[] = [];
+			const rerunConfigs: ResolvedDartDebugConfig[] = [];
 			stubStartDebuggingWithResolution(rerunConfigs);
 			await vs.commands.executeCommand("dart.rerunLastDebugSession");
 
@@ -374,7 +355,7 @@ describe("dart cli debugger", () => {
 			});
 			assert.equal(aborted, null);
 
-			const rerunConfigs: ResolvedDartConfig[] = [];
+			const rerunConfigs: ResolvedDartDebugConfig[] = [];
 			stubStartDebuggingWithResolution(rerunConfigs);
 			await vs.commands.executeCommand("dart.rerunLastDebugSession");
 
@@ -706,7 +687,7 @@ describe("dart test debugger", () => {
 			assert.equal(testEntry.suite.isRunningWholeSuite, false);
 			assert.deepStrictEqual(initialResolved.toolArgs, ["--user-flag", ...expectedTimeoutArgs]);
 
-			const rerunConfigs: ResolvedDartConfig[] = [];
+			const rerunConfigs: ResolvedDartDebugConfig[] = [];
 			stubStartDebuggingWithResolution(rerunConfigs);
 			await vs.commands.executeCommand("dart.rerunLastTestDebugSession");
 			await vs.commands.executeCommand("dart.rerunLastTestDebugSession");

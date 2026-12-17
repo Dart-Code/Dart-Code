@@ -3,34 +3,13 @@ import * as fs from "fs";
 import * as path from "path";
 import * as sinon from "sinon";
 import * as vs from "vscode";
-import { DartVsCodeLaunchArgs } from "../../shared/debugging/interfaces";
 import { DebuggerType, VmServiceExtension } from "../../shared/enums";
 import { VmServiceInfo } from "../../shared/services/tooling_daemon_services";
 import { TestSource } from "../../shared/test/test_model";
 import { fsPath, isWithinPathOrEqual } from "../../shared/utils/fs";
-import { flutterTestDeviceId, startFakeDebugSession, waitForFlutterTestDevice } from "../debug_helpers";
+import { flutterTestDeviceId, ResolvedDartDebugConfig, resolveWithProvider, startFakeDebugSession, stubStartDebuggingWithResolution, waitForFlutterTestDevice } from "../debug_helpers";
 import { activate, clearTestTree, createTempTestFile, defer, ensureArrayContainsArray, FakeQuickPick, flutterHelloWorldFolder, flutterHelloWorldMainFile, flutterIntegrationTestFile, flutterTestDriverTestFile, flutterTestMainFile, flutterTestSelective1File, flutterTestSelective2File, getAttachConfiguration, getRandomTempFolder, getResolvedDebugConfiguration, openFile, privateApi, sb, setConfigForTest, tryDelete, waitForResult } from "../helpers";
 import { androidEmulator, emulatedAndroidMobile, emulatediOSMobile } from "./flutter_test_devices";
-
-type ResolvedFlutterConfig = vs.DebugConfiguration & DartVsCodeLaunchArgs & { dartCodeDebugSessionID?: string; debuggerType?: DebuggerType };
-
-async function resolveWithProvider(folder: vs.WorkspaceFolder | undefined, config: vs.DebugConfiguration): Promise<ResolvedFlutterConfig | undefined | null> {
-	const preResolved = await privateApi.debugProvider.resolveDebugConfiguration?.(folder, Object.assign({}, config));
-	if (!preResolved)
-		return preResolved;
-	return await privateApi.debugProvider.resolveDebugConfigurationWithSubstitutedVariables?.(folder, preResolved) as ResolvedFlutterConfig | undefined | null;
-}
-
-function stubStartDebuggingWithResolution(resolvedConfigs: ResolvedFlutterConfig[]) {
-	return sb.stub(vs.debug, "startDebugging").callsFake(async (folder, nameOrConfig) => {
-		if (typeof nameOrConfig === "string")
-			return false;
-		const resolved = await resolveWithProvider(folder, nameOrConfig);
-		if (resolved)
-			resolvedConfigs.push(resolved);
-		return !!resolved;
-	});
-}
 
 describe(`flutter run debugger`, () => {
 	before("activate", () => activate(null));
@@ -530,7 +509,7 @@ describe(`flutter run debugger`, () => {
 			assert.equal(initialResolved.deviceId, emulatedAndroidMobile.id);
 
 			dm.currentDevice = emulatediOSMobile;
-			const rerunConfigs: ResolvedFlutterConfig[] = [];
+			const rerunConfigs: ResolvedDartDebugConfig[] = [];
 			stubStartDebuggingWithResolution(rerunConfigs);
 			await vs.commands.executeCommand("dart.rerunLastDebugSession");
 			await vs.commands.executeCommand("dart.rerunLastDebugSession");
@@ -580,7 +559,7 @@ describe(`flutter run debugger`, () => {
 			assert.equal(initialResolved.name, "Web App (Web Server)");
 
 			dm.currentDevice = emulatediOSMobile;
-			const rerunConfigs: ResolvedFlutterConfig[] = [];
+			const rerunConfigs: ResolvedDartDebugConfig[] = [];
 			stubStartDebuggingWithResolution(rerunConfigs);
 			await vs.commands.executeCommand("dart.rerunLastDebugSession");
 			await vs.commands.executeCommand("dart.rerunLastDebugSession");
@@ -939,7 +918,7 @@ describe("flutter test debugger", () => {
 			assert.deepStrictEqual(initialDriver.env, { CUSTOM: "1", VM_SERVICE_URL: "ws://127.0.0.1:11111/ws" });
 
 			driverDartSession.vmServiceUri = "ws://127.0.0.1:22222/ws";
-			const rerunConfigs: ResolvedFlutterConfig[] = [];
+			const rerunConfigs: ResolvedDartDebugConfig[] = [];
 			const startDebugging = stubStartDebuggingWithResolution(rerunConfigs);
 			await vs.commands.executeCommand("dart.rerunLastTestDebugSession");
 

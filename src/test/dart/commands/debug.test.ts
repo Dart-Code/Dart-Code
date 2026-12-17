@@ -5,13 +5,12 @@ import * as path from "path";
 import * as sinon from "sinon";
 import * as vs from "vscode";
 import { debugLaunchProgressId, debugTerminatingProgressId, doNotAskAgainAction, doNotShowAgainAction, moreInfoAction, widgetInspectorPage } from "../../../shared/constants";
-import { DartVsCodeLaunchArgs } from "../../../shared/debugging/interfaces";
 import { DebugOption, DebuggerType, debugOptionNames, LogCategory, LogSeverity } from "../../../shared/enums";
 import { DartToolingDaemon } from "../../../shared/services/tooling_daemon";
 import { VmServiceInfo } from "../../../shared/services/tooling_daemon_services";
 import { PromiseCompleter } from "../../../shared/utils";
 import { fsPath, homeRelativePath, isWithinPathOrEqual } from "../../../shared/utils/fs";
-import { startFakeDebugSession } from "../../debug_helpers";
+import { ResolvedDartDebugConfig, resolveWithProvider, startFakeDebugSession } from "../../debug_helpers";
 import { activate, currentDoc, defer, ensureArrayContainsArray, FakeQuickPick, getLaunchConfiguration, getRandomTempFolder, helloWorldExampleSubFolderMainFile, helloWorldFolder, helloWorldMainFile, helloWorldTestMainFile, myPackageThingFile, privateApi, sb, setConfigForTest, setTestContent, tryDelete, waitForResult } from "../../helpers";
 
 describe("debug commands", () => {
@@ -42,7 +41,7 @@ describe("debug commands", () => {
 
 		assert.ok(startDebugging.calledOnce);
 		assert.deepEqual(startDebugging.firstCall.args[0], vs.workspace.workspaceFolders?.[0]);
-		const passedConfig = startDebugging.firstCall.args[1] as vs.DebugConfiguration & DartVsCodeLaunchArgs & { dartCodeDebugSessionID?: string };
+		const passedConfig = startDebugging.firstCall.args[1] as ResolvedDartDebugConfig;
 		assert.equal(passedConfig.program, fsPath(helloWorldTestMainFile));
 		assert.equal(passedConfig.cwd, fsPath(helloWorldFolder));
 		assert.deepStrictEqual(passedConfig.toolArgs, ["--user-flag"]);
@@ -56,7 +55,7 @@ describe("debug commands", () => {
 
 		await vs.commands.executeCommand("dart.rerunLastDebugSession");
 		assert.ok(startDebugging.calledTwice);
-		const secondPassedConfig = startDebugging.secondCall.args[1] as vs.DebugConfiguration & DartVsCodeLaunchArgs & { dartCodeDebugSessionID?: string };
+		const secondPassedConfig = startDebugging.secondCall.args[1] as ResolvedDartDebugConfig;
 		assert.equal(secondPassedConfig.dartCodeDebugSessionID, undefined);
 		assert.deepStrictEqual(secondPassedConfig.toolArgs, ["--user-flag"]);
 	});
@@ -68,27 +67,28 @@ describe("debug commands", () => {
 
 		assert.ok(testDebugConfig);
 		assert.ok(laterNonTestDebugConfig);
+		const initialTestConfig: ResolvedDartDebugConfig = testDebugConfig;
+		const initialTestSessionId = initialTestConfig.dartCodeDebugSessionID;
 
 		await vs.commands.executeCommand("dart.rerunLastTestDebugSession");
 
 		assert.ok(startDebugging.calledOnce);
 		const folder = startDebugging.firstCall.args[0];
 		assert.deepEqual(folder, vs.workspace.workspaceFolders?.[0]);
-		const passedConfig = startDebugging.firstCall.args[1] as vs.DebugConfiguration & DartVsCodeLaunchArgs & { dartCodeDebugSessionID?: string };
+		const passedConfig = startDebugging.firstCall.args[1] as ResolvedDartDebugConfig;
 		assert.equal(passedConfig.program, fsPath(helloWorldTestMainFile));
 		assert.equal(passedConfig.cwd, fsPath(helloWorldFolder));
 		assert.deepStrictEqual(passedConfig.toolArgs, ["--user-flag"]);
 		assert.equal(passedConfig.dartCodeDebugSessionID, undefined);
 		assert.equal(passedConfig.dartSdkPath, undefined);
 
-		const preResolved = await privateApi.debugProvider.resolveDebugConfiguration?.(folder, passedConfig);
-		assert.ok(preResolved);
-		const reResolved = await privateApi.debugProvider.resolveDebugConfigurationWithSubstitutedVariables?.(folder, preResolved) as vs.DebugConfiguration & DartVsCodeLaunchArgs & { dartCodeDebugSessionID?: string } | undefined;
+		const reResolved = await resolveWithProvider(folder, passedConfig);
 		assert.ok(reResolved);
 		assert.ok(reResolved.dartCodeDebugSessionID);
-		assert.notEqual(reResolved.dartCodeDebugSessionID, (testDebugConfig as { dartCodeDebugSessionID?: string }).dartCodeDebugSessionID);
-		ensureArrayContainsArray(reResolved.toolArgs!, ["--user-flag"]);
-		assert.equal(reResolved.toolArgs?.filter((a) => a === "--user-flag").length, 1);
+		assert.notEqual(reResolved.dartCodeDebugSessionID, initialTestSessionId);
+		assert.ok(reResolved.toolArgs);
+		ensureArrayContainsArray(reResolved.toolArgs, ["--user-flag"]);
+		assert.equal(reResolved.toolArgs.filter((a) => a === "--user-flag").length, 1);
 	});
 
 	describe("dart.promptForVmService", () => {
