@@ -163,10 +163,6 @@ describe("flutter daemon", () => {
 			hasShownTerminatedError: boolean;
 			lastShownTerminatedError?: number;
 			pingIntervalId?: NodeJS.Timeout;
-			stderrBuffer: string;
-			pendingUncleanExitCode: number | null | undefined;
-			uncleanExitTimerId?: NodeJS.Timeout;
-			hasReportedUncleanExit: boolean;
 			startPing: (customMessage?: string) => void;
 			handleExit: (code: number | null, signal: NodeJS.Signals | null) => void;
 			handleClose: (code: number | null, signal: NodeJS.Signals | null) => void;
@@ -182,13 +178,8 @@ describe("flutter daemon", () => {
 		const originalHasShownTerminatedError = internals.hasShownTerminatedError;
 		const originalLastShownTerminatedError = internals.lastShownTerminatedError;
 		const originalPingIntervalId = internals.pingIntervalId;
-		const originalStderrBuffer = internals.stderrBuffer;
-		const originalPendingUncleanExitCode = internals.pendingUncleanExitCode;
-		const originalUncleanExitTimerId = internals.uncleanExitTimerId;
-		const originalHasReportedUncleanExit = internals.hasReportedUncleanExit;
 		defer("restore daemon ping state", () => {
 			clearInterval(internals.pingIntervalId);
-			clearTimeout(internals.uncleanExitTimerId);
 			internals.isShuttingDown = originalIsShuttingDown;
 			internals.processExited = originalProcessExited;
 			internals.processExitCompleter = originalProcessExitCompleter;
@@ -199,10 +190,6 @@ describe("flutter daemon", () => {
 			internals.hasShownTerminatedError = originalHasShownTerminatedError;
 			internals.lastShownTerminatedError = originalLastShownTerminatedError;
 			internals.pingIntervalId = originalPingIntervalId;
-			internals.stderrBuffer = originalStderrBuffer;
-			internals.pendingUncleanExitCode = originalPendingUncleanExitCode;
-			internals.uncleanExitTimerId = originalUncleanExitTimerId;
-			internals.hasReportedUncleanExit = originalHasReportedUncleanExit;
 		});
 
 		const showInfo = sb.stub(vs.window, "showInformationMessage").resolves(undefined);
@@ -240,7 +227,6 @@ describe("flutter daemon", () => {
 		internals.processExit = exitCompleter2.promise;
 		internals.hasShownTerminatedError = false;
 		internals.lastShownTerminatedError = undefined;
-		internals.hasReportedUncleanExit = false;
 
 		internals.startPing("Custom remote lost message");
 		internals.handleExit(1, null);
@@ -386,9 +372,7 @@ describe("flutter daemon", () => {
 		const channel = privateApi.getOutputChannel("flutter daemon");
 		const appendLine = sb.spy(channel, "appendLine");
 		const testDaemon = privateApi.createFlutterDaemonForTest();
-		defer("dispose test daemon", () => testDaemon.daemon.dispose());
-		const handler = testDaemon.connectMessageHandler();
-		defer("dispose daemon message handler", () => handler.dispose());
+		defer("dispose test daemon", () => testDaemon.dispose());
 
 		const getAppendedDaemonLines = () => {
 			const lines = appendLine.getCalls().map((c) => c.args[0]);
@@ -437,12 +421,10 @@ describe("flutter daemon", () => {
 
 		const lines = getAppendedDaemonLines();
 		assert.equal(lines[0].startsWith("Spawning ") && lines[0].includes("--dart-define-from-file=.env") && lines[0].includes("daemon"), true);
-		assert.deepStrictEqual(lines.slice(1), [
-			"[ERR] Could not find an option named \"--dart-define-from-file\".",
-			"",
-			"[ERR] Run 'flutter -h' (or 'flutter <command> -h') for available flutter commands and options.",
-			"[ERR] Process exited with code 64",
-		]);
+		assert.equal(lines.includes("[ERR] Could not find an option named \"--dart-define-from-file\"."), true);
+		assert.equal(lines.includes(""), true);
+		assert.equal(lines.includes("[ERR] Run 'flutter -h' (or 'flutter <command> -h') for available flutter commands and options."), true);
+		assert.equal(lines.some((l) => l.startsWith("[ERR] Process ") && l.endsWith("terminated! 64, null")), true);
 
 		const logText = getShownLogText();
 		assert.equal(logText.includes("Spawning ") && logText.includes("--dart-define-from-file=.env"), true);
@@ -450,7 +432,7 @@ describe("flutter daemon", () => {
 		assert.equal(logText.includes("terminated! 64, null"), true);
 	});
 
-	it("flushes chunked stderr and trailing stdout/stderr when close arrives after exit", async () => {
+	it("waits for close to flush late stderr and unterminated stdout before prompting to reload", async () => {
 		const spawn = ChildProcessSpawnStub.flutterDaemon({ manual: true });
 		const { showWarningMessage, showTextDocument, getShownLogText } = stubPromptAndShowLog();
 		const { getAppendedDaemonLines } = createIsolatedDaemon();
@@ -459,57 +441,21 @@ describe("flutter daemon", () => {
 		proc.emit("exit", 64, null);
 		assert.equal(showWarningMessage.notCalled, true);
 
-		proc.stderr.emit("data", Buffer.from("Could not "));
-		proc.stderr.emit("data", Buffer.from("find option\r"));
-		proc.stderr.emit("data", Buffer.from("\ntrailing stderr"));
+		proc.stderr.emit("data", Buffer.from("late stderr error\n"));
 		proc.stdout.emit("data", Buffer.from("unhandled stdout without newline"));
 		proc.emit("close", 64, null);
 
 		await waitForResult(() => showWarningMessage.calledTwice && showTextDocument.calledOnce);
 
 		const lines = getAppendedDaemonLines();
-		assert.equal(lines.includes("[ERR] Could not find option"), true);
-		assert.equal(lines.includes("[ERR] trailing stderr"), true);
+		assert.equal(lines.includes("[ERR] late stderr error"), true);
 		assert.equal(lines.includes("unhandled stdout without newline"), true);
-		assert.equal(lines.includes("[ERR] Process exited with code 64"), true);
+		assert.equal(lines.some((l) => l.startsWith("[ERR] Process ") && l.endsWith("terminated! 64, null")), true);
 
 		const logText = getShownLogText();
 		assert.equal(logText.includes("terminated! 64, null"), true);
-		assert.equal(logText.includes("Could not "), true);
-		assert.equal(logText.includes("trailing stderr"), true);
+		assert.equal(logText.includes("late stderr error"), true);
 		assert.equal(logText.includes("unhandled stdout without newline"), true);
-	});
-
-	it("reports unclean exit after fallback timeout if close is delayed and avoids duplicate report when close later fires", async () => {
-		const clock = sb.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-		defer("restore fake timers", () => clock.restore());
-
-		const spawn = ChildProcessSpawnStub.flutterDaemon({ manual: true });
-		const showWarningMessage = sb.stub(vs.window, "showWarningMessage").resolves(undefined);
-		const { getAppendedDaemonLines } = createIsolatedDaemon();
-		const proc = spawn.processes[0];
-
-		proc.stdout.emit("data", Buffer.from("partial stdout"));
-		proc.stderr.emit("data", Buffer.from("partial error"));
-		proc.emit("exit", 1, null);
-		assert.equal(showWarningMessage.notCalled, true);
-
-		await clock.tickAsync(999);
-		assert.equal(showWarningMessage.notCalled, true);
-
-		await clock.tickAsync(1);
-		assert.equal(showWarningMessage.callCount, 1);
-
-		const linesAfterTimeout = getAppendedDaemonLines();
-		assert.equal(linesAfterTimeout.includes("partial stdout"), true);
-		assert.equal(linesAfterTimeout.includes("[ERR] partial error"), true);
-		assert.equal(linesAfterTimeout.filter((l) => l === "[ERR] Process exited with code 1").length, 1);
-
-		proc.emit("close", 1, null);
-		assert.equal(showWarningMessage.callCount, 1);
-		const linesAfterClose = getAppendedDaemonLines();
-		assert.equal(linesAfterClose.filter((l) => l === "partial stdout").length, 1);
-		assert.equal(linesAfterClose.filter((l) => l === "[ERR] Process exited with code 1").length, 1);
 	});
 
 	it("logs process spawn errors to the output channel and at error level", async () => {

@@ -62,7 +62,7 @@ import { FlutterIconDecorations } from "./decorations/flutter_icon_decorations";
 import { FlutterUiGuideDecorations } from "./decorations/flutter_ui_guides_decorations";
 import { DiagnosticReport } from "./diagnostic_report";
 import { KnownExperiments, getExperiments } from "./experiments";
-import { setUpDaemonMessageHandler } from "./flutter/daemon_message_handler";
+import { setUpDaemonLogChannel, setUpDaemonMessageHandler } from "./flutter/daemon_message_handler";
 import { FlutterDaemon } from "./flutter/flutter_daemon";
 import { FlutterProjectWatcher } from "./flutter/flutter_project_watcher";
 import { FlutterTaskProvider } from "./flutter/flutter_task_provider";
@@ -344,12 +344,13 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 			}
 		}
 
+		const daemonChannel = setUpDaemonLogChannel(logger, context);
 		flutterDaemon = new FlutterDaemon(logger, analytics, workspaceContext as FlutterWorkspaceContext, flutterCapabilities, runIfNoDevices, portFromLocalExtension);
 		deviceManager = new FlutterDeviceManager(logger, flutterDaemon, config, workspaceContext, extContext, runIfNoDevices, portFromLocalExtension, util.getExcludedFolders);
 		context.subscriptions.push(deviceManager);
 		context.subscriptions.push(flutterDaemon);
 
-		setUpDaemonMessageHandler(logger, context, flutterDaemon);
+		setUpDaemonMessageHandler(logger, context, flutterDaemon, daemonChannel);
 		// Exposed for use in user-tasks.
 		context.subscriptions.push(vs.commands.registerCommand("flutter.getSelectedDeviceId", () => deviceManager?.currentDevice?.id));
 
@@ -769,15 +770,15 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 			context: extContext,
 			createFlutterDaemonForTest: workspaceContext.hasAnyFlutterProjects && sdks.flutter
 				? () => {
+					const subscriptions: IAmDisposable[] = [];
+					const channel = setUpDaemonLogChannel(logger, { subscriptions });
 					const daemon = new FlutterDaemon(logger, analytics, workspaceContext as FlutterWorkspaceContext, flutterCapabilities);
+					setUpDaemonMessageHandler(logger, { subscriptions }, daemon, channel);
 					return {
 						daemon,
-						connectMessageHandler: () => {
-							const subscriptions: IAmDisposable[] = [];
-							setUpDaemonMessageHandler(logger, { subscriptions }, daemon);
-							return {
-								dispose: () => disposeAll(subscriptions),
-							};
+						dispose: async () => {
+							disposeAll(subscriptions);
+							await daemon.dispose();
 						},
 					};
 				}
