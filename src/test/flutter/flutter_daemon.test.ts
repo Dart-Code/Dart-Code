@@ -367,14 +367,20 @@ describe("flutter daemon", () => {
 		assert.equal(internals.hasLoggedDaemonTimeout, false);
 	});
 
-	function createIsolatedDaemon() {
+	function createIsolatedDaemon(options?: { isolateLogger?: boolean }) {
 		assert.ok(privateApi.createFlutterDaemonForTest, "Expected createFlutterDaemonForTest to be defined");
 		const channel = privateApi.getOutputChannel("flutter daemon");
 		const appendLine = sb.spy(channel, "appendLine");
-		const testDaemon = privateApi.createFlutterDaemonForTest();
+		const testDaemon = privateApi.createFlutterDaemonForTest(options);
 		defer("dispose test daemon", () => testDaemon.dispose());
 
-		const getAppendedDaemonLines = () => appendLine.getCalls().map((c) => c.args[0]);
+		const getAppendedDaemonLines = () => {
+			const lines = appendLine.getCalls().map((c) => c.args[0]);
+			if (!options?.isolateLogger)
+				return lines;
+			const dividerIndex = lines.lastIndexOf("--");
+			return dividerIndex >= 0 ? lines.slice(dividerIndex + 2) : lines;
+		};
 
 		return { getAppendedDaemonLines };
 	}
@@ -464,5 +470,15 @@ describe("flutter daemon", () => {
 		await waitForResult(() => getAppendedDaemonLines().includes("[ERR] Process errored! Error: spawn ENOENT"));
 
 		assert.equal(loggerErrorSpy.calledWithExactly("Process errored! Error: spawn ENOENT", LogCategory.FlutterDaemon), true);
+	});
+
+	it("logs synchronous spawn errors to the output channel", () => {
+		const syncError = new Error("Process argument contains unsupported control characters (CR, LF, or NUL) for Windows batch execution.");
+		ChildProcessSpawnStub.flutterDaemon({ syncError });
+		const { getAppendedDaemonLines } = createIsolatedDaemon({ isolateLogger: true });
+
+		const lines = getAppendedDaemonLines();
+		assert.equal(lines.includes(`[ERR] Failed to spawn process! ${String(syncError)}`), true);
+		assert.equal(lines.includes(`[ERR] Process errored! ${String(syncError)}`), true);
 	});
 });

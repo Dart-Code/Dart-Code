@@ -246,7 +246,7 @@ export interface InternalExtensionApi {
 	webClient: WebClient;
 	workspaceContext: DartWorkspaceContext;
 	// Only available in test runs.
-	createFlutterDaemonForTest?: () => {
+	createFlutterDaemonForTest?: (options?: { isolateLogger?: boolean }) => {
 		daemon: NonNullable<InternalExtensionApi["flutterDaemon"]>;
 		dispose(): Promise<void>;
 	};

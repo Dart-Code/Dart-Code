@@ -22,6 +22,7 @@ export interface FakeSpawnResult {
 	stdout?: string;
 	stderr?: string;
 	error?: Error;
+	syncError?: Error;
 	manual?: boolean;
 }
 
@@ -102,6 +103,8 @@ export class ChildProcessSpawnStub {
 				const res = handlers[i].match(cleanBin, cleanArgs, cwd);
 				if (!res)
 					continue;
+				if (res.syncError)
+					throw res.syncError;
 				const proc = ChildProcessSpawnStub.createFakeProcess(res);
 				handlers[i].record({ cwd, bin, args }, proc);
 				return proc;
