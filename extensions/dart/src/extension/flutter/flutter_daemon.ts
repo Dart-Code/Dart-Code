@@ -226,6 +226,7 @@ export class FlutterDaemon extends StdIOService<UnknownNotification> implements 
 
 		if (!this.hasReportedUncleanExit) {
 			this.hasReportedUncleanExit = true;
+			this.processMessageBuffer(true);
 			this.emitStdErrLines("", true);
 			this.emitDaemonLog(`Process exited with code ${code}${signal ? ` (${signal})` : ""}`, true);
 		}

@@ -489,6 +489,7 @@ describe("flutter daemon", () => {
 		const { getAppendedDaemonLines } = createIsolatedDaemon();
 		const proc = spawn.processes[0];
 
+		proc.stdout.emit("data", Buffer.from("partial stdout"));
 		proc.stderr.emit("data", Buffer.from("partial error"));
 		proc.emit("exit", 1, null);
 		assert.equal(showWarningMessage.notCalled, true);
@@ -500,12 +501,14 @@ describe("flutter daemon", () => {
 		assert.equal(showWarningMessage.callCount, 1);
 
 		const linesAfterTimeout = getAppendedDaemonLines();
+		assert.equal(linesAfterTimeout.includes("partial stdout"), true);
 		assert.equal(linesAfterTimeout.includes("[ERR] partial error"), true);
 		assert.equal(linesAfterTimeout.filter((l) => l === "[ERR] Process exited with code 1").length, 1);
 
 		proc.emit("close", 1, null);
 		assert.equal(showWarningMessage.callCount, 1);
 		const linesAfterClose = getAppendedDaemonLines();
+		assert.equal(linesAfterClose.filter((l) => l === "partial stdout").length, 1);
 		assert.equal(linesAfterClose.filter((l) => l === "[ERR] Process exited with code 1").length, 1);
 	});
 
