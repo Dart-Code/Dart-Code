@@ -36,27 +36,18 @@ describe("sdk command execution", () => {
 			proc.emit("exit", code, signal);
 			proc.emit("close", code, signal);
 		};
-		const exitProcessWithoutClose = (proc: FakeProcess, code: number | null, signal: NodeJS.Signals | null = null) => {
-			if (settledProcesses.has(proc))
-				return;
-			settledProcesses.add(proc);
-			proc.exitCode = code;
-			proc.signalCode = signal;
-			proc.emit("exit", code, signal);
-		};
 		const errorProcess = (proc: FakeProcess, error: Error) => {
 			if (settledProcesses.has(proc))
 				return;
 			settledProcesses.add(proc);
 			proc.emit("error", error);
 		};
-
 		defer("Close any remaining faked pub processes", () => {
 			for (const proc of spawn.processes)
 				closeProcess(proc, 1, null);
 		});
 
-		return { closeProcess, errorProcess, exitProcessWithoutClose, spawn };
+		return { closeProcess, errorProcess, spawn };
 	}
 
 	function flushMicrotasks(): Promise<void> {
@@ -81,6 +72,7 @@ describe("sdk command execution", () => {
 		closeProcess(proc, null, "SIGTERM");
 		const result = await runPromise;
 		assert.equal(result?.exitCode, 1);
+		assert.equal(result?.cancelled, true);
 
 		await flushMicrotasks();
 		assert.equal(channelShow.called, false);
@@ -104,6 +96,7 @@ describe("sdk command execution", () => {
 		closeProcess(proc, 1);
 		const result = await runPromise;
 		assert.equal(result?.exitCode, 1);
+		assert.equal(result?.cancelled, true);
 
 		await flushMicrotasks();
 		assert.equal(channelShow.called, false);
@@ -114,7 +107,9 @@ describe("sdk command execution", () => {
 		await waitForResult(() => spawn.processes.length === 2);
 		assert.equal(next.progressReport.calledWith({ message: "terminating previous command..." }), false);
 		closeProcess(spawn.processes[1], 0);
-		assert.equal((await nextRunPromise)?.exitCode, 0);
+		const nextResult = await nextRunPromise;
+		assert.equal(nextResult?.exitCode, 0);
+		assert.equal(nextResult?.cancelled, undefined);
 	});
 
 	it("returns undefined immediately without spawning when given an already-cancelled token", async () => {
@@ -150,6 +145,7 @@ describe("sdk command execution", () => {
 		closeProcess(proc1, null, "SIGTERM");
 		const result1 = await run1;
 		assert.equal(result1?.exitCode, 1);
+		assert.equal(result1?.cancelled, true);
 
 		await waitForResult(() => spawn.processes.length === 2);
 		assert.equal(channelShow.called, false);
@@ -158,6 +154,7 @@ describe("sdk command execution", () => {
 		closeProcess(spawn.processes[1], 0);
 		const result2 = await run2;
 		assert.equal(result2?.exitCode, 0);
+		assert.equal(result2?.cancelled, undefined);
 	});
 
 	it("deduplicates unstarted queued runs and unblocks when a queued run is cancelled before parent closes", async () => {
@@ -255,6 +252,7 @@ describe("sdk command execution", () => {
 		closeProcess(spawn.processes[0], 1);
 		const result = await runPromise;
 		assert.equal(result?.exitCode, 1);
+		assert.equal(result?.cancelled, undefined);
 
 		await waitForResult(() => channelShow.calledOnceWithExactly(true));
 	});
@@ -285,16 +283,44 @@ describe("sdk command execution", () => {
 		assert.equal((await run2)?.exitCode, 0);
 	});
 
-	it("resolves via exit fallback timer when close does not fire", async () => {
-		const { exitProcessWithoutClose, spawn } = createManualPubStub();
+	it("waits for close instead of settling on exit before starting a queued replacement", async () => {
+		const { closeProcess, spawn } = createManualPubStub();
 
-		const { operationProgress } = createOperationProgress();
-		const runPromise = privateApi.packageCommands.upgradePackagesForUri(helloWorldFolder, operationProgress);
+		const first = createOperationProgress();
+		const run1 = privateApi.packageCommands.upgradePackagesForUri(helloWorldFolder, first.operationProgress);
+		let run1Completed = false;
+		void run1.then(() => run1Completed = true);
+
 		await waitForResult(() => spawn.processes.length === 1);
+		const proc1 = spawn.processes[0];
+		const kill1 = sb.spy(proc1, "kill");
 
-		exitProcessWithoutClose(spawn.processes[0], 0);
-		const result = await runPromise;
-		assert.equal(result?.exitCode, 0);
+		const second = createOperationProgress();
+		const run2 = privateApi.packageCommands.upgradePackagesForUri(helloWorldFolder, second.operationProgress);
+		await waitForResult(() => kill1.calledOnce);
+
+		// Simulate a Windows shell wrapper exiting while its child process still holds stdio open.
+		const clock = sb.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		defer("Restore fake timers", () => clock.restore());
+		proc1.exitCode = 1;
+		proc1.signalCode = "SIGTERM";
+		proc1.emit("exit", null, "SIGTERM");
+		await clock.tickAsync(500);
+
+		assert.equal(run1Completed, false);
+		assert.equal(spawn.processes.length, 1);
+
+		clock.restore();
+		closeProcess(proc1, null, "SIGTERM");
+		const result1 = await run1;
+		assert.equal(result1?.exitCode, 1);
+		assert.equal(result1?.cancelled, true);
+
+		await waitForResult(() => spawn.processes.length === 2);
+		closeProcess(spawn.processes[1], 0);
+		const result2 = await run2;
+		assert.equal(result2?.exitCode, 0);
+		assert.equal(result2?.cancelled, undefined);
 	});
 
 	it("cancels process through default withProgress cancellation token", async () => {

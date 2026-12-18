@@ -370,10 +370,9 @@ class ChainedProcess {
 		this.process.stdout?.on("data", (data: Buffer | string) => stdoutChunks.push(data.toString()));
 		this.process.stderr?.on("data", (data: Buffer | string) => stderrChunks.push(data.toString()));
 
-		let exitTimer: NodeJS.Timeout | undefined;
 		const finish = (code: number | null) => {
-			clearTimeout(exitTimer);
 			this.complete({
+				...(this._isCancelled ? { cancelled: true } : {}),
 				exitCode: nullToUndefined(code) ?? 1, // null means terminated by signal.
 				stderr: stderrChunks.join(""),
 				stdout: stdoutChunks.join(""),
@@ -381,14 +380,6 @@ class ChainedProcess {
 		};
 
 		this.process.on("close", finish);
-		// Also fall back to "exit" after a short delay in case a spawned child (such as a
-		// Windows `.bat` wrapper's grandchild) inherits stdio and keeps the streams open.
-		this.process.on("exit", (code) => {
-			if (!this.hasCompleted) {
-				clearTimeout(exitTimer);
-				exitTimer = setTimeout(() => finish(code), 250).unref();
-			}
-		});
 		// Handle async spawn errors such as ENOENT where "close" may never fire.
 		this.process.on("error", () => finish(1));
 

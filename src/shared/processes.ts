@@ -151,7 +151,12 @@ function quoteWindowsBatSegment(segment: string): string {
 }
 
 export class RunProcessResult {
-	constructor(public readonly exitCode: number, public readonly stdout: string, public readonly stderr: string) { }
+	constructor(
+		public readonly exitCode: number,
+		public readonly stdout: string,
+		public readonly stderr: string,
+		public readonly cancelled?: boolean,
+	) { }
 }
 
 export function runProcess(logger: Logger, binPath: string, args: string[], workingDirectory: string | undefined, env: Record<string, string | undefined> | undefined, spawn: SpawnFunction, cancellationToken?: CancellationToken): Promise<RunProcessResult> {
