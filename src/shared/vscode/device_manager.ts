@@ -249,15 +249,13 @@ export class FlutterDeviceManager implements IAmDisposable {
 		this.setCurrentDevice(undefined);
 		this.statusBarItem.text = `${statusPrefix} ${emulatorTypeLabel}...`;
 		this.rememberNextAddedDevice = true;
+		let success = false;
 		try {
-			const success = await action();
+			success = await action();
+			return success;
+		} finally {
 			if (!success)
 				this.rememberNextAddedDevice = false;
-			return success;
-		} catch (e) {
-			this.rememberNextAddedDevice = false;
-			throw e;
-		} finally {
 			void this.updateStatusBar();
 		}
 	}

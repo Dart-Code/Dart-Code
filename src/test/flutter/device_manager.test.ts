@@ -669,7 +669,8 @@ describe("device_manager", () => {
 		// 4. custom-emulator failure returns false and resets rememberNextAddedDevice.
 		launchCustomEmulatorStub.resolves(false);
 		assert.equal(await dm.selectDevice({ device: customEmulator, label: customEmulator.name }), false);
-		await daemon.connect(webChrome, true);
+		await daemon.disconnect(physicalAndroidMobile);
+		await daemon.connect(physicalAndroidMobile, true);
 		assert.equal(privateApi.context.workspaceState.lastFlutterDeviceId, emulatedAndroidMobile.id);
 
 		// 5. platform-enabler when enablePlatformType returns false
