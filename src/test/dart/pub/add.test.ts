@@ -1,9 +1,13 @@
 import { strict as assert } from "assert";
 import * as fs from "fs";
+import * as path from "path";
+import * as sinon from "sinon";
 import * as vs from "vscode";
+import { ExtensionRestartReason } from "../../../shared/constants";
 import { PackageCacheData } from "../../../shared/pub/pub_add";
+import { PromiseCompleter } from "../../../shared/utils";
 import { fsPath } from "../../../shared/utils/fs";
-import { activate, createTempPubPackage, currentDoc, getCodeActions, helloWorldExampleSubFolder, helloWorldFolder, helloWorldPubspec, privateApi, rangeOf, sb, setTestContent, waitForNextAnalysis } from "../../helpers";
+import { activate, createTempPubPackage, currentDoc, defer, getCodeActions, getRandomTempFolder, helloWorldExampleSubFolder, helloWorldFolder, helloWorldPubspec, privateApi, rangeOf, sb, setTestContent, tryDelete, waitForNextAnalysis, waitForResult } from "../../helpers";
 import { ChildProcessSpawnStub } from "../../mocks/child_process_spawn_stub";
 
 describe("pub add", () => {
@@ -495,6 +499,167 @@ describe("pub add", () => {
 
 			assert.equal(result, "custom_timing");
 			assert.equal(showInputBox.callCount, 1);
+		});
+	});
+
+	describe("package cache timer and disposal", () => {
+		function createTestCommand(options?: { cacheData?: PackageCacheData; autoDispose?: boolean }) {
+			const tempFolder = getRandomTempFolder();
+			defer("delete temp folder", () => tryDelete(tempFolder));
+			if (options?.cacheData)
+				fs.writeFileSync(path.join(tempFolder, "package_cache.json"), options.cacheData.toJson());
+			const storageUri = vs.Uri.file(tempFolder);
+
+			sb.stub(vs.commands, "registerCommand").returns({ dispose: () => undefined });
+			const clock = sb.useFakeTimers({ shouldClearNativeTimers: true, toFake: ["setTimeout", "clearTimeout"] });
+			defer("Restore fake timers", () => clock.restore());
+
+			const createCommand = privateApi.createAddDependencyCommandForTest;
+			assert.ok(createCommand);
+			const cmd = createCommand(storageUri);
+			if (options?.autoDispose !== false)
+				defer("Dispose AddDependencyCommand", () => cmd.dispose());
+
+			return { clock, cmd, storageUri };
+		}
+
+		it("clears pending package name fetch timer on disposal", async () => {
+			const fetchStub = sb.stub(privateApi.webClient, "fetch").resolves(JSON.stringify({ packages: ["refreshed_pkg"] }));
+			const { clock, cmd } = createTestCommand({
+				cacheData: new PackageCacheData(
+					Date.now() - PackageCacheData.maxCacheAgeMs + 10_000,
+					new Map([["initial_pkg", undefined]]),
+				),
+			});
+			await cmd.initialLoadPromise;
+
+			assert.deepStrictEqual(cmd.cache?.packageNames, ["initial_pkg"]);
+			assert.equal(cmd.hasPendingPackageNameFetchTimeout, true);
+			assert.equal(fetchStub.called, false);
+
+			cmd.dispose();
+
+			assert.equal(cmd.isDisposed, true);
+			assert.equal(cmd.hasPendingPackageNameFetchTimeout, false);
+			assert.equal(cmd.cache, undefined);
+
+			await clock.tickAsync(PackageCacheData.maxCacheAgeMs + 1000);
+			assert.equal(fetchStub.called, false);
+		});
+
+		it("does not cache or schedule refresh if disposed while loading cache", async () => {
+			const fetchStub = sb.stub(privateApi.webClient, "fetch").resolves(JSON.stringify({ packages: ["refreshed_pkg"] }));
+			const { clock, cmd } = createTestCommand({
+				autoDispose: false,
+				cacheData: PackageCacheData.fromPackageNames(["initial_pkg"]),
+			});
+			cmd.dispose();
+			await cmd.initialLoadPromise;
+
+			assert.equal(cmd.isDisposed, true);
+			assert.equal(cmd.cache, undefined);
+			assert.equal(cmd.hasPendingPackageNameFetchTimeout, false);
+
+			await clock.tickAsync(PackageCacheData.maxCacheAgeMs + 1000);
+			assert.equal(fetchStub.called, false);
+		});
+
+		it("does not cache, write file, or reschedule if disposed while fetching resolves", async () => {
+			const fetchCompleter = new PromiseCompleter<string>();
+			const fetchStub = sb.stub(privateApi.webClient, "fetch").returns(fetchCompleter.promise);
+			const { clock, cmd, storageUri } = createTestCommand();
+			await cmd.initialLoadPromise;
+			assert.equal(cmd.hasPendingPackageNameFetchTimeout, true);
+
+			await clock.tickAsync(0);
+			await waitForResult(() => fetchStub.calledOnce);
+			assert.ok(cmd.currentFetchPromise);
+
+			cmd.dispose();
+			fetchCompleter.resolve(JSON.stringify({ packages: ["should_not_cache"] }));
+			await cmd.currentFetchPromise;
+
+			assert.equal(cmd.cache, undefined);
+			assert.equal(fs.existsSync(path.join(fsPath(storageUri), "package_cache.json")), false);
+			assert.equal(cmd.hasPendingPackageNameFetchTimeout, false);
+
+			await clock.tickAsync(PackageCacheData.maxCacheAgeMs + 1000);
+			assert.equal(fetchStub.callCount, 1);
+		});
+
+		it("does not log errors or reschedule if disposed while fetching rejects", async () => {
+			const fetchCompleter = new PromiseCompleter<string>();
+			const fetchStub = sb.stub(privateApi.webClient, "fetch").returns(fetchCompleter.promise);
+			const errorSpy = sb.spy(privateApi.logger, "error");
+			const { clock, cmd } = createTestCommand();
+			await cmd.initialLoadPromise;
+
+			await clock.tickAsync(0);
+			await waitForResult(() => fetchStub.calledOnce);
+			assert.ok(cmd.currentFetchPromise);
+
+			cmd.dispose();
+			fetchCompleter.reject(new Error("Simulated fetch failure"));
+			await cmd.currentFetchPromise;
+
+			assert.equal(cmd.hasPendingPackageNameFetchTimeout, false);
+			assert.equal(errorSpy.withArgs(sinon.match("Failed to fetch Pub package names")).called, false);
+			assert.equal(errorSpy.withArgs(sinon.match("Pub package name results were invalid")).called, false);
+
+			await clock.tickAsync(PackageCacheData.maxCacheAgeMs + 1000);
+			assert.equal(fetchStub.callCount, 1);
+		});
+
+		it("does not reschedule if disposed while saving package cache", async () => {
+			const fetchStub = sb.stub(privateApi.webClient, "fetch").resolves(JSON.stringify({ packages: ["fetched_pkg"] }));
+
+			const origFs = vs.workspace.fs;
+			const writeCompleter = new PromiseCompleter<void>();
+			let writeStarted = false;
+			let targetCacheUri = "";
+			const fsStub = {
+				...origFs,
+				readFile: (uri: vs.Uri) => origFs.readFile(uri),
+				writeFile: (uri: vs.Uri, content: Uint8Array) => {
+					if (targetCacheUri && uri.toString() === targetCacheUri) {
+						writeStarted = true;
+						return writeCompleter.promise;
+					}
+					return origFs.writeFile(uri, content);
+				},
+			};
+			sb.stub(vs.workspace, "fs").get(() => fsStub);
+
+			const { clock, cmd, storageUri } = createTestCommand();
+			targetCacheUri = vs.Uri.joinPath(storageUri, "package_cache.json").toString();
+			await cmd.initialLoadPromise;
+
+			await clock.tickAsync(0);
+			await waitForResult(() => writeStarted);
+			assert.ok(cmd.currentFetchPromise);
+
+			cmd.dispose();
+			writeCompleter.resolve();
+			await cmd.currentFetchPromise;
+
+			assert.equal(cmd.cache, undefined);
+			assert.equal(cmd.hasPendingPackageNameFetchTimeout, false);
+
+			await clock.tickAsync(PackageCacheData.maxCacheAgeMs + 1000);
+			assert.equal(fetchStub.callCount, 1);
+		});
+
+		it("disposes previous AddDependencyCommand on extension reload", async () => {
+			const initialCommand = privateApi.addDependencyCommand;
+			assert.equal(initialCommand.isDisposed, false);
+
+			await vs.commands.executeCommand("_dart.reloadExtension", ExtensionRestartReason.Test);
+
+			assert.equal(initialCommand.isDisposed, true);
+			assert.equal(initialCommand.hasPendingPackageNameFetchTimeout, false);
+			assert.equal(initialCommand.cache, undefined);
+			assert.notStrictEqual(privateApi.addDependencyCommand, initialCommand);
+			assert.equal(privateApi.addDependencyCommand.isDisposed, false);
 		});
 	});
 
