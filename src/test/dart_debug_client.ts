@@ -338,6 +338,7 @@ export class DartDebugClient extends DebugClient {
 		}
 
 		this.hasEndedSession = false;
+		privateApi?.testController?.handleDebugSessionStart(currentSession);
 		this.debugCommands.handleDebugSessionStart(currentSession);
 
 		// We override the base method to swap for attachRequest when required, so that

@@ -4,11 +4,13 @@ import { DartCapabilities } from "../../../../../src/shared/capabilities/dart";
 import { FlutterCapabilities } from "../../../../../src/shared/capabilities/flutter";
 import { CommandSource, debugLaunchProgressId, debugTerminatingProgressId, devToolsPages, doNotAskAgainAction, doNotShowAgainAction, moreInfoAction, widgetInspectorPage } from "../../../../../src/shared/constants";
 import { isInDartDebugSessionContext, isInFlutterDebugModeDebugSessionContext, isInFlutterProfileModeDebugSessionContext, isInFlutterReleaseModeDebugSessionContext } from "../../../../../src/shared/constants.contexts";
+import { DartVsCodeLaunchArgs } from "../../../../../src/shared/debugging/interfaces";
 import { DebugOption, DebuggerType, LogCategory, LogSeverity, VmService, VmServiceExtension, debugOptionNames } from "../../../../../src/shared/enums";
 import { DartWorkspaceContext, DevToolsDeepLinkData, IAmDisposable, LegacyWidgetErrorInspectData, LogMessage, Logger } from "../../../../../src/shared/interfaces";
 import { DartToolingDaemon } from "../../../../../src/shared/services/tooling_daemon";
 import { PromiseCompleter, disposeAll } from "../../../../../src/shared/utils";
 import { fsPath, isFlutterProjectFolder, isWithinPath } from "../../../../../src/shared/utils/fs";
+import { refreshTempCoverageFilePath } from "../../../../../src/shared/utils/test";
 import { ANALYSIS_FILTERS } from "../../../../../src/shared/vscode/constants";
 import { getLaunchConfigDefaultTemplate } from "../../../../../src/shared/vscode/debugger";
 import { DartDebugSessionInformation, ProgressMessage } from "../../../../../src/shared/vscode/interfaces";
@@ -348,18 +350,10 @@ export class DebugCommands implements IAmDisposable {
 		}));
 		this.disposables.push(vs.commands.registerCommand("dart.createLaunchConfiguration", this.createLaunchConfiguration.bind(this)));
 		this.disposables.push(vs.commands.registerCommand("dart.rerunLastDebugSession", async () => {
-			if (LastDebugSession.debugConfig) {
-				await vs.debug.startDebugging(LastDebugSession.workspaceFolder, structuredClone(LastDebugSession.debugConfig));
-			} else {
-				void vs.window.showErrorMessage("There is no previous debug session to run.");
-			}
+			await this.rerunSession(LastDebugSession, "There is no previous debug session to run.");
 		}));
 		this.disposables.push(vs.commands.registerCommand("dart.rerunLastTestDebugSession", async () => {
-			if (LastTestDebugSession.debugConfig) {
-				await vs.debug.startDebugging(LastTestDebugSession.workspaceFolder, structuredClone(LastTestDebugSession.debugConfig));
-			} else {
-				void vs.window.showErrorMessage("There is no previous test session to run.");
-			}
+			await this.rerunSession(LastTestDebugSession, "There is no previous test session to run.");
 		}));
 
 		// Attach commands.
@@ -651,6 +645,20 @@ export class DebugCommands implements IAmDisposable {
 			return;
 		}
 		void this.handleCustomEventWithSession(session, e);
+	}
+
+	/**
+	 * Clones a saved rerun snapshot, refreshes any extension-generated temporary coverage
+	 * path so reruns never read stale results, and starts debugging.
+	 */
+	private async rerunSession(session: { workspaceFolder?: vs.WorkspaceFolder; debugConfig?: vs.DebugConfiguration }, emptyMessage: string): Promise<void> {
+		if (!session.debugConfig) {
+			void vs.window.showErrorMessage(emptyMessage);
+			return;
+		}
+		const debugConfig = structuredClone(session.debugConfig) as vs.DebugConfiguration & DartVsCodeLaunchArgs;
+		refreshTempCoverageFilePath(debugConfig);
+		await vs.debug.startDebugging(session.workspaceFolder, debugConfig);
 	}
 
 	public handleDebugSessionEnd(s: vs.DebugSession): void {

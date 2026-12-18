@@ -99,13 +99,13 @@ Test Explorer for both Dart and Flutter lives in `extensions/dart/` and `src/sha
 ### Debug-Session Ownership and Cleanup
 
 - Launch configs receive a pre-assigned unique session ID before launching (Test Explorer/CodeLens) or during resolution (external launches)—ahead of VS Code's own ID, since early DAP events can arrive before `onDidStartDebugSession`—to correlate `vs.TestRun`s and isolate per-session protocol IDs.
-- Test Explorer runs create a `vs.TestRun` up-front (spanning child sessions); external launches (`F5` / CodeLens) lazily create one on the first model event and enqueue suite items only for whole-suite runs.
-- `TestSessionCoordinator` tracks which debug session owns each active suite and ends all owned suites on session termination—ensuring cancellations, errors, or crashes prune dynamic nodes (on whole-suite runs), revert `Running` tests to `Unknown`, and hide unfinished `(loading)` nodes.
+- Test Explorer runs create a `vs.TestRun` up-front (spanning child sessions); external launches (`F5` / CodeLens / reruns) lazily create one on the first model event and enqueue suite items only for whole-suite runs. When an external session is configured with `coverageFilePath`, early debug-session tracking (ahead of `onDidStartDebugSession`) associates the lazily created `vs.TestRun` with the coverage `TestRunProfile` so VS Code invokes `loadDetailedCoverage` for line-level details.
+- `TestSessionCoordinator` tracks which debug session owns each active suite and ends all owned suites on session termination—ensuring cancellations, errors, or crashes prune dynamic nodes (on whole-suite runs), revert `Running` tests to `Unknown`, and hide unfinished `(loading)` nodes. On termination, `VsCodeTestController` parses and attaches coverage **before** ending any lazily created `vs.TestRun` because VS Code ignores `addCoverage()` after `end()`.
 
 ### Code Coverage (LCOV)
 
 Implemented in [`src/shared/test/coverage.ts`](../src/shared/test/coverage.ts) and [`src/shared/test/version.ts`](../src/shared/test/version.ts):
 
 - **Capability gating**: Always enabled for Flutter; gated on `package:test >= 1.27.0` for Dart (read from `.dart_tool/package_graph.json` and time-cached).
-- **Collection and reporting**: Collects temporary LCOV branch coverage (scoping to workspace packages on Flutter or `package:test >= 1.29.0`). On exit, resolves relative `SF` paths against `cwd`, excludes `dart.coverageExcludePatterns`, and lazily loads line coverage details.
+- **Collection and reporting**: Collects temporary LCOV branch coverage (scoping to workspace packages on Flutter or `package:test >= 1.29.0`). Reruns refresh extension-generated temporary `.lcov` paths (leaving explicit user `coverageFilePath` configs untouched) so a failed rerun cannot read stale results from an earlier run. On exit, resolves relative `SF` paths against `cwd`, excludes `dart.coverageExcludePatterns`, and lazily loads line coverage details.
 - **Intentional parsing rules**: Ignores LCOV `LF`/`LH` summary totals because Dart branch reporting makes them inaccurate, folds `BRDA` branch records into line coverage, and treats line hit counts as boolean covered/uncovered.

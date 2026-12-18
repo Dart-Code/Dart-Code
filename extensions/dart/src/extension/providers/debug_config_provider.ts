@@ -322,6 +322,7 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 		}
 
 		delete debugConfig.additionalTestPaths;
+		delete debugConfig.coverageFileIsTemporary;
 		delete debugConfig.suppressPromptsForBatch;
 
 		logger.info(`Debug session starting...\n    ${JSON.stringify(debugConfig, undefined, 4).replace(/\n/g, "\n    ")}`);

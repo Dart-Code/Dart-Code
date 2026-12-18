@@ -20,9 +20,11 @@ export class VsCodeTestController implements TestEventListener, IAmDisposable {
 	private disposables: IAmDisposable[] = [];
 	public readonly controller: vs.TestController;
 	public readonly coverageParser: CoverageParser;
+	public readonly coverageProfile: vs.TestRunProfile;
 	private itemForNode = new WeakMap<TreeNode, vs.TestItem>();
 	private nodeForItem = new WeakMap<vs.TestItem, TreeNode>();
 	private testRuns: Record<string, { run: vs.TestRun, wasStartedByTestRunner: boolean, startedItems: Map<TreeNode, vs.TestItem> } | undefined> = {};
+	private readonly coverageSessionIDs = new Set<string>();
 
 	constructor(private readonly logger: Logger, private readonly model: TestModel, public readonly discoverer: TestDiscoverer | undefined) {
 		const controllerLabel = model.workspaceContext.hasAnyFlutterProjects ? "Dart & Flutter" : "Dart";
@@ -30,7 +32,6 @@ export class VsCodeTestController implements TestEventListener, IAmDisposable {
 		this.coverageParser = new CoverageParser(logger);
 		this.disposables.push(controller);
 		this.disposables.push(model.onDidChangeTreeData((node) => this.onDidChangeTreeData(node)));
-		this.disposables.push(vs.debug.onDidTerminateDebugSession((e) => this.handleDebugSessionEnd(e)));
 		model.addTestEventListener(this);
 
 		if (discoverer)
@@ -42,7 +43,7 @@ export class VsCodeTestController implements TestEventListener, IAmDisposable {
 		controller.createRunProfile("Debug", vs.TestRunProfileKind.Debug, (request, token) =>
 			this.runTests(true, false, request, token), true, runnableTestTag);
 
-		const coverageProfile = controller.createRunProfile("Run with Coverage", vs.TestRunProfileKind.Coverage, (request, token) =>
+		const coverageProfile = this.coverageProfile = controller.createRunProfile("Run with Coverage", vs.TestRunProfileKind.Coverage, (request, token) =>
 			this.runTests(false, true, request, token), true, runnableWithCoverageTestTag);
 
 		coverageProfile.loadDetailedCoverage = (testRun: vs.TestRun, fileCoverage: vs.FileCoverage, _token: vs.CancellationToken) => new Promise((resolve) => {
@@ -86,16 +87,30 @@ export class VsCodeTestController implements TestEventListener, IAmDisposable {
 			this.appendTestOutputLines(run, undefined, message);
 	}
 
+	/**
+	 * Records whether a debug session is configured to collect coverage so a lazily created
+	 * `vs.TestRun` can be associated with `coverageProfile` (required for `loadDetailedCoverage`).
+	 */
+	public handleDebugSessionStart(e: vs.DebugSession): void {
+		const debugSessionID = e.configuration.dartCodeDebugSessionID as string | undefined;
+		if (debugSessionID && e.configuration.coverageFilePath)
+			this.coverageSessionIDs.add(debugSessionID);
+	}
+
 	public handleDebugSessionEnd(e: vs.DebugSession): void {
-		const debugSessionID = e.configuration.dartCodeDebugSessionID as string;
-		const run = this.testRuns[debugSessionID];
-		if (run && !run.wasStartedByTestRunner)
-			run.run.end();
+		const debugSessionID = e.configuration.dartCodeDebugSessionID as string | undefined;
+		if (debugSessionID)
+			this.coverageSessionIDs.delete(debugSessionID);
+		const run = debugSessionID ? this.testRuns[debugSessionID] : undefined;
+		if (debugSessionID)
+			this.testRuns[debugSessionID] = undefined;
 
-		this.testRuns[debugSessionID] = undefined;
-
+		// Parse coverage before ending non-runner runs because VS Code ignores addCoverage() after end().
 		if (e.configuration.coverageFilePath && run)
 			this.parseCoverage(run.run, e.configuration.cwd as string | undefined, e.configuration.coverageFilePath as string);
+
+		if (run && !run.wasStartedByTestRunner)
+			run.run.end();
 	}
 
 	private parseCoverage(run: vs.TestRun, cwd: string | undefined, coverageFilePath: string) {
@@ -518,7 +533,8 @@ export class VsCodeTestController implements TestEventListener, IAmDisposable {
 	private getOrCreateTestRun(sessionID: string) {
 		let run = this.testRuns[sessionID]?.run;
 		if (!run) {
-			const request = new vs.TestRunRequest(undefined, undefined, undefined, undefined, false);
+			const profile = this.coverageSessionIDs.has(sessionID) ? this.coverageProfile : undefined;
+			const request = new vs.TestRunRequest(undefined, undefined, profile, undefined, false);
 			run = this.controller.createTestRun(request, undefined, true);
 			this.registerTestRun(sessionID, run, { wasStartedByTestRunner: false });
 		}
