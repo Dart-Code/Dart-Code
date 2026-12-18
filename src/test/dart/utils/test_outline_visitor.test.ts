@@ -124,6 +124,7 @@ describe("test_outline_visitor", () => {
 		assert.deepStrictEqual(parseTestNameFromOutline(`test("'''\${1 + 1}'''")`), { isDynamic: true, name: "${1 + 1}" });
 		assert.deepStrictEqual(parseTestNameFromOutline(`test("'''\nhello $x'''")`), { isDynamic: true, name: "hello $x" });
 		assert.deepStrictEqual(parseTestNameFromOutline(`group("""" \t\r\n  grp \${1 + 1}\n"""")`), { isDynamic: true, name: "  grp ${1 + 1}\n" });
+		assert.deepStrictEqual(parseTestNameFromOutline(`test("'''\r\n  multiline $x\r\n  line 2\rline 3\r\n'''")`), { isDynamic: true, name: "  multiline $x\n  line 2\nline 3\n" });
 		assert.deepStrictEqual(parseTestNameFromOutline(`test("'''\n\nhello $x'''")`), { isDynamic: true, name: "\nhello $x" });
 		assert.deepStrictEqual(parseTestNameFromOutline(`test("'''"$x"'''")`), { isDynamic: true, name: "\"$x\"" });
 		assert.deepStrictEqual(parseTestNameFromOutline(`group(""""'$x'"""")`), { isDynamic: true, name: "'$x'" });
@@ -151,7 +152,7 @@ describe("test_outline_visitor", () => {
 		assert.equal(singleLineRegex.test("hello 1 (variant: linux)"), true);
 		assert.equal(singleLineRegex.test("''hello 1''"), false);
 
-		const multilineTest = parseTestNameFromOutline(`test("'''\n  multiline $x\n'''")`);
+		const multilineTest = parseTestNameFromOutline(`test("'''\r\n  multiline $x\r\n'''")`);
 		assert.ok(multilineTest);
 		const multilineRegex = new RegExp(makeRegexForTests([{ isDynamic: multilineTest.isDynamic, isGroup: false, name: multilineTest.name, position: undefined, segments: [multilineTest] }]));
 		assert.equal(multilineRegex.test("  multiline 1\n"), true);

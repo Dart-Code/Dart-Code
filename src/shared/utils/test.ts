@@ -198,8 +198,8 @@ const singleQuoteDelimiters = ["'", "\""] as const;
 function stripSourceQuotes(elementName: string): string {
 	for (const quote of tripleQuoteDelimiters) {
 		if (elementName.startsWith(quote) && elementName.endsWith(quote) && elementName.length >= quote.length * 2) {
-			// Dart ignores a whitespace-only first line immediately following an opening triple quote.
-			return elementName.substring(quote.length, elementName.length - quote.length).replace(/^[ \t]*(?:\r\n|\r|\n)/, "");
+			// Dart normalizes raw line breaks in multiline strings to \n and ignores a whitespace-only first line.
+			return elementName.substring(quote.length, elementName.length - quote.length).replace(/\r\n|\r/g, "\n").replace(/^[ \t]*\n/, "");
 		}
 	}
 
