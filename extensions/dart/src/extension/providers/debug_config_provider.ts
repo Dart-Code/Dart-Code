@@ -780,19 +780,13 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 			this.addArgIfNotExist(args, ["-d", debugConfig.deviceId], ["--device-id"]);
 
 		if (!isAttach) {
-			switch (debugConfig.flutterMode) {
-				case "profile":
-				case "release":
-					this.addArgIfNotExist(args, [`--${debugConfig.flutterMode}`], ["--debug", "--profile", "--release", "--jit-release"]);
-					break;
+			const hasExplicitMode = ["--debug", "--profile", "--release", "--jit-release"].some((flag) => this.hasArg(args, flag));
+			if (!hasExplicitMode && (debugConfig.flutterMode === "profile" || debugConfig.flutterMode === "release"))
+				args.push(`--${debugConfig.flutterMode}`);
 
-				default: { // Debug mode.
-					const futterVmServicePortOption = "host-vmservice-port";
-					if (debugConfig.vmServicePort && isDebug)
-						this.addArgIfNotExist(args, [`--${futterVmServicePortOption}`, debugConfig.vmServicePort.toString()]);
-					break;
-				}
-			}
+			const isDebugMode = !this.hasArg(args, "--profile") && !this.hasArg(args, "--release") && !this.hasArg(args, "--jit-release");
+			if (isDebugMode && debugConfig.vmServicePort && isDebug)
+				this.addArgIfNotExist(args, ["--host-vmservice-port", debugConfig.vmServicePort.toString()]);
 
 			if (debugConfig.flutterPlatform && debugConfig.flutterPlatform !== "default")
 				this.addArgIfNotExist(args, ["--target-platform", debugConfig.flutterPlatform]);
@@ -852,14 +846,33 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 	/**
 	 * Checks whether `args` already specifies `option`, matching `--option=value`
 	 * forms for long flags and `-o<value>` forms when `takesValue` is true for
-	 * short flags.
+	 * short flags. Values consumed by pass-through flag options are skipped so
+	 * forwarded app or browser flags are not mistaken for Dart/Flutter CLI flags.
 	 */
 	protected hasArg(args: string[], option: string, takesValue = false): boolean {
-		if (option.startsWith("--"))
-			return args.some((arg) => arg === option || arg.startsWith(`${option}=`));
-		if (takesValue && option.startsWith("-"))
-			return args.some((arg) => arg.startsWith(option));
-		return args.includes(option);
+		for (let i = 0; i < args.length; i++) {
+			const arg = args[i];
+			// Skip the next token when this option forwards arbitrary "-" flags to the app or browser.
+			if (arg === "--dart-entrypoint-args" || arg === "-a" || arg === "--web-browser-flag") {
+				i++;
+				continue;
+			}
+
+			if (option.startsWith("--")) {
+				if (arg === option || arg.startsWith(`${option}=`))
+					return true;
+				continue;
+			}
+			if (takesValue && option.startsWith("-")) {
+				if (arg.startsWith(option))
+					return true;
+				continue;
+			}
+			if (arg === option)
+				return true;
+		}
+
+		return false;
 	}
 
 	/** Appends `toAdd` to `args` unless `toAdd[0]` or any of `aliases` is already present. */

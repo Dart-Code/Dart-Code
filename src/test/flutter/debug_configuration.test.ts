@@ -157,6 +157,25 @@ describe(`flutter run debugger`, () => {
 				assert.equal(modeConfig.toolArgs!.filter((a) => a === "--release").length, toolArgs.includes("--release") ? 1 : 0);
 			}
 
+			const debugModeOverrideConfig = await getResolvedDebugConfiguration({
+				deviceId: flutterTestDeviceId,
+				flutterMode: "release",
+				program: fsPath(flutterHelloWorldMainFile),
+				toolArgs: ["--debug"],
+				vmServicePort: 12345,
+			});
+			assert.equal(debugModeOverrideConfig.toolArgs!.includes("--release"), false);
+			ensureArrayContainsArray(debugModeOverrideConfig.toolArgs!, ["--host-vmservice-port", "12345"]);
+
+			const releaseModeOverrideConfig = await getResolvedDebugConfiguration({
+				deviceId: flutterTestDeviceId,
+				program: fsPath(flutterHelloWorldMainFile),
+				toolArgs: ["--release"],
+				vmServicePort: 12345,
+			});
+			assert.equal(releaseModeOverrideConfig.toolArgs!.includes("--host-vmservice-port"), false);
+			assert.equal(releaseModeOverrideConfig.toolArgs!.includes("12345"), false);
+
 			const profileStartupConfig = await getResolvedDebugConfiguration({
 				deviceId: flutterTestDeviceId,
 				flutterMode: "release",
@@ -253,6 +272,28 @@ describe(`flutter run debugger`, () => {
 				toolArgs: ["--verbose-system-logs"],
 			});
 			assert.ok(systemLogsConfig.toolArgs!.includes("-v"));
+		});
+
+		it("does not treat pass-through option values as Dart/Flutter CLI flags", async () => {
+			for (const toolArgs of [["--dart-entrypoint-args", "-debug"], ["-a", "-debug"]]) {
+				const resolvedConfig = await getResolvedDebugConfiguration({
+					deviceId: flutterTestDeviceId,
+					program: fsPath(flutterHelloWorldMainFile),
+					toolArgs,
+				});
+
+				ensureArrayContainsArray(resolvedConfig.toolArgs!, toolArgs);
+				ensureArrayContainsArray(resolvedConfig.toolArgs!, ["-d", flutterTestDeviceId]);
+			}
+
+			const browserFlagConfig = await getResolvedDebugConfiguration({
+				deviceId: "web-server",
+				program: fsPath(flutterHelloWorldMainFile),
+				toolArgs: ["--web-browser-flag", "--verbose"],
+			});
+			ensureArrayContainsArray(browserFlagConfig.toolArgs!, ["--web-browser-flag", "--verbose"]);
+			ensureArrayContainsArray(browserFlagConfig.toolArgs!, ["-d", "web-server"]);
+			assert.ok(browserFlagConfig.toolArgs!.includes("-v"));
 		});
 
 		it("preserves all flutterRunAdditionalArgs when toolArgs shares its first flag", async () => {
