@@ -3,8 +3,8 @@ import * as os from "os";
 import * as path from "path";
 import * as vs from "vscode";
 import { applyColor, faint } from "../../../extensions/dart/src/debug/colors";
-import { isLinux, isWin, isWSL } from "../../shared/constants";
-import { escapeDartString, generateTestNameFromFileName, isDartSdkFromFlutter, isValidAlphanumericIdentifier, pubVersionIsAtLeast, versionIsAtLeast } from "../../shared/utils";
+import * as constants from "../../shared/constants";
+import { escapeDartString, generateTestNameFromFileName, isDartSdkFromFlutter, isValidAlphanumericIdentifier, pubVersionIsAtLeast, uriToFilePath, versionIsAtLeast } from "../../shared/utils";
 import { arrayContainsArray } from "../../shared/utils/array";
 import { fsPath, homeRelativePath, isWithinPath, isWithinPathOrEqual } from "../../shared/utils/fs";
 import { hasTestFilter } from "../../shared/utils/test";
@@ -242,7 +242,7 @@ describe("arrayContainsArray", () => {
 
 describe("homeRelativePath", () => {
 	it("handle non-home dir", () => {
-		if (isWin) {
+		if (constants.isWin) {
 			assert.equal(homeRelativePath("C:\\foo\\bar"), "C:\\foo\\bar");
 		} else {
 			assert.equal(homeRelativePath("/foo/bar"), "/foo/bar");
@@ -336,13 +336,13 @@ describe("getWorkspaceBaseDirectory", () => {
 describe("isWSL", () => {
 	it("lazily evaluates and caches the result without re-reading /proc", () => {
 		const readFileSyncSpy = sb.spy(fs, "readFileSync");
-		const first = isWSL();
+		const first = constants.isWSL();
 		assert.equal(typeof first, "boolean");
-		if (isLinux)
+		if (constants.isLinux)
 			assert.ok(readFileSyncSpy.callCount > 0, "Expected first isWSL() call on Linux to read /proc");
 
 		readFileSyncSpy.resetHistory();
-		const second = isWSL();
+		const second = constants.isWSL();
 		assert.equal(second, first);
 		assert.equal(readFileSyncSpy.callCount, 0);
 	});
@@ -404,5 +404,48 @@ describe("isValidAlphanumericIdentifier", () => {
 	it("rejects invalid values", () => {
 		for (const invalid of ["", "-h", "--version", "_internal", "a b", "a\tb", "a\n", "a\r\n", "a;id", "a&echo", "a|cat", "a\"b", "a'b", "../a", "a/b", "a\\b", "a.b", "a?x=1", "a#frag", undefined, null, 123, true, {}, []])
 			assert.equal(isValidAlphanumericIdentifier(invalid), false, `Expected false for ${JSON.stringify(invalid)}`);
+	});
+});
+
+describe("uriToFilePath", () => {
+	it("decodes reserved URI characters, UTF-8, and literal percent signs on POSIX", () => {
+		assert.equal(uriToFilePath("file:///home/user/my%23project/sample_test.dart", false), "/home/user/my#project/sample_test.dart");
+		assert.equal(uriToFilePath("file:///home/user/a%3Fb%26c%2Bd%40e%3Af/sample_test.dart", false), "/home/user/a?b&c+d@e:f/sample_test.dart");
+		assert.equal(uriToFilePath("file:///home/user/my%20dir/%E4%B8%AD%E6%96%87/test.dart", false), "/home/user/my dir/中文/test.dart");
+		assert.equal(uriToFilePath("file:///home/user/100%2523done/test.dart", false), "/home/user/100%23done/test.dart");
+		assert.equal(uriToFilePath("file:///home/user/bad%ZZ/test.dart", false), "/home/user/bad%ZZ/test.dart");
+		assert.equal(uriToFilePath("FILE:///home/user/my%23project/test.dart", false), "/home/user/my#project/test.dart");
+		assert.equal(uriToFilePath("file:/home/user/my%23project/test.dart", false), "/home/user/my#project/test.dart");
+	});
+
+	it("handles Windows drive letters, encoded colons, and reserved characters", () => {
+		assert.equal(uriToFilePath("file:///c:/folder/file.dart", true), "C:\\folder\\file.dart");
+		assert.equal(uriToFilePath("file:///C:/folder/file.dart", true), "C:\\folder\\file.dart");
+		assert.equal(uriToFilePath("file:///c%3A/my%23project/test/sample_test.dart", true), "C:\\my#project\\test\\sample_test.dart");
+		assert.equal(uriToFilePath("file:///c%3a/a%3Fb%26c%2Bd%40e/test.dart", true), "C:\\a?b&c+d@e\\test.dart");
+		assert.equal(uriToFilePath("file://c:/folder/file.dart", true), "C:\\folder\\file.dart");
+		assert.equal(uriToFilePath("file://c:/", true), "C:\\");
+		assert.equal(uriToFilePath("file://c:", true), "C:\\");
+		assert.equal(uriToFilePath("file:///c:/", true), "C:\\");
+		assert.equal(uriToFilePath("file:/c:/folder/file.dart", true), "C:\\folder\\file.dart");
+		assert.equal(uriToFilePath("/c:/folder/file.dart", true), "C:\\folder\\file.dart");
+		assert.equal(uriToFilePath("c:/folder/file.dart", true), "C:\\folder\\file.dart");
+	});
+
+	it("preserves UNC authority prefixes for WSL and network shares on Windows and POSIX", () => {
+		assert.equal(uriToFilePath("file://wsl.localhost/Ubuntu/home/user/proj/test/sample_test.dart", true), "\\\\wsl.localhost\\Ubuntu\\home\\user\\proj\\test\\sample_test.dart");
+		assert.equal(uriToFilePath("file://wsl.localhost/Ubuntu/home/user/proj/test/sample_test.dart", false), "//wsl.localhost/Ubuntu/home/user/proj/test/sample_test.dart");
+		assert.equal(uriToFilePath("file://wsl%24/Ubuntu/home/user/my%23project/sample_test.dart", true), "\\\\wsl$\\Ubuntu\\home\\user\\my#project\\sample_test.dart");
+		assert.equal(uriToFilePath("file://wsl%24/Ubuntu/home/user/my%23project/sample_test.dart", false), "//wsl$/Ubuntu/home/user/my#project/sample_test.dart");
+		assert.equal(uriToFilePath("file://server/share/my%23project/sample_test.dart", true), "\\\\server\\share\\my#project\\sample_test.dart");
+		assert.equal(uriToFilePath("file://server/share/my%23project/sample_test.dart", false), "//server/share/my#project/sample_test.dart");
+	});
+
+	it("defaults returnWindowsPath from constants.isWin", () => {
+		sb.stub(constants, "isWin").value(true);
+		assert.equal(uriToFilePath("file://wsl.localhost/Ubuntu/home/user/my%23project/sample_test.dart"), "\\\\wsl.localhost\\Ubuntu\\home\\user\\my#project\\sample_test.dart");
+
+		sb.stub(constants, "isWin").value(false);
+		assert.equal(uriToFilePath("file:///home/user/my%23project/sample_test.dart"), "/home/user/my#project/sample_test.dart");
 	});
 });

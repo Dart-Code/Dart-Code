@@ -1,6 +1,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import * as semver from "semver";
+import { URI } from "vscode-uri";
 import { executableNames, isWin } from "./constants";
 import { LogCategory } from "./enums";
 import { CustomScript, IAmDisposable, IAmDisposableAsync, Logger } from "./interfaces";
@@ -64,25 +65,35 @@ export function findFileInAncestor(files: string[], startLocation: string) {
 	return undefined;
 }
 
-/// Converts a file URI to file path without a dependency on vs.Uri.
-export function uriToFilePath(uri: string, returnWindowsPath: boolean = isWin): string {
-	let filePath = uri;
-	if (uri.startsWith("file://"))
-		filePath = decodeURI(uri.substring(7));
-	else if (uri.startsWith("file:"))
-		filePath = decodeURI(uri.substring(5)); // TODO: Does this case ever get hit? Will it be over-decoded?
+function normalizeWindowsDriveLetter(filePath: string): string {
+	return filePath.replace(/^\/?([A-Za-z]:)(?=$|[\\/])/, (_, drive: string) => drive.toUpperCase());
+}
 
-	// Windows fixup.
-	if (returnWindowsPath) {
-		filePath = filePath.replace(/\//g, "\\");
-		if (filePath.startsWith("\\"))
-			filePath = filePath.substring(1);
+/**
+ * Converts a `file:` URI to a local file path without a dependency on `vscode`,
+ * allowing callers to specify Windows or POSIX path formatting.
+ */
+export function uriToFilePath(uri: string, returnWindowsPath: boolean = isWin): string {
+	const parsed = URI.parse(uri);
+	let filePath: string;
+	if (parsed.scheme.toLowerCase() === "file") {
+		// Preserve legacy 2-slash Windows drive URIs like `file://c:/foo` (parsed with authority `c:`)
+		// even for drive roots (`file://c:/`, where `parsed.path` is `/`), while formatting real
+		// authorities (e.g. `file://wsl.localhost/Ubuntu/...`) as UNC paths.
+		if (returnWindowsPath && /^[A-Za-z]:$/.test(parsed.authority))
+			filePath = `${parsed.authority}${parsed.path}`;
+		else if (parsed.authority && parsed.path.length > 1)
+			filePath = `//${parsed.authority}${parsed.path}`;
+		else
+			filePath = parsed.path;
 	} else {
-		if (!filePath.startsWith("/"))
-			filePath = `/${filePath}`;
+		filePath = uri;
 	}
 
-	return filePath;
+	if (returnWindowsPath)
+		return normalizeWindowsDriveLetter(filePath).replace(/\//g, "\\");
+
+	return filePath.startsWith("/") ? filePath : `/${filePath}`;
 }
 
 export function isDartSdkFromFlutter(dartSdkPath: string) {
