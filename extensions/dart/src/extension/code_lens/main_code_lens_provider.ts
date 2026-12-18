@@ -3,8 +3,9 @@ import { CancellationToken, CodeLens, TextDocument } from "vscode";
 import { Outline } from "../../../../../src/shared/analysis/lsp/custom_protocol";
 import { Logger } from "../../../../../src/shared/interfaces";
 import { fsPath } from "../../../../../src/shared/utils/fs";
+import { positionsEqual } from "../../../../../src/shared/utils/positions";
 import { getTemplatedLaunchConfigs } from "../../../../../src/shared/vscode/debugger";
-import { lspToPosition, lspToRange } from "../../../../../src/shared/vscode/utils";
+import { lspToRange } from "../../../../../src/shared/vscode/utils";
 import { LspAnalyzer } from "../analysis/analyzer";
 import { isInsideFlutterProject, isTestFile } from "../utils";
 import { OutlineCodeLensProvider } from "./outline_code_lens_provider";
@@ -16,16 +17,16 @@ export class MainCodeLensProvider extends OutlineCodeLensProvider {
 
 	protected async provideOutlineCodeLenses(document: TextDocument, token: CancellationToken): Promise<CodeLens[] | undefined> {
 		// Without version numbers, the best we have to tell if an outline is likely correct or stale is
-		// if its length matches the document exactly.
+		// if its end position matches the document exactly.
 		const filename = path.basename(fsPath(document.uri));
-		const expectedLength = document.getText().length;
 		const outline = await this.analyzer.fileTracker.waitForOutline(document, token);
 		if (!outline)
 			this.logger.info(`Failed to get outline for ${filename}, so unable to provide main CodeLens`);
 		else {
-			const actualLength = document.offsetAt(lspToPosition(outline.range.end));
-			if (actualLength !== expectedLength)
-				this.logger.info(`Outline for ${filename} has length ${actualLength} but expected ${expectedLength}, so main CodeLens may be stale`);
+			// Compare positions rather than `document.offsetAt(...)`, which clamps positions past EOF.
+			const expectedEnd = document.positionAt(document.getText().length);
+			if (!positionsEqual(outline.range.end, expectedEnd))
+				this.logger.info(`Outline for ${filename} ends at ${outline.range.end.line}:${outline.range.end.character} but expected ${expectedEnd.line}:${expectedEnd.character}, so main CodeLens may be stale`);
 		}
 		if (!outline?.children?.length)
 			return;

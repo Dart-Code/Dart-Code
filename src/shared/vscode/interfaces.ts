@@ -232,6 +232,7 @@ export interface InternalExtensionApi {
 	};
 	fileTracker: {
 		getOutlineFor(uri: Uri): lsp.Outline | undefined;
+		getFlutterOutlineFor(uri: Uri): lsp.FlutterOutline | undefined;
 		waitForOutline(document: TextDocument, token?: CancellationToken): Promise<lsp.Outline | undefined>;
 		waitForOutlineWithLength(document: TextDocument, token?: CancellationToken): Promise<lsp.Outline | undefined>;
 		waitForFlutterOutlineWithLength?: (document: TextDocument, token?: CancellationToken) => Promise<lsp.FlutterOutline | undefined>;

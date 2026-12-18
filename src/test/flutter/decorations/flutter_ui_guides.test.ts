@@ -212,6 +212,60 @@ Widget build() {
 		await waitForResult(() => spy.calledWith(mainEditor, sinon.match.any), "Wait for renderGuides on mainEditor");
 	});
 
+	it("bails out without throwing when stale outline end position is past EOF after deleting lines or characters", async () => {
+		await enableUiGuides(false);
+
+		await waitForNextAnalysis(() => setTestContent(`
+import 'package:flutter/material.dart';
+
+Widget build() {
+  return Column(
+    children: [
+      Text('Top'),
+      Container(
+        child: Text('Bottom'),
+      ),
+    ],
+  );
+}
+		`.trim()));
+
+		const staleOutlineWithDeletedLines = JSON.parse(JSON.stringify(await getExpectedFlutterOutline(currentEditor().document))) as FlutterOutline;
+
+		// Delete trailing lines at EOF so the cached outline's end line and bottom widget lines are past EOF.
+		await waitForNextAnalysis(() => setTestContent(`
+import 'package:flutter/material.dart';
+
+Widget build() {
+  return Column(
+    children: [
+      Text('Top'),
+    ],
+  );
+}
+		`.trim()));
+
+		const editor = currentEditor();
+		assert.ok(staleOutlineWithDeletedLines.range.end.line >= editor.document.lineCount);
+
+		const uiGuides = privateApi.flutterUiGuideDecorations!;
+		const spy = sb.spy(uiGuides, "renderGuides");
+
+		uiGuides.buildFromOutline(editor, staleOutlineWithDeletedLines);
+		assert.equal(spy.called, false);
+
+		// Also verify out-of-bounds character offset on the last line bails out cleanly.
+		const staleOutlineWithDeletedChars = JSON.parse(JSON.stringify(await getExpectedFlutterOutline(editor.document))) as FlutterOutline;
+		const expectedEnd = editor.document.positionAt(editor.document.getText().length);
+		staleOutlineWithDeletedChars.range.end = {
+			character: expectedEnd.character + 10,
+			line: expectedEnd.line,
+		};
+
+		uiGuides.buildFromOutline(editor, staleOutlineWithDeletedChars);
+		assert.equal(spy.called, false);
+	});
+
 	it("tracks widget guide positions across edits when previewFlutterUiGuidesCustomTracking is enabled", async () => {
 		await enableUiGuides(true);
 
