@@ -120,7 +120,7 @@ async function setUrls(urls) {
 	const messageContainer = document.getElementById('messageContainer');
 	const retryButton = document.getElementById('retryButton');
 	const requestId = ++frameRequestId;
-	if (widgetPreviewFrame.src !== url || !messageContainer?.classList.contains('hidden')) {
+	if (widgetPreviewFrame.src !== url || (messageContainer && !messageContainer.classList.contains('hidden'))) {
 		await handleUrlAuth(urls.authUrls);
 		if (requestId !== frameRequestId)
 			return;
@@ -205,7 +205,7 @@ function getPageHtmlSource(initialState: WidgetPreviewInitialState, { hostToken 
 		: `showMessage(${JSON.stringify(initialState.message).replace(/</g, "\\u003c")})`;
 	const fullPageScript = `
 	${getPageScript({ hostToken, location, suppressRestore: hasMessage })}
-	window.addEventListener('load', (event) => ${initialLoadCall});
+	window.addEventListener('load', (event) => { if (frameRequestId === 0) ${initialLoadCall}; });
 	`;
 	const frameClassAttr = hasMessage ? ` class="hidden"` : "";
 	const messageHtml = location === "sideBar"
@@ -323,11 +323,13 @@ export class WidgetPreviewSidebarView extends WidgetPreviewView {
 
 class WidgetPreviewSidebarViewProvider implements vs.WebviewViewProvider {
 	protected readonly disposables: IAmDisposable[] = [];
+	private readonly webviewViewDisposables: IAmDisposable[] = [];
 	public webviewView: vs.WebviewView | undefined;
 	private hostToken = generateWebviewToken();
 	private isDisposed = false;
 	private isHtmlRendered = false;
 	private readonly disposeCompleter = new PromiseCompleter<undefined>();
+	private pendingChangedCompleter = new PromiseCompleter<undefined>();
 	private pendingUrls: Promise<WebViewUrls | undefined> | undefined;
 	private currentUrls: WebViewUrls | undefined;
 	private currentMessage: WebViewMessage | undefined;
@@ -347,16 +349,25 @@ class WidgetPreviewSidebarViewProvider implements vs.WebviewViewProvider {
 			this.setPendingUrls(previewUrls);
 	}
 
+	private notifyPendingChanged(): void {
+		const completer = this.pendingChangedCompleter;
+		this.pendingChangedCompleter = new PromiseCompleter<undefined>();
+		if (!completer.isComplete)
+			completer.resolve(undefined);
+	}
+
 	public setPendingUrls(previewUrls: Promise<WebViewUrls | undefined>): void {
 		// Prevent unhandled rejections if the passed promise rejects before resolveWebviewView awaits it.
 		void previewUrls.catch(() => undefined);
 		this.pendingUrls = previewUrls;
+		this.notifyPendingChanged();
 	}
 
 	public setUrls(urls: WebViewUrls): void {
 		this.pendingUrls = undefined;
 		this.currentUrls = urls;
 		this.currentMessage = undefined;
+		this.notifyPendingChanged();
 		if (!this.isDisposed && this.webviewView && this.isHtmlRendered)
 			void this.webviewView.webview.postMessage({ command: "setUrls", dartCodeHostToken: this.hostToken, urls });
 	}
@@ -365,6 +376,7 @@ class WidgetPreviewSidebarViewProvider implements vs.WebviewViewProvider {
 		this.pendingUrls = undefined;
 		this.currentUrls = undefined;
 		this.currentMessage = message;
+		this.notifyPendingChanged();
 		if (!this.isDisposed && this.webviewView && this.isHtmlRendered)
 			void this.webviewView.webview.postMessage({ command: "showMessage", dartCodeHostToken: this.hostToken, message });
 	}
@@ -375,15 +387,19 @@ class WidgetPreviewSidebarViewProvider implements vs.WebviewViewProvider {
 
 		this.isHtmlRendered = false;
 		if (this.webviewView !== webviewView) {
+			disposeAll(this.webviewViewDisposables);
+			if (this.webviewView)
+				this.notifyPendingChanged();
 			this.webviewView = webviewView;
-			this.disposables.push(webviewView.webview.onDidReceiveMessage((message: unknown) => {
-				if (!this.isDisposed && message && typeof message === "object" && "command" in message && message.command === "retry")
+			this.webviewViewDisposables.push(webviewView.webview.onDidReceiveMessage((message: unknown) => {
+				if (!this.isDisposed && this.webviewView === webviewView && message && typeof message === "object" && "command" in message && message.command === "retry")
 					this.onDidRetryEmitter.fire();
 			}));
-			this.disposables.push(webviewView.onDidDispose(() => {
+			this.webviewViewDisposables.push(webviewView.onDidDispose(() => {
 				if (this.webviewView === webviewView) {
 					this.webviewView = undefined;
 					this.isHtmlRendered = false;
+					disposeAll(this.webviewViewDisposables);
 				}
 			}));
 		}
@@ -402,8 +418,9 @@ class WidgetPreviewSidebarViewProvider implements vs.WebviewViewProvider {
 		try {
 			while (this.pendingUrls && !this.isDisposed && this.webviewView === webviewView && !token.isCancellationRequested) {
 				const pending = this.pendingUrls;
+				const pendingChanged = this.pendingChangedCompleter.promise;
 				try {
-					const urls = await Promise.race([pending, this.disposeCompleter.promise, abortedCompleter.promise]);
+					const urls = await Promise.race([pending, pendingChanged, this.disposeCompleter.promise, abortedCompleter.promise]);
 					if (this.isDisposed || this.webviewView !== webviewView || token.isCancellationRequested)
 						return;
 					if (this.pendingUrls === pending) {
@@ -461,6 +478,7 @@ class WidgetPreviewSidebarViewProvider implements vs.WebviewViewProvider {
 		this.isDisposed = true;
 		if (!this.disposeCompleter.isComplete)
 			this.disposeCompleter.resolve(undefined);
+		disposeAll(this.webviewViewDisposables);
 		disposeAll(this.disposables);
 	}
 }
