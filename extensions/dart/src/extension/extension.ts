@@ -229,6 +229,7 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 
 	if (!workspaceContextUnverified.sdks.dart || (workspaceContextUnverified.hasAnyFlutterProjects && !workspaceContextUnverified.sdks.flutter)) {
 		// Don't set anything else up; we can't work like this!
+		clearSessionPrivateApi();
 		sdkUtils.handleMissingSdks(workspaceContextUnverified);
 		return;
 	}
@@ -1057,6 +1058,8 @@ export async function deactivate(isRestart = false, reason: ExtensionRestartReas
 	const analyzer = maybeAnalyzer;
 	const daemon = flutterDaemon;
 	clearSessionState();
+	if (!isRestart)
+		clearSessionPrivateApi();
 
 	const loggersToDispose = [...loggers];
 	loggers.length = 0;
@@ -1089,6 +1092,27 @@ export async function deactivate(isRestart = false, reason: ExtensionRestartReas
 	}
 }
 
+const persistentPrivateApiKeys: ReadonlySet<string> = new Set<keyof InternalExtensionApi>([
+	"clearCaches",
+	"commandState",
+	"config",
+	"createHotReloadOnSaveHandler",
+	"dartCapabilities",
+	"debugSessions",
+	"envUtils",
+	"flutterCapabilities",
+	"getExperiments",
+	"getFolderToRunCommandIn",
+	"getLogHeader",
+	"getOutputChannel",
+	"getOutputChannelNames",
+	"getToolEnv",
+	"isInImplementationFileThatCanHaveTest",
+	"isInTestFileThatHasImplementation",
+	"logger",
+	"safeToolSpawn",
+]);
+
 /**
  * Clears session-scoped module state so deactivated or partial-activation instances and `FLUTTER_ROOT`
  * cannot leak across `_dart.reloadExtension` reloads or early missing-SDK exits.
@@ -1098,9 +1122,20 @@ function clearSessionState() {
 	flutterDaemon = undefined;
 	deviceManager = undefined;
 	resetToolEnv();
+}
+
+/**
+ * Clears session-scoped properties on `exportedApi[internalApiSymbol]` when deactivating permanently
+ * or returning early on missing SDKs, while preserving module-level helpers/singletons (such as
+ * `logger`, `getLogHeader`, `getToolEnv`, and `config`).
+ */
+function clearSessionPrivateApi() {
 	const internalApi = exportedApi[internalApiSymbol];
-	if (internalApi) {
-		for (const key of Object.keys(internalApi))
+	if (!internalApi)
+		return;
+
+	for (const key of Object.keys(internalApi)) {
+		if (!persistentPrivateApiKeys.has(key))
 			Reflect.deleteProperty(internalApi, key);
 	}
 }
