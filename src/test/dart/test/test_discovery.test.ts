@@ -32,6 +32,37 @@ describe("dart tests", () => {
 		checkTreeNodeResults(actualResults, expectedResults);
 	});
 
+	it("discovers tests from outline for paths containing reserved URI characters", async () => {
+		// https://github.com/Dart-Code/Dart-Code/issues/6682
+		const tempTestFolder = path.join(fsPath(helloWorldTestFolder), "my#project&1+2@3");
+		const tempTestFile = path.join(tempTestFolder, "sample_test.dart");
+		const tempTestUri = vs.Uri.file(tempTestFile);
+		defer("Cleanup test folder", () => tryDelete(tempTestFolder));
+
+		fs.mkdirSync(tempTestFolder, { recursive: true });
+		fs.writeFileSync(tempTestFile, `
+import "package:test/test.dart";
+
+void main() {
+  group("math", () {
+    test("adds two numbers", () {});
+  });
+}
+		`);
+
+		assert.equal(makeTestTextTree({ uriFilter: tempTestUri }).join("\n"), "");
+
+		await openFile(tempTestUri);
+		await waitForResult(() => makeTestTextTree({ uriFilter: tempTestUri }).join("\n").includes("adds two numbers"));
+
+		checkTreeNodeResults(makeTestTextTree({ uriFilter: tempTestUri }).join("\n"), `
+hello_world
+    test/my#project&1+2@3/sample_test.dart [0/1 passed] Unknown
+        math [0/1 passed] Unknown
+            adds two numbers Unknown
+		`);
+	});
+
 	it("matches runtime nodes only to dynamic Outline nodes of the same kind and full name", () => {
 		const model = privateApi.testModel;
 		const suitePath = path.join(path.dirname(fsPath(helloWorldTestDiscoveryFile)), "dynamic_node_matching_test.dart");
