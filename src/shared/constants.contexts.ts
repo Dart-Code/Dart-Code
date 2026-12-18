@@ -24,6 +24,7 @@ export const FLUTTER_SUPPORTS_ATTACH = "dart-code:flutterSupportsAttach";
 // Debug session related.
 export const SERVICE_EXTENSION_CONTEXT_PREFIX = "dart-code:serviceExtension.";
 export const SERVICE_CONTEXT_PREFIX = "dart-code:service.";
+export const IS_INSPECTING_WIDGET_CONTEXT = "dart-code:flutter.isInspectingWidget";
 export const HAS_LAST_DEBUG_CONFIG = "dart-code:hasLastDebugConfig";
 export const HAS_LAST_TEST_DEBUG_CONFIG = "dart-code:hasLastTestDebugConfig";
 export const isInDartDebugSessionContext = "dart-code:isInDartDebugSession";
