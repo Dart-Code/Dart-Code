@@ -122,7 +122,8 @@ export class FlutterDeviceManager implements IAmDisposable {
 			const supportedPlatforms = await this.getSupportedPlatformsForWorkspace();
 			// We need to re-check maySelectThisDevice() as the answer may have changed if
 			// another device was selected while we were awaiting (which would prevent us
-			// selecting a non-ephemeral device here).
+			// selecting a non-ephemeral device here), and skip if already selected (for
+			// example, by launchEmulator polling while this query was in flight).
 			if (this.currentDevice !== device && maySelectThisDevice() && this.isSupported(supportedPlatforms, device)) {
 				this.setCurrentDevice(device);
 			}
