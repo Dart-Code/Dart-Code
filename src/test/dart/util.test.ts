@@ -258,6 +258,31 @@ describe("resolvePaths", () => {
 	it("maps relative path with open folder for non-workspace", () => {
 		assert.equal(resolvePaths("./foo"), path.join(fsPath(helloWorldFolder), "foo"));
 	});
+
+	it("returns undefined for undefined and empty string with open folder", () => {
+		assert.equal(resolvePaths(undefined), undefined);
+		assert.equal(resolvePaths(""), undefined);
+	});
+
+	it("returns undefined for empty string with file:/// workspace file", () => {
+		sb.stub(vs.workspace, "workspaceFile").get(() => sampleWorkspaceFileUri);
+		assert.equal(resolvePaths(""), undefined);
+	});
+
+	it("returns undefined for empty string and leaves relative paths unchanged when no workspace is open", () => {
+		sb.stub(vs.workspace, "workspaceFile").get(() => undefined);
+		sb.stub(vs.workspace, "workspaceFolders").get(() => undefined);
+		assert.equal(resolvePaths(""), undefined);
+		assert.equal(resolvePaths("./foo"), "./foo");
+	});
+
+	it("expands ~/ to home directory", () => {
+		assert.equal(resolvePaths("~/foo"), path.join(os.homedir(), "foo"));
+	});
+
+	it("maps \".\" to the workspace folder", () => {
+		assert.equal(resolvePaths("."), fsPath(helloWorldFolder));
+	});
 });
 
 describe("isWSL", () => {

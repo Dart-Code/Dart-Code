@@ -562,6 +562,16 @@ describe("SdkUtils", () => {
 				revealSetting: { key: "dart.sdkPath" },
 			}));
 		});
+
+		it("does not warn when dart.sdkPath is set to an empty string", async () => {
+			await setWorkspaceConfigForTest("dart", "sdkPath", "");
+
+			const showWarningMessage = sb.stub(vs.window, "showWarningMessage").resolves();
+			const wsContext = await privateApi.sdkUtils!.scanWorkspace();
+
+			assert.ok(wsContext.sdks.dart);
+			assert.equal(showWarningMessage.called, false);
+		});
 	});
 
 	describe("handleMissingSdks & showSdkActivationFailure", () => {
