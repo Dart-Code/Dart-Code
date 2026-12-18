@@ -229,18 +229,16 @@ export async function openLogContents(logType = `txt`, logContents: string, temp
 	await workspace.openTextDocument(tempPath).then(window.showTextDocument);
 }
 
-/// Gets all excluded folders (full absolute paths) for a given workspace
-/// folder based on config.
+/**
+ * Gets all excluded folders (full absolute paths) for a given workspace
+ * folder based on config.
+ */
 export function getExcludedFolders(f: WorkspaceFolder | undefined): string[] {
 	if (!f)
 		return [];
 
-	const excludedForWorkspace = config.for(f.uri).analysisExcludedFolders;
-	if (!excludedForWorkspace || !Array.isArray(excludedForWorkspace))
-		return [];
-
 	const workspacePath = fsPath(f.uri);
-	return excludedForWorkspace.map((folder) => {
+	return config.for(f.uri).analysisExcludedFolders.map((folder) => {
 		// Handle both relative and absolute paths.
 		if (!path.isAbsolute(folder))
 			folder = path.join(workspacePath, folder);
