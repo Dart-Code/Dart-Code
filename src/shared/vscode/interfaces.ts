@@ -136,6 +136,7 @@ export interface InternalExtensionApi {
 		numProjectCreationsInProgress: number;
 	};
 	config: {
+		allowAnalytics: boolean;
 		analyzerAdditionalArgs: string[];
 		analyzerPath: string | undefined;
 		analyzerVmAdditionalArgs: string[];
@@ -144,11 +145,16 @@ export interface InternalExtensionApi {
 		customFlutterDapPath: string | undefined;
 		daemonPort: number | undefined;
 		dynamicTestTracking: boolean;
+		env: object;
+		flutterCreatePlatforms: string[] | undefined;
 		flutterHotReloadOnSave: "never" | "manual" | "manualIfDirty" | "all" | "allIfDirty";
 		flutterScreenshotPath: string | undefined;
 		flutterSdkPath: string | undefined;
 		flutterSdkPaths: string[];
-		for(uri?: Uri): { analysisExcludedFolders: string[] };
+		for(uri?: Uri): {
+			analysisExcludedFolders: string[];
+			hotReloadPatterns: string[];
+		};
 		hasExplicitShowTodosSetting: boolean;
 		hotReloadOnSave: "never" | "manual" | "manualIfDirty" | "all" | "allIfDirty";
 		previewHotReloadOnSaveWatcher: boolean;

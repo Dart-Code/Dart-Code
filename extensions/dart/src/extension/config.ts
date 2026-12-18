@@ -7,6 +7,20 @@ import { resolvePaths } from "../../../../src/shared/vscode/utils";
 import { DevToolsLocations, DevToolsLocationsWithDefault } from "./sdk/dev_tools/manager";
 import { insertWorkspaceName } from "./utils";
 
+/**
+ * Reads a setting from `config`, substituting `defaultValue` when the configured value is
+ * `null` or `undefined` (or not an array when `defaultValue` is an array), and normalizing `null`
+ * defaults to `undefined`.
+ */
+function getConfigValue<T>(config: WorkspaceConfiguration, key: string, defaultValue: T): NullAsUndefined<T> {
+	// VS Code's `config.get(key, defaultValue)` only substitutes `defaultValue` when the value is
+	// `undefined`, not when a setting is explicitly `null`.
+	let value = config.get<T>(key, defaultValue) ?? defaultValue;
+	if (Array.isArray(defaultValue) && !Array.isArray(value))
+		value = defaultValue;
+	return nullToUndefined(value);
+}
+
 class Config {
 	private config: WorkspaceConfiguration;
 
@@ -21,8 +35,7 @@ class Config {
 	}
 
 	private getConfig<T>(key: string, defaultValue: T): NullAsUndefined<T> {
-		const value = this.config.get<T>(key, defaultValue);
-		return nullToUndefined(value);
+		return getConfigValue(this.config, key, defaultValue);
 	}
 
 	private getWorkspaceConfig<T>(key: string): NullAsUndefined<T> {
@@ -271,7 +284,7 @@ export class ResourceConfig {
 	}
 
 	private getConfig<T>(key: string, defaultValue: T): NullAsUndefined<T> {
-		return nullToUndefined(this.config.get<T>(key, defaultValue));
+		return getConfigValue(this.config, key, defaultValue);
 	}
 
 	private getLogFileConfig(key: string): undefined | string {
