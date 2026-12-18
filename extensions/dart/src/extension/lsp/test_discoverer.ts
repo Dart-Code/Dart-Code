@@ -5,8 +5,8 @@ import * as vs from "vscode";
 import { Outline, OutlineParams } from "../../../../../src/shared/analysis/lsp/custom_protocol";
 import { IAmDisposable, Logger } from "../../../../../src/shared/interfaces";
 import { SuiteNode, TestModel, TestSource } from "../../../../../src/shared/test/test_model";
-import { disposeAll, uriToFilePath } from "../../../../../src/shared/utils";
-import { existsAndIsDirectorySync, forceWindowsDriveLetterToUppercase, fsPath, getRandomInt, isWithinPathOrEqual } from "../../../../../src/shared/utils/fs";
+import { disposeAll } from "../../../../../src/shared/utils";
+import { existsAndIsDirectorySync, fsPath, getRandomInt, isWithinPathOrEqual } from "../../../../../src/shared/utils/fs";
 import { OutlineVisitor } from "../../../../../src/shared/utils/outline";
 import { parseTestNameFromOutline, TestNameSegment } from "../../../../../src/shared/utils/test";
 import { getAllProjectFoldersAndExclusions, isInHiddenFolder } from "../../../../../src/shared/vscode/utils";
@@ -165,7 +165,11 @@ export class TestDiscoverer implements IAmDisposable {
 	}
 
 	private handleOutline(outline: OutlineParams) {
-		const suitePath = forceWindowsDriveLetterToUppercase(uriToFilePath(outline.uri));
+		const uri = vs.Uri.parse(outline.uri);
+		if (uri.scheme !== "file")
+			return;
+
+		const suitePath = fsPath(uri);
 
 		const existingTimeout = this.debounceTimers[suitePath];
 		if (existingTimeout)
