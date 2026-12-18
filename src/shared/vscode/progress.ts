@@ -13,7 +13,7 @@ export function withProgressIfSlow<T>(
 ): Promise<T> {
 	// Show progress until the action completes, but only start after the specified time.
 	const progressTimer = setTimeout(() => {
-		vs.window.withProgress(
+		const progress = vs.window.withProgress(
 			{
 				title: progressText,
 				location: vs.ProgressLocation.Notification,
@@ -23,6 +23,8 @@ export function withProgressIfSlow<T>(
 				return action;
 			},
 		);
+		// Rejections are already handled by the caller awaiting `withProgressIfSlow`.
+		void Promise.resolve(progress).catch(() => {});
 	}, showAfterMs);
 
 	// Don't keep anything alive.
