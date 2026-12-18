@@ -8,8 +8,8 @@ import { activateWithoutAnalysis, defer, extApi, helloWorldExampleSubFolder, hel
 
 type InspectResult = ReturnType<vs.WorkspaceConfiguration["inspect"]>;
 
-function stubDartConfig(options: { inspectResult?: InspectResult; values?: Record<string, unknown> }) {
-	const realConfig = vs.workspace.getConfiguration("dart");
+function stubDartConfig(options: { inspectResult?: InspectResult; resourceUri?: vs.Uri; values?: Record<string, unknown> }) {
+	const realConfig = vs.workspace.getConfiguration("dart", options.resourceUri);
 	const inspectStub = "inspectResult" in options
 		? sb.stub().returns(options.inspectResult)
 		: sb.stub().callsFake((section: string) => realConfig.inspect(section));
@@ -171,5 +171,54 @@ describe("Config path settings", () => {
 		values.analysisExcludedFolders = ["./"];
 		privateApi.clearCaches();
 		assert.deepStrictEqual(await extApi.workspace.findProjectFolders(), []);
+	});
+
+	it("treats null sdkPaths and flutterSdkPaths as empty arrays", () => {
+		stubDartConfig({
+			values: {
+				flutterSdkPaths: null,
+				sdkPaths: null,
+			},
+		});
+
+		assert.deepStrictEqual(privateApi.config.sdkPaths, []);
+		assert.deepStrictEqual(privateApi.config.flutterSdkPaths, []);
+	});
+
+	it("filters null entries and falls back on non-array sdkPaths and flutterSdkPaths", () => {
+		stubDartConfig({
+			values: {
+				flutterSdkPaths: [null, "./relative-sdk", ""],
+				sdkPaths: "./not-an-array",
+			},
+		});
+
+		assert.deepStrictEqual(privateApi.config.sdkPaths, []);
+		assert.deepStrictEqual(privateApi.config.flutterSdkPaths, [path.join(fsPath(helloWorldFolder), "relative-sdk")]);
+	});
+
+	it("falls back to defaults for null settings while normalizing null defaults to undefined", () => {
+		stubDartConfig({
+			resourceUri: helloWorldFolder,
+			values: {
+				allowAnalytics: null,
+				analysisExcludedFolders: null,
+				analyzerAdditionalArgs: null,
+				env: null,
+				flutterCreatePlatforms: null,
+				hotReloadPatterns: null,
+				sdkPath: null,
+			},
+		});
+
+		assert.equal(privateApi.config.allowAnalytics, true);
+		assert.deepStrictEqual(privateApi.config.analyzerAdditionalArgs, []);
+		assert.deepStrictEqual(privateApi.config.env, {});
+		assert.equal(privateApi.config.flutterCreatePlatforms, undefined);
+		assert.equal(privateApi.config.sdkPath, undefined);
+
+		const resourceConfig = privateApi.config.for(helloWorldFolder);
+		assert.deepStrictEqual(resourceConfig.analysisExcludedFolders, []);
+		assert.deepStrictEqual(resourceConfig.hotReloadPatterns, []);
 	});
 });
