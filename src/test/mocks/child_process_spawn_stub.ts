@@ -19,6 +19,7 @@ export interface SpawnedProcessCall {
 
 export interface FakeSpawnResult {
 	exitCode?: number;
+	signal?: NodeJS.Signals;
 	stdout?: string;
 	stderr?: string;
 	error?: Error;
@@ -149,6 +150,12 @@ export class ChildProcessSpawnStub {
 				proc.stdout.emit("data", Buffer.from(res.stdout));
 			if (res.stderr)
 				proc.stderr.emit("data", Buffer.from(res.stderr));
+			if (res.signal) {
+				proc.signalCode = res.signal;
+				proc.emit("exit", null, res.signal);
+				proc.emit("close", null, res.signal);
+				return;
+			}
 			const exitCode = res.exitCode ?? 0;
 			proc.exitCode = exitCode;
 			proc.emit("exit", exitCode, null);
@@ -230,6 +237,17 @@ export class ChildProcessSpawnStub {
 			(bin, args) => ChildProcessSpawnStub.isExecutable(bin, executableNames.flutter) && ChildProcessSpawnStub.includesArg(args, "doctor"),
 			options,
 		);
+	}
+
+	/** Fakes Flutter's `bin/dart --version` wrapper invocations. */
+	static flutterDartVersion(onRun?: () => void, options?: FakeSpawnResult) {
+		return new ChildProcessSpawnStub((bin, args) => {
+			if (ChildProcessSpawnStub.isExecutable(bin, path.join("bin", executableNames.flutterDart)) && ChildProcessSpawnStub.includesArg(args, "--version")) {
+				onRun?.();
+				return true;
+			}
+			return false;
+		}, options);
 	}
 
 	static flutterHelp(onRun?: () => void) {

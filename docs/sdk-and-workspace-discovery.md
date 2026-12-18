@@ -4,7 +4,7 @@ This document explains how Dart-Code scans workspace folders, classifies workspa
 
 > **Key Implementing Files:**
 > - **[`extensions/dart/src/extension/sdk/utils.ts`](../extensions/dart/src/extension/sdk/utils.ts)**: Workspace scanning, SDK search precedence, symlink/init-script resolution, custom SDK commands, and missing-SDK prompts.
-> - **[`extensions/dart/src/extension/sdk/flutter.ts`](../extensions/dart/src/extension/sdk/flutter.ts)**: Flutter SDK initialization (`flutter --help`).
+> - **[`extensions/dart/src/extension/sdk/flutter.ts`](../extensions/dart/src/extension/sdk/flutter.ts)**: Flutter SDK initialization (`bin/dart --version` fast path with `flutter --help` fallback).
 > - **[`src/shared/utils/fs.ts`](../src/shared/utils/fs.ts)**: Project traversal, Flutter `pubspec.yaml`/repo detection, `.dart_tool/package_config.json` extraction, and SDK version reading.
 > - **[`src/shared/vscode/utils.ts`](../src/shared/vscode/utils.ts)**: Project folder caching, `analysis_options.yaml` exclusions, and path resolution.
 > - **[`src/shared/utils/workspace.ts`](../src/shared/utils/workspace.ts)** and **[`src/shared/workspace.ts`](../src/shared/workspace.ts)**: Special workspace overrides (Dart SDK repo, Bazel, Fuchsia) and `WorkspaceContext` model.
@@ -94,9 +94,10 @@ Dart SDK candidates are searched in order:
 
 ## 4. Flutter and Snap Initialization Ordering
 
-Running `flutter --suppress-analytics --help` downloads or refreshes Flutter's `bin/cache/dart-sdk` and artifacts on fresh installs or channel switches. Dart-Code runs this **before** searching for the Dart SDK and spawning tools so it neither misses `bin/cache/dart-sdk` nor launches tools while Flutter overwrites it:
+Initializing the Flutter SDK downloads or refreshes Flutter's `bin/cache/dart-sdk` and artifacts on fresh installs or channel switches. Dart-Code runs this **before** searching for the Dart SDK and spawning tools so it neither misses `bin/cache/dart-sdk` nor launches tools while Flutter overwrites it:
 
-- **Progress and failures**: Long runs show a cancellable progress notification logged to the `flutter initialization` output channel; failures or cancellations reveal the channel, show an error notification, and continue activation rather than hanging.
+- **Fast path and fallback**: For standard Flutter SDKs that provide `bin/dart` (`bin/dart.bat` on Windows) and already have a readable Flutter version file (`bin/cache/flutter.version.json` or `version`), Dart-Code runs `bin/dart --version` instead of `flutter --suppress-analytics --help`. Both wrappers execute Flutter's shared cache/Dart SDK update step, but `bin/dart --version` avoids loading the large `flutter_tools` snapshot on every startup. Because Flutter's wrapper deletes version metadata when invalidating the cache while only `flutter` regenerates `bin/cache/flutter.version.json`, Dart-Code falls back to `flutter --suppress-analytics --help` whenever no valid Flutter version file exists before or after `bin/dart --version` (as well as for custom package-manager init scripts or older SDKs without `bin/dart`).
+- **Progress and failures**: Long runs show a cancellable progress notification logged to the `flutter initialization` output channel; non-zero exits, spawn errors, signal terminations, or cancellations skip any fallback command, reveal the channel, show an error notification, and continue activation rather than hanging.
 - **Checkpoints**: (1) If Flutter lookup found no real SDK but saw a package-manager init script (e.g., an uninitialized Flutter Snap), initialize that script and re-search; (2) in Flutter workspaces (unless skipped by workspace config), initialize the matched Flutter SDK before searching for Dart; (3) if no Dart SDK matched after searching, a Flutter SDK exists, and initialization has neither run nor been skipped by workspace config, initialize Flutter and re-check `<flutterSdk>/bin/cache/dart-sdk` (supporting empty-workspace commands like `Flutter: Create New Project`).
 
 ---
