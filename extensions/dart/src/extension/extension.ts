@@ -98,7 +98,7 @@ import { handleNewProjects, showUserPrompts as showUserPromptsImpl } from "./use
 import * as util from "./utils";
 import { promptToReloadExtension } from "./utils";
 import { addToLogHeader, clearLogHeader, getExtensionLogPath, getLogHeader } from "./utils/log";
-import { getToolEnv, safeToolSpawn, setFlutterRoot, setupToolEnv } from "./utils/processes";
+import { getToolEnv, resetToolEnv, safeToolSpawn, setFlutterRoot, setupToolEnv } from "./utils/processes";
 import { getFolderToRunCommandIn, getProjectSelection } from "./utils/vscode/projects";
 import { FlutterPostMessageSidebar } from "./views/devtools/legacy_post_message_sidebar/sidebar";
 import { PropertyEditor } from "./views/devtools/property_editor";
@@ -152,6 +152,7 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 	// Clear any caches, for example projects that we detected. We might be reloading because
 	// a Flutter project was added to a Dart-only workspace.
 	clearCaches();
+	clearSessionState();
 
 	void vs.commands.executeCommand("setContext", IS_RUNNING_LOCALLY_CONTEXT, isRunningLocally);
 	buildLogHeaders();
@@ -1087,12 +1088,16 @@ export async function deactivate(isRestart = false, reason: ExtensionRestartReas
 
 	extensionApiModel.clear();
 
+	const analyzer = maybeAnalyzer;
+	const daemon = flutterDaemon;
+	clearSessionState();
+
 	const loggersToDispose = [...loggers];
 	loggers.length = 0;
 	await Promise.allSettled([
 		tryCleanup(() => setCommandVisiblity(false)),
-		tryCleanup(() => maybeAnalyzer?.dispose()),
-		tryCleanup(() => flutterDaemon?.shutdown()),
+		tryCleanup(() => analyzer?.dispose()),
+		tryCleanup(() => daemon?.shutdown()),
 		tryCleanup(() => vs.commands.executeCommand("setContext", FLUTTER_SUPPORTS_ATTACH, false)),
 		...loggersToDispose.map((l) => tryCleanup(() => l.dispose())),
 	]);
@@ -1116,6 +1121,22 @@ export async function deactivate(isRestart = false, reason: ExtensionRestartReas
 	} else {
 		logger.info(`Restarting...`);
 		await new Promise((resolve) => setTimeout(resolve, 300));
+	}
+}
+
+/**
+ * Clears session-scoped module state so deactivated or partial-activation instances and `FLUTTER_ROOT`
+ * cannot leak across `_dart.reloadExtension` reloads or early missing-SDK exits.
+ */
+function clearSessionState() {
+	maybeAnalyzer = undefined;
+	flutterDaemon = undefined;
+	deviceManager = undefined;
+	resetToolEnv();
+	const internalApi = exportedApi[internalApiSymbol];
+	if (internalApi) {
+		for (const key of Object.keys(internalApi))
+			Reflect.deleteProperty(internalApi, key);
 	}
 }
 
