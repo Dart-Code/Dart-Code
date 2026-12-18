@@ -300,12 +300,11 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 			delete debugConfig.programQuery;
 		}
 
-		// Preserve the default name and resolved target paths (including any reattached
-		// programQuery) on the pre-setup snapshot so reruns target the same entry point/cwd
-		// even if the active editor changes, while keeping internal additionalTestPaths for
-		// suite flagging before stripping internal-only properties from the launched config.
-		if (!rerunDebugConfig.name)
-			rerunDebugConfig.name = isFlutter ? "Flutter" : "Dart";
+		// Preserve resolved `program` (including any reattached `programQuery`) and `cwd`
+		// on the pre-setup snapshot: when omitted, `configureProgramAndCwd` infers them from
+		// the active editor, so leaving them unset would rerun whatever file/project is open
+		// later instead of the original session. Internal `additionalTestPaths` is also kept
+		// on the snapshot for suite flagging before being stripped from the launched config.
 		if (debugConfig.program)
 			rerunDebugConfig.program = debugConfig.program;
 		if (debugConfig.cwd)
