@@ -533,6 +533,9 @@ export class VsCodeTestController implements TestEventListener, IAmDisposable {
 	private getOrCreateTestRun(sessionID: string) {
 		let run = this.testRuns[sessionID]?.run;
 		if (!run) {
+			// Associate coverage sessions with coverageProfile so VS Code calls loadDetailedCoverage().
+			// Note: with include left undefined, clicking Rerun inside Test Results on this entry
+			// targets all tests with the coverage profile rather than just the original session's tests.
 			const profile = this.coverageSessionIDs.has(sessionID) ? this.coverageProfile : undefined;
 			const request = new vs.TestRunRequest(undefined, undefined, profile, undefined, false);
 			run = this.controller.createTestRun(request, undefined, true);
