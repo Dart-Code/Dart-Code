@@ -666,7 +666,14 @@ describe("device_manager", () => {
 		await dm.selectDevice({ device: customEmulator, label: customEmulator.name });
 		assert.equal(launchCustomEmulatorStub.calledOnceWithExactly(customEmulator), true);
 
-		// 4. platform-enabler when enablePlatformType returns false
+		// 4. custom-emulator failure returns false and resets rememberNextAddedDevice.
+		launchCustomEmulatorStub.resolves(false);
+		assert.equal(await dm.selectDevice({ device: customEmulator, label: customEmulator.name }), false);
+		await daemon.disconnect(physicalAndroidMobile);
+		await daemon.connect(physicalAndroidMobile, true);
+		assert.equal(privateApi.context.workspaceState.lastFlutterDeviceId, emulatedAndroidMobile.id);
+
+		// 5. platform-enabler when enablePlatformType returns false
 		sb.stub(dm, "enablePlatformType").resolves(false);
 		const enablerRes = await dm.selectDevice({
 			device: { type: "platform-enabler", platformType: "linux", projectRoot: "/proj" },
@@ -956,6 +963,90 @@ describe("device_manager", () => {
 		assert.equal(launchCustomEmuStub.calledOnceWithExactly(customEmulator), true);
 	});
 
+	const createFakeProc = (exitCode: number | null = null) => Object.assign(new EventEmitter(), {
+		exitCode,
+		pid: 12345,
+		stderr: new EventEmitter(),
+		stdout: new EventEmitter(),
+	}) as unknown as SpawnedProcess;
+
+	it("promptForAndLaunchEmulator clears currentDevice and waits for custom emulator failure or new device connection", async () => {
+		const clock = sb.useFakeTimers({ toFake: ["setTimeout"] });
+		defer("Restore fake timers", () => clock.restore());
+
+		const safeSpawnStub = sb.stub(processes, "safeSpawn");
+		const showErrorStub = sb.stub(vs.window, "showErrorMessage").resolves(undefined);
+		const customItem: PickableDevice = {
+			device: customEmulator,
+			label: customEmulator.name,
+		};
+		sb.stub(dm, "getPickableEmulators").resolves([customItem]);
+		sb.stub(vs.window, "showQuickPick").resolves(customItem);
+
+		// Ensure both web and android are supported before the 10s platform cache is populated.
+		daemon.enablePlatform("web");
+		daemon.enablePlatform("android");
+		dm.shortCacheForSupportedPlatforms = undefined;
+
+		// Select an unrelated device first (and make it the remembered device).
+		await daemon.connect(webChrome, true);
+		await dm.selectDeviceById(webChrome.id);
+		assert.deepStrictEqual(dm.currentDevice, webChrome);
+		assert.equal(privateApi.context.workspaceState.lastFlutterDeviceId, webChrome.id);
+
+		// 1. Custom emulator fails with exit code 1 after 1500ms: must not return early on the first 500ms poll.
+		const failingProc = createFakeProc(null);
+		safeSpawnStub.onFirstCall().returns(failingProc);
+
+		let failPromiseSettled = false;
+		const failPromise = dm.promptForAndLaunchEmulator(false).then((res) => {
+			failPromiseSettled = true;
+			return res;
+		});
+
+		// Advance past microtasks and the first 500ms poll: currentDevice is cleared and launch is still waiting.
+		await clock.tickAsync(500);
+		assert.equal(safeSpawnStub.calledOnce, true);
+		assert.equal(dm.currentDevice, undefined);
+		assert.equal(dm.statusBarItem.text, "Launching emulator...");
+		assert.equal(failPromiseSettled, false);
+
+		// Still waiting after the 1000ms poll.
+		await clock.tickAsync(500);
+		assert.equal(failPromiseSettled, false);
+
+		// Exit with code 1 before the 1500ms poll.
+		Object.assign(failingProc, { exitCode: 1 });
+		await clock.tickAsync(500);
+		assert.equal(await failPromise, false);
+		assert.equal(dm.currentDevice, undefined);
+		assert.equal(dm.statusBarItem.text, "No Device");
+		assert.equal(showErrorStub.calledOnce, true);
+		assert.equal((showErrorStub.firstCall.args[0] as string).includes("Exit code 1"), true);
+
+		// A failed launch should not keep rememberNextAddedDevice enabled for later unrelated devices.
+		await daemon.connect(physicalAndroidMobile, true);
+		assert.equal(privateApi.context.workspaceState.lastFlutterDeviceId, webChrome.id);
+
+		// 2. Custom emulator connects a new device while an unrelated remembered device was previously selected.
+		await dm.selectDeviceById(webChrome.id);
+		assert.deepStrictEqual(dm.currentDevice, webChrome);
+
+		const succeedingProc = createFakeProc(null);
+		safeSpawnStub.onSecondCall().returns(succeedingProc);
+
+		const successPromise = dm.promptForAndLaunchEmulator(false);
+		await clock.tickAsync(500);
+		assert.equal(safeSpawnStub.calledTwice, true);
+		assert.equal(dm.currentDevice, undefined);
+
+		await daemon.connect(emulatedAndroidMobile, true);
+		await clock.tickAsync(500 + 1000);
+		assert.equal(await successPromise, true);
+		assert.deepStrictEqual(dm.currentDevice, emulatedAndroidMobile);
+		assert.equal(privateApi.context.workspaceState.lastFlutterDeviceId, emulatedAndroidMobile.id);
+	});
+
 	it("createEmulator launches created emulator on success and shows error on failure", async () => {
 		const createStub = sb.stub(daemon, "createEmulator");
 		const launchStub = sb.stub(dm, "launchEmulator").resolves(true);
@@ -1014,13 +1105,6 @@ describe("device_manager", () => {
 		const clock = sb.useFakeTimers({ toFake: ["setTimeout"] });
 		defer("Restore fake timers", () => clock.restore());
 
-		const createFakeProc = (exitCode: number | null = null) => Object.assign(new EventEmitter(), {
-			exitCode,
-			pid: 12345,
-			stderr: new EventEmitter(),
-			stdout: new EventEmitter(),
-		}) as unknown as SpawnedProcess;
-
 		const safeSpawnStub = sb.stub(processes, "safeSpawn");
 		const showErrorStub = sb.stub(vs.window, "showErrorMessage").resolves(undefined);
 
@@ -1049,6 +1133,20 @@ describe("device_manager", () => {
 		const resTimeout = await timeoutPromise;
 		assert.equal(resTimeout, false);
 		assert.equal((showErrorStub.secondCall.args[0] as string).includes("Emulator didn't connect within 60 seconds"), true);
+
+		// 4. Direct call while another device is already selected clears currentDevice and still detects exit errors.
+		await daemon.connect(webChrome, true);
+		await dm.selectDeviceById(webChrome.id);
+		assert.deepStrictEqual(dm.currentDevice, webChrome);
+		const directFailProc = createFakeProc(null);
+		safeSpawnStub.onCall(3).returns(directFailProc);
+		const directFailPromise = dm.launchCustomEmulator(customEmulator);
+		await clock.tickAsync(500);
+		assert.equal(dm.currentDevice, undefined);
+		Object.assign(directFailProc, { exitCode: 7 });
+		await clock.tickAsync(500);
+		assert.equal(await directFailPromise, false);
+		assert.equal((showErrorStub.thirdCall.args[0] as string).includes("Exit code 7"), true);
 	});
 });
 
