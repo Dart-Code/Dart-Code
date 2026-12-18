@@ -110,7 +110,7 @@ export class FlutterWidgetPreviewServer extends StdIOService<UnknownNotification
 
 	protected override handleClose(code: number | null, signal: NodeJS.Signals | null) {
 		super.handleClose(code, signal);
-		// Guard against close paths where no "exit" event settled previewUrl.
+		// Defense-in-depth in case a close path ever runs after processExited without settling previewUrl.
 		this.rejectOrResolvePreviewUrl(new Error(`Widget Preview server process closed unexpectedly (${code}, ${signal})`));
 	}
 }
