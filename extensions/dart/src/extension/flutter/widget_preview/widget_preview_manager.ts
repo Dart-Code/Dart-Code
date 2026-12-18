@@ -23,7 +23,7 @@ export class FlutterWidgetPreviewManager implements IAmDisposable {
 		private readonly logger: Logger,
 		readonly flutterSdkPath: string,
 		private readonly dtdUri: Promise<string | undefined> | undefined,
-		private readonly devtoolsServerUri: Promise<string | undefined> | undefined,
+		private readonly getDevToolsServerUri: () => Promise<string | undefined> | undefined,
 		readonly tempWorkingDirectory: string,
 		private readonly location: "sidebar" | "beside",
 		private readonly behavior: "startEagerly" | "startLazily",
@@ -60,12 +60,13 @@ export class FlutterWidgetPreviewManager implements IAmDisposable {
 		if (this.isDisposed || this.server)
 			return;
 
-		// Start the preview server.
+		// Start the preview server. Read the current DevTools URL promise on each start so retries
+		// don't reuse a stale rejected promise from activation.
 		const server = new FlutterWidgetPreviewServer(
 			this.logger,
 			this.flutterSdkPath,
 			this.dtdUri,
-			this.devtoolsServerUri,
+			this.getDevToolsServerUri(),
 			this.tempWorkingDirectory,
 		);
 		// Attach a no-op rejection handler so failures don't trigger unhandled rejections before
@@ -93,7 +94,9 @@ export class FlutterWidgetPreviewManager implements IAmDisposable {
 	 */
 	private async resolvePreviewUrls(server: FlutterWidgetPreviewServer): Promise<WebViewUrls | undefined> {
 		try {
-			const dtdUri = await this.dtdUri;
+			// Swallow rejections here because FlutterWidgetPreviewServer already logs DTD failures
+			// and starts without --dtd-url.
+			const dtdUri = await server.dtdUri?.catch(() => undefined);
 			if (this.isDisposed || this.server !== server)
 				return undefined;
 

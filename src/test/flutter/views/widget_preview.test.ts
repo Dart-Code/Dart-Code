@@ -10,7 +10,13 @@ describe("Flutter Widget Preview manager", () => {
 	/**
 	 * Stubs command registration and creates a `FlutterWidgetPreviewManager` for testing.
 	 */
-	function createManager(options: { location: "sidebar" | "beside"; behavior?: "startEagerly" | "startLazily" }) {
+	function createManager(options: {
+		location: "sidebar" | "beside";
+		behavior?: "startEagerly" | "startLazily";
+		dtdUri?: Promise<string | undefined>;
+		devtoolsServerUri?: Promise<string | undefined>;
+		getDevToolsServerUri?: () => Promise<string | undefined> | undefined;
+	}) {
 		const createWidgetPreviewManagerForTest = privateApi.createWidgetPreviewManagerForTest;
 		assert.ok(createWidgetPreviewManagerForTest, "Expected createWidgetPreviewManagerForTest to be defined");
 
@@ -24,8 +30,9 @@ describe("Flutter Widget Preview manager", () => {
 
 		const manager = createWidgetPreviewManagerForTest({
 			behavior: options.behavior ?? "startLazily",
-			devtoolsServerUri: Promise.resolve(undefined),
-			dtdUri: Promise.resolve(undefined),
+			devtoolsServerUri: options.getDevToolsServerUri ? undefined : (options.devtoolsServerUri ?? Promise.resolve(undefined)),
+			dtdUri: options.dtdUri ?? Promise.resolve(undefined),
+			getDevToolsServerUri: options.getDevToolsServerUri,
 			location: options.location,
 		});
 		defer("Dispose Widget Preview manager", () => manager.dispose());
@@ -419,5 +426,143 @@ describe("Flutter Widget Preview manager", () => {
 
 		assert.equal(withProgress.called, false);
 		assert.ok(sidebar.html.includes("http://127.0.0.1:9123/"));
+	});
+
+	/** Collects any unhandled promise rejections emitted during a test. */
+	function trackUnhandledRejections(): unknown[] {
+		const rejections: unknown[] = [];
+		const handler = (reason: unknown) => rejections.push(reason);
+		process.on("unhandledRejection", handler);
+		defer("Remove unhandledRejection listener", () => process.off("unhandledRejection", handler));
+		return rejections;
+	}
+
+	it("starts without --devtools-server-address when devToolsServerUri rejects and avoids unhandled rejections", async () => {
+		const rejections = trackUnhandledRejections();
+		const spawn = ChildProcessSpawnStub.flutterWidgetPreview({ manual: true });
+		const createWebviewPanel = sb.spy(vs.window, "createWebviewPanel");
+		const showWarningMessage = sb.stub(vs.window, "showWarningMessage").resolves(undefined);
+		const errorSpy = sb.spy(privateApi.logger, "error");
+		const devtoolsCompleter = new PromiseCompleter<string | undefined>();
+
+		const { triggerShowPreview } = createManager({
+			devtoolsServerUri: devtoolsCompleter.promise,
+			dtdUri: Promise.resolve("ws://127.0.0.1:8123/"),
+			location: "beside",
+		});
+
+		const showPromise = triggerShowPreview();
+		devtoolsCompleter.reject(new Error("Dart DevTools exited with code 1."));
+		await waitForResult(() => spawn.processes.length === 1, "Expected Widget Preview server to spawn after DevTools failure");
+
+		const args = spawn.calls[0].args ?? [];
+		assert.ok(args.includes("--dtd-url"));
+		assert.ok(args.includes("ws://127.0.0.1:8123/"));
+		assert.equal(args.includes("--devtools-server-address"), false);
+		assert.equal(
+			errorSpy.getCalls().some((call) => String(call.args[0]).includes("Failed to get DevTools server address") && String(call.args[0]).includes("Dart DevTools exited with code 1.")),
+			true,
+		);
+
+		emitWidgetPreviewStarted(spawn.processes[0]);
+		await showPromise;
+
+		assert.equal(createWebviewPanel.callCount, 1);
+		await waitForResult(() => findWidgetPreviewTabs().length === 1, "Expected Widget Preview tab to open");
+		assert.equal(showWarningMessage.called, false);
+		assert.deepStrictEqual(rejections, []);
+	});
+
+	it("starts without --dtd-url when dtdUri rejects and still passes DevTools address", async () => {
+		const rejections = trackUnhandledRejections();
+		const spawn = ChildProcessSpawnStub.flutterWidgetPreview({ manual: true });
+		const createWebviewPanel = sb.spy(vs.window, "createWebviewPanel");
+		const showWarningMessage = sb.stub(vs.window, "showWarningMessage").resolves(undefined);
+		const errorSpy = sb.spy(privateApi.logger, "error");
+		const dtdCompleter = new PromiseCompleter<string | undefined>();
+
+		const { triggerShowPreview } = createManager({
+			devtoolsServerUri: Promise.resolve("http://127.0.0.1:9100/"),
+			dtdUri: dtdCompleter.promise,
+			location: "beside",
+		});
+
+		const showPromise = triggerShowPreview();
+		dtdCompleter.reject(new Error("DTD failed to start"));
+		await waitForResult(() => spawn.processes.length === 1, "Expected Widget Preview server to spawn after DTD failure");
+
+		const args = spawn.calls[0].args ?? [];
+		assert.equal(args.includes("--dtd-url"), false);
+		assert.ok(args.includes("--devtools-server-address"));
+		assert.ok(args.includes("http://127.0.0.1:9100/"));
+		assert.equal(
+			errorSpy.getCalls().some((call) => String(call.args[0]).includes("Failed to get DTD URI") && String(call.args[0]).includes("DTD failed to start")),
+			true,
+		);
+
+		emitWidgetPreviewStarted(spawn.processes[0]);
+		await showPromise;
+
+		assert.equal(createWebviewPanel.callCount, 1);
+		await waitForResult(() => findWidgetPreviewTabs().length === 1, "Expected Widget Preview tab to open");
+		assert.equal(showWarningMessage.called, false);
+		assert.deepStrictEqual(rejections, []);
+	});
+
+	it("does not emit unhandled rejections or spawn when disposed before devToolsServerUri rejects", async () => {
+		const rejections = trackUnhandledRejections();
+		const spawn = ChildProcessSpawnStub.flutterWidgetPreview({ manual: true });
+		const errorSpy = sb.spy(privateApi.logger, "error");
+		const devtoolsCompleter = new PromiseCompleter<string | undefined>();
+
+		const { manager, triggerShowPreview } = createManager({
+			devtoolsServerUri: devtoolsCompleter.promise,
+			location: "beside",
+		});
+
+		const showPromise = triggerShowPreview();
+		manager.dispose();
+		devtoolsCompleter.reject(new Error("Late DevTools failure"));
+		await showPromise;
+		await new Promise((resolve) => setImmediate(resolve));
+
+		assert.equal(spawn.calls.length, 0);
+		assert.equal(
+			errorSpy.getCalls().some((call) => String(call.args[0]).includes("Failed to get DevTools server address")),
+			false,
+		);
+		assert.deepStrictEqual(rejections, []);
+	});
+
+	it("reads a fresh DevTools server URI promise when retrying startup", async () => {
+		const rejections = trackUnhandledRejections();
+		const spawn = ChildProcessSpawnStub.flutterWidgetPreview({ manual: true });
+		sb.stub(vs.window, "showWarningMessage").resolves(undefined);
+		let currentDevToolsUrl: Promise<string | undefined> | undefined = Promise.reject(new Error("Initial DevTools failure"));
+
+		const { triggerShowPreview } = createManager({
+			getDevToolsServerUri: () => currentDevToolsUrl,
+			location: "beside",
+		});
+
+		// First attempt fails after spawning without --devtools-server-address.
+		const firstShow = triggerShowPreview();
+		await waitForResult(() => spawn.processes.length === 1, "Expected first Widget Preview server to spawn");
+		assert.equal((spawn.calls[0].args ?? []).includes("--devtools-server-address"), false);
+		spawn.processes[0].emit("exit", 65, null);
+		spawn.processes[0].emit("close", 65, null);
+		await firstShow;
+
+		// Retry picks up the newly started DevTools server address.
+		currentDevToolsUrl = Promise.resolve("http://127.0.0.1:9200/");
+		const secondShow = triggerShowPreview();
+		await waitForResult(() => spawn.processes.length === 2, "Expected retry to spawn second Widget Preview server");
+		const retryArgs = spawn.calls[1].args ?? [];
+		assert.ok(retryArgs.includes("--devtools-server-address"));
+		assert.ok(retryArgs.includes("http://127.0.0.1:9200/"));
+
+		emitWidgetPreviewStarted(spawn.processes[1]);
+		await secondShow;
+		assert.deepStrictEqual(rejections, []);
 	});
 });
