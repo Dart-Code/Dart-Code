@@ -376,6 +376,9 @@ describe("uriToFilePath", () => {
 		assert.equal(uriToFilePath("file:///c%3A/my%23project/test/sample_test.dart", true), "C:\\my#project\\test\\sample_test.dart");
 		assert.equal(uriToFilePath("file:///c%3a/a%3Fb%26c%2Bd%40e/test.dart", true), "C:\\a?b&c+d@e\\test.dart");
 		assert.equal(uriToFilePath("file://c:/folder/file.dart", true), "C:\\folder\\file.dart");
+		assert.equal(uriToFilePath("file://c:/", true), "C:\\");
+		assert.equal(uriToFilePath("file://c:", true), "C:\\");
+		assert.equal(uriToFilePath("file:///c:/", true), "C:\\");
 		assert.equal(uriToFilePath("file:/c:/folder/file.dart", true), "C:\\folder\\file.dart");
 		assert.equal(uriToFilePath("/c:/folder/file.dart", true), "C:\\folder\\file.dart");
 		assert.equal(uriToFilePath("c:/folder/file.dart", true), "C:\\folder\\file.dart");

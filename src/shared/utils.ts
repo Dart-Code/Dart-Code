@@ -77,15 +77,15 @@ export function uriToFilePath(uri: string, returnWindowsPath: boolean = isWin): 
 	const parsed = URI.parse(uri);
 	let filePath: string;
 	if (parsed.scheme.toLowerCase() === "file") {
-		if (parsed.authority && parsed.path.length > 1) {
-			// Preserve legacy 2-slash Windows drive URIs like `file://c:/foo` (parsed with authority `c:`),
-			// while formatting real authorities (e.g. `file://wsl.localhost/Ubuntu/...`) as UNC paths.
-			filePath = returnWindowsPath && /^[A-Za-z]:$/.test(parsed.authority)
-				? `${parsed.authority}${parsed.path}`
-				: `//${parsed.authority}${parsed.path}`;
-		} else {
+		// Preserve legacy 2-slash Windows drive URIs like `file://c:/foo` (parsed with authority `c:`)
+		// even for drive roots (`file://c:/`, where `parsed.path` is `/`), while formatting real
+		// authorities (e.g. `file://wsl.localhost/Ubuntu/...`) as UNC paths.
+		if (returnWindowsPath && /^[A-Za-z]:$/.test(parsed.authority))
+			filePath = `${parsed.authority}${parsed.path}`;
+		else if (parsed.authority && parsed.path.length > 1)
+			filePath = `//${parsed.authority}${parsed.path}`;
+		else
 			filePath = parsed.path;
-		}
 	} else {
 		filePath = uri;
 	}
