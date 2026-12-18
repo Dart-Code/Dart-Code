@@ -10,37 +10,180 @@ import { RunProcessResult } from "../../../shared/processes";
 import { fsPath } from "../../../shared/utils/fs";
 import { PickableSetting } from "../../../shared/vscode/input";
 import { startFakeDebugSession } from "../../debug_helpers";
-import { activate, flutterHelloWorldFolder, getRandomTempFolder, privateApi, sb, setConfigForTest, stubCreateInputBoxActions, stubCreateQuickPickActions } from "../../helpers";
+import { activate, defer, flutterHelloWorldFolder, getRandomTempFolder, privateApi, sb, setConfigForTest, stubCreateInputBoxActions, stubCreateQuickPickActions, tryDelete } from "../../helpers";
 
 describe("flutter commands", () => {
 	before("activate", () => activate());
 
-	it("flutterScreenshot uses the configured output folder and active debug session", async () => {
-		const screenshotFolder = getRandomTempFolder();
-		const runFlutterInFolder = sb.stub(privateApi.flutterCommands, "runFlutterInFolder").resolves(undefined);
-		const session = startFakeDebugSession({ debuggerType: DebuggerType.Flutter, name: "Fake Debug Session (flutter command tests)" });
-		session.configuration.cwd = fsPath(flutterHelloWorldFolder);
-		session.configuration.deviceId = "emulator-5554";
+	describe("flutterScreenshot", () => {
+		beforeEach(() => {
+			privateApi.flutterCommands.flutterScreenshotPath = undefined;
+			defer("reset flutterScreenshotPath", () => {
+				privateApi.flutterCommands.flutterScreenshotPath = undefined;
+			});
+		});
 
-		await setConfigForTest("dart", "flutterScreenshotPath", screenshotFolder);
-		sb.stub(vs.debug, "activeDebugSession").value(session);
-		const showInformationMessage = sb.stub(vs.window, "showInformationMessage").resolves(undefined);
-		const showOpenDialog = sb.stub(vs.window, "showOpenDialog");
+		function createActiveFlutterDebugSession() {
+			const session = startFakeDebugSession({ debuggerType: DebuggerType.Flutter, name: "Fake Debug Session (flutter command tests)" });
+			session.configuration.cwd = fsPath(flutterHelloWorldFolder);
+			session.configuration.deviceId = "emulator-5554";
+			sb.stub(vs.debug, "activeDebugSession").value(session);
+			return session;
+		}
 
-		await vs.commands.executeCommand("flutter.screenshot");
+		it("uses the configured output folder and active debug session", async () => {
+			const screenshotFolder = getRandomTempFolder();
+			defer("delete screenshot folder", () => tryDelete(screenshotFolder));
+			const runFlutterInFolder = sb.stub(privateApi.flutterCommands, "runFlutterInFolder").resolves(undefined);
+			createActiveFlutterDebugSession();
 
-		assert.ok(showOpenDialog.notCalled);
-		assert.ok(runFlutterInFolder.calledOnce);
-		assert.equal(runFlutterInFolder.firstCall.args[0], fsPath(flutterHelloWorldFolder));
-		assert.deepEqual(runFlutterInFolder.firstCall.args[1], [
-			"screenshot",
-			"-d",
-			"emulator-5554",
-			"-o",
-			path.join(screenshotFolder, "flutter_1.png"),
-		]);
-		assert.equal(runFlutterInFolder.firstCall.args[2], "screenshot");
-		assert.ok(showInformationMessage.calledOnceWithExactly(`Screenshots will be saved to ${screenshotFolder}`, "Show Folder"));
+			await setConfigForTest("dart", "flutterScreenshotPath", screenshotFolder);
+			const showInformationMessage = sb.stub(vs.window, "showInformationMessage").resolves(undefined);
+			const showOpenDialog = sb.stub(vs.window, "showOpenDialog");
+
+			await vs.commands.executeCommand("flutter.screenshot");
+
+			assert.ok(showOpenDialog.notCalled);
+			assert.ok(runFlutterInFolder.calledOnce);
+			assert.equal(runFlutterInFolder.firstCall.args[0], fsPath(flutterHelloWorldFolder));
+			assert.deepEqual(runFlutterInFolder.firstCall.args[1], [
+				"screenshot",
+				"-d",
+				"emulator-5554",
+				"-o",
+				path.join(screenshotFolder, "flutter_1.png"),
+			]);
+			assert.equal(runFlutterInFolder.firstCall.args[2], "screenshot");
+			assert.ok(showInformationMessage.calledOnceWithExactly(`Screenshots will be saved to ${screenshotFolder}`, "Show Folder"));
+		});
+
+		it("prompts for a folder using fsPath when unset, reveals it if requested, and caches it for the session", async () => {
+			const tempFolder = getRandomTempFolder();
+			defer("delete temp folder", () => tryDelete(tempFolder));
+			const screenshotFolder = fsPath(vs.Uri.file(path.join(tempFolder, "screenshots")));
+			const runFlutterInFolder = sb.stub(privateApi.flutterCommands, "runFlutterInFolder").resolves(undefined);
+			createActiveFlutterDebugSession();
+
+			// Construct a URI whose `path` mimics a Windows URI path (`/c:/...`) while `fsPath` is valid
+			// so this test catches accidentally reading `.path` on any platform.
+			const realUri = vs.Uri.file(screenshotFolder);
+			const selectedUri: vs.Uri = {
+				authority: realUri.authority,
+				fragment: realUri.fragment,
+				fsPath: screenshotFolder,
+				path: "/c:/Users/Test/Screenshots",
+				query: realUri.query,
+				scheme: realUri.scheme,
+				toJSON: () => realUri.toString(),
+				toString: (skipEncoding?: boolean) => realUri.toString(skipEncoding),
+				with: (change) => realUri.with(change),
+			};
+			const showOpenDialog = sb.stub(vs.window, "showOpenDialog").resolves([selectedUri]);
+			const showInformationMessage = sb.stub(vs.window, "showInformationMessage").resolves("Show Folder");
+			const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
+			const revealFileInOS = executeCommand.withArgs("revealFileInOS", sinon.match.any).resolves();
+
+			await vs.commands.executeCommand("flutter.screenshot");
+			await vs.commands.executeCommand("flutter.screenshot");
+
+			assert.ok(showOpenDialog.calledOnce);
+			assert.equal(fs.existsSync(screenshotFolder), true);
+			assert.equal(privateApi.flutterCommands.flutterScreenshotPath, screenshotFolder);
+			assert.ok(runFlutterInFolder.calledTwice);
+			for (const call of runFlutterInFolder.getCalls()) {
+				assert.equal(call.args[0], fsPath(flutterHelloWorldFolder));
+				assert.deepEqual(call.args[1], [
+					"screenshot",
+					"-d",
+					"emulator-5554",
+					"-o",
+					path.join(screenshotFolder, "flutter_1.png"),
+				]);
+			}
+			assert.ok(showInformationMessage.calledOnceWithExactly(`Screenshots will be saved to ${screenshotFolder}`, "Show Folder"));
+			assert.ok(revealFileInOS.calledOnceWithExactly("revealFileInOS", sinon.match((uri: unknown) => uri instanceof vs.Uri && fsPath(uri) === screenshotFolder)));
+		});
+
+		it("does nothing when folder selection is cancelled", async () => {
+			const runFlutterInFolder = sb.stub(privateApi.flutterCommands, "runFlutterInFolder").resolves(undefined);
+			createActiveFlutterDebugSession();
+			const showOpenDialog = sb.stub(vs.window, "showOpenDialog").resolves(undefined);
+			const showInformationMessage = sb.stub(vs.window, "showInformationMessage").resolves(undefined);
+
+			await vs.commands.executeCommand("flutter.screenshot");
+
+			assert.ok(showOpenDialog.calledOnce);
+			assert.ok(runFlutterInFolder.notCalled);
+			assert.ok(showInformationMessage.notCalled);
+			assert.equal(privateApi.flutterCommands.flutterScreenshotPath, undefined);
+		});
+
+		it("does not cache the selected folder if directory creation fails", async () => {
+			const tempFolder = getRandomTempFolder();
+			defer("delete temp folder", () => tryDelete(tempFolder));
+			const blockerFile = path.join(tempFolder, "not_a_dir");
+			fs.writeFileSync(blockerFile, "");
+			const uncreatableFolder = path.join(blockerFile, "screenshots");
+			const validFolder = fsPath(vs.Uri.file(path.join(tempFolder, "valid_screenshots")));
+
+			const runFlutterInFolder = sb.stub(privateApi.flutterCommands, "runFlutterInFolder").resolves(undefined);
+			createActiveFlutterDebugSession();
+			const showOpenDialog = sb.stub(vs.window, "showOpenDialog");
+			showOpenDialog.onFirstCall().resolves([vs.Uri.file(uncreatableFolder)]);
+			showOpenDialog.onSecondCall().resolves([vs.Uri.file(validFolder)]);
+			sb.stub(vs.window, "showInformationMessage").resolves(undefined);
+
+			await assert.rejects(() => Promise.resolve(vs.commands.executeCommand("flutter.screenshot")));
+			assert.equal(privateApi.flutterCommands.flutterScreenshotPath, undefined);
+			assert.ok(runFlutterInFolder.notCalled);
+
+			await vs.commands.executeCommand("flutter.screenshot");
+			assert.ok(showOpenDialog.calledTwice);
+			assert.ok(runFlutterInFolder.calledOnce);
+			assert.deepEqual(runFlutterInFolder.firstCall.args[1], [
+				"screenshot",
+				"-d",
+				"emulator-5554",
+				"-o",
+				path.join(validFolder, "flutter_1.png"),
+			]);
+			assert.equal(privateApi.flutterCommands.flutterScreenshotPath, validFolder);
+		});
+
+		it("shows an error without prompting when there is no active Flutter debug session", async () => {
+			const runFlutterInFolder = sb.stub(privateApi.flutterCommands, "runFlutterInFolder").resolves(undefined);
+			sb.stub(vs.debug, "activeDebugSession").value(undefined);
+			const showErrorMessage = sb.stub(vs.window, "showErrorMessage").resolves(undefined);
+			const showOpenDialog = sb.stub(vs.window, "showOpenDialog");
+
+			await vs.commands.executeCommand("flutter.screenshot");
+
+			assert.ok(showErrorMessage.calledOnceWithExactly("You must have an active Flutter debug session to take screenshots"));
+			assert.ok(showOpenDialog.notCalled);
+			assert.ok(runFlutterInFolder.notCalled);
+		});
+
+		it("shows an error without prompting when the active debug session is not a Dart session", async () => {
+			const runFlutterInFolder = sb.stub(privateApi.flutterCommands, "runFlutterInFolder").resolves(undefined);
+			const nonDartSession: vs.DebugSession = {
+				configuration: { name: "Node", request: "launch", type: "node" },
+				customRequest: () => Promise.resolve(undefined),
+				getDebugProtocolBreakpoint: () => Promise.resolve(undefined),
+				id: "fake-node",
+				name: "Node",
+				type: "node",
+				workspaceFolder: undefined,
+			};
+			sb.stub(vs.debug, "activeDebugSession").value(nonDartSession);
+			const showErrorMessage = sb.stub(vs.window, "showErrorMessage").resolves(undefined);
+			const showOpenDialog = sb.stub(vs.window, "showOpenDialog");
+
+			await vs.commands.executeCommand("flutter.screenshot");
+
+			assert.ok(showErrorMessage.calledOnceWithExactly("The active debug session is not a Flutter app"));
+			assert.ok(showOpenDialog.notCalled);
+			assert.ok(runFlutterInFolder.notCalled);
+		});
 	});
 
 	it("flutterUpgrade runs flutter upgrade and prompts to reload the extension", async () => {

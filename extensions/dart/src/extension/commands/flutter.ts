@@ -37,7 +37,7 @@ interface InitializedFlutterCreateSettingsDraft extends FlutterCreateSettingsDra
 }
 
 export class FlutterCommands extends BaseSdkCommands {
-	private flutterScreenshotPath?: string;
+	public flutterScreenshotPath?: string;
 
 	constructor(logger: Logger, context: Context, workspace: DartWorkspaceContext, private readonly sdkUtils: SdkUtils, dartCapabilities: DartCapabilities, private readonly flutterCapabilities: FlutterCapabilities, private readonly deviceManager: FlutterDeviceManager | undefined, private readonly analytics: Analytics) {
 		super(logger, context, workspace, dartCapabilities);
@@ -97,32 +97,6 @@ export class FlutterCommands extends BaseSdkCommands {
 	}
 
 	private async flutterScreenshot() {
-		let shouldNotify = false;
-
-		// If there is no path for this session, or it differs from config, use the one from config.
-		if (!this.flutterScreenshotPath ||
-			(config.flutterScreenshotPath && this.flutterScreenshotPath !== config.flutterScreenshotPath)) {
-			this.flutterScreenshotPath = config.flutterScreenshotPath;
-			shouldNotify = true;
-		}
-
-		// If path is still empty, bring up the folder selector.
-		if (!this.flutterScreenshotPath) {
-			const selectedFolder =
-				await vs.window.showOpenDialog({ canSelectFolders: true, openLabel: "Set screenshots folder" });
-			if (selectedFolder && selectedFolder.length > 0) {
-				// Set variable to selected path. This allows prompting the user only once.
-				this.flutterScreenshotPath = selectedFolder[0].path;
-				shouldNotify = true;
-			} else {
-				// Do nothing if the user cancelled the folder selection.
-				return;
-			}
-		}
-
-		// Ensure folder exists.
-		mkDirRecursive(this.flutterScreenshotPath);
-
 		const debugSession = vs.debug.activeDebugSession;
 		if (!debugSession) {
 			void vs.window.showErrorMessage("You must have an active Flutter debug session to take screenshots");
@@ -133,22 +107,51 @@ export class FlutterCommands extends BaseSdkCommands {
 			return;
 		}
 
+		let screenshotPath = this.flutterScreenshotPath;
+		let shouldNotify = false;
+
+		// If there is no path for this session, or it differs from config, use the one from config.
+		const configuredPath = config.flutterScreenshotPath;
+		if (!screenshotPath ||
+			(configuredPath && screenshotPath !== configuredPath)) {
+			screenshotPath = configuredPath;
+			shouldNotify = true;
+		}
+
+		// If path is still empty, bring up the folder selector.
+		if (!screenshotPath) {
+			const selectedFolder =
+				await vs.window.showOpenDialog({ canSelectFolders: true, openLabel: "Set screenshots folder" });
+			if (selectedFolder?.length) {
+				screenshotPath = fsPath(selectedFolder[0]);
+				shouldNotify = true;
+			} else {
+				// Do nothing if the user cancelled the folder selection.
+				return;
+			}
+		}
+
+		// Ensure folder exists before caching the path for the session.
+		mkDirRecursive(screenshotPath);
+		// Cache the selected path for this session so we only prompt the user once.
+		this.flutterScreenshotPath = screenshotPath;
+
 		const projectFolder = debugSession.configuration.cwd as string;
 		const deviceId = (debugSession.configuration.deviceId ?? this.deviceManager?.currentDevice?.id) as string | undefined;
-		const outputFilename = nextAvailableFilename(this.flutterScreenshotPath, "flutter_", ".png");
+		const outputFilename = nextAvailableFilename(screenshotPath, "flutter_", ".png");
 		const args = ["screenshot"];
 		if (deviceId) {
 			args.push("-d");
 			args.push(deviceId);
 		}
 		args.push("-o");
-		args.push(path.join(this.flutterScreenshotPath, outputFilename));
+		args.push(path.join(screenshotPath, outputFilename));
 		await this.runFlutterInFolder(projectFolder, args, "screenshot");
 
 		if (shouldNotify) {
-			const res = await vs.window.showInformationMessage(`Screenshots will be saved to ${this.flutterScreenshotPath}`, "Show Folder");
+			const res = await vs.window.showInformationMessage(`Screenshots will be saved to ${screenshotPath}`, "Show Folder");
 			if (res)
-				await vs.commands.executeCommand("revealFileInOS", vs.Uri.file(this.flutterScreenshotPath));
+				await vs.commands.executeCommand("revealFileInOS", vs.Uri.file(screenshotPath));
 		}
 	}
 
