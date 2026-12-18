@@ -205,6 +205,131 @@ describe("device_manager", () => {
 		assert.deepStrictEqual(dm.currentDevice, undefined);
 	});
 
+	it("does not overwrite a concurrent selection, clear, or reconnect when deviceRemoved awaits supported platforms", async () => {
+		// Wait for the constructor's initial platform scan before stubbing.
+		await dm.getSupportedPlatformsForWorkspace();
+		const getSupportedStub = sb.stub(dm, "getSupportedPlatformsForWorkspace");
+		getSupportedStub.resolves(["android", "web"]);
+
+		const changedEvents: Array<f.Device | undefined> = [];
+		const sub = dm.onCurrentDeviceChanged((d) => changedEvents.push(d));
+		defer("Dispose onCurrentDeviceChanged subscription", () => sub.dispose());
+
+		const removedEvents: string[] = [];
+		const removedSub = dm.onDeviceRemoved((id) => removedEvents.push(id));
+		defer("Dispose onDeviceRemoved subscription", () => removedSub.dispose());
+
+		const deferPlatforms = () => {
+			let resolve: ((platforms: f.PlatformType[]) => void) | undefined;
+			const promise = new Promise<f.PlatformType[]>((r) => resolve = r);
+			getSupportedStub.returns(promise);
+			return (platforms: f.PlatformType[]) => resolve?.(platforms);
+		};
+
+		// 1. Selecting another device while deviceRemoved awaits supported platforms keeps the new selection.
+		await daemon.connect(webChrome, false);
+		await daemon.connect(webServer, false);
+		await daemon.connect(physicalAndroidMobile, false);
+		assert.deepStrictEqual(dm.currentDevice, physicalAndroidMobile);
+
+		changedEvents.length = 0;
+		removedEvents.length = 0;
+		let resolvePlatforms = deferPlatforms();
+		let removePromise = daemon.disconnect(physicalAndroidMobile);
+		await dm.selectDeviceById(webServer.id);
+		resolvePlatforms(["android", "web"]);
+		await removePromise;
+		assert.deepStrictEqual(dm.currentDevice, webServer);
+		assert.deepStrictEqual(changedEvents.map((d) => d?.id), [webServer.id]);
+		assert.deepStrictEqual(removedEvents, [physicalAndroidMobile.id]);
+		assert.equal(dm.getDevice(physicalAndroidMobile.id), undefined);
+
+		// 2. Clearing currentDevice (e.g. launching an emulator) during deviceRemoved is not overwritten.
+		privateApi.context.workspaceState.lastFlutterDeviceId = undefined;
+		getSupportedStub.resolves(["android", "web"]);
+		await daemon.connect(physicalAndroidMobile, false);
+		assert.deepStrictEqual(dm.currentDevice, physicalAndroidMobile);
+
+		changedEvents.length = 0;
+		resolvePlatforms = deferPlatforms();
+		removePromise = daemon.disconnect(physicalAndroidMobile);
+		await dm.selectDeviceById(undefined);
+		resolvePlatforms(["android", "web"]);
+		await removePromise;
+		assert.equal(dm.currentDevice, undefined);
+		assert.deepStrictEqual(changedEvents.map((d) => d?.id), [undefined]);
+
+		// 3. Empty supported platforms (or timeout) must not clear a concurrent selection.
+		getSupportedStub.resolves(["android", "web"]);
+		await daemon.connect(physicalAndroidMobile, false);
+		assert.deepStrictEqual(dm.currentDevice, physicalAndroidMobile);
+
+		changedEvents.length = 0;
+		resolvePlatforms = deferPlatforms();
+		removePromise = daemon.disconnect(physicalAndroidMobile);
+		await dm.selectDeviceById(webServer.id);
+		resolvePlatforms([]);
+		await removePromise;
+		assert.deepStrictEqual(dm.currentDevice, webServer);
+		assert.deepStrictEqual(changedEvents.map((d) => d?.id), [webServer.id]);
+
+		// 4. deviceAdded before deviceRemoved awaiting the same uncached platform promise keeps the added device.
+		privateApi.context.workspaceState.lastFlutterDeviceId = undefined;
+		getSupportedStub.resolves(["android", "web"]);
+		await daemon.connect(physicalAndroidMobile, false);
+		assert.deepStrictEqual(dm.currentDevice, physicalAndroidMobile);
+
+		changedEvents.length = 0;
+		resolvePlatforms = deferPlatforms();
+		const addPromise = daemon.connect(emulatedAndroidMobile, false);
+		removePromise = daemon.disconnect(physicalAndroidMobile);
+		resolvePlatforms(["android", "web"]);
+		await Promise.all([addPromise, removePromise]);
+		assert.deepStrictEqual(dm.currentDevice, emulatedAndroidMobile);
+		assert.deepStrictEqual(changedEvents.map((d) => d?.id), [emulatedAndroidMobile.id]);
+
+		// 5. Reconnecting a remembered device while deviceRemoved is awaiting preserves the newly reconnected device.
+		getSupportedStub.resolves(["android", "web"]);
+		await daemon.connect(physicalAndroidMobile, false);
+		await dm.selectDeviceById(physicalAndroidMobile.id);
+		assert.deepStrictEqual(dm.currentDevice, physicalAndroidMobile);
+		assert.equal(privateApi.context.workspaceState.lastFlutterDeviceId, physicalAndroidMobile.id);
+
+		changedEvents.length = 0;
+		resolvePlatforms = deferPlatforms();
+		removePromise = daemon.disconnect(physicalAndroidMobile);
+		getSupportedStub.resolves(["android", "web"]);
+		await daemon.connect(physicalAndroidMobile, false);
+		resolvePlatforms(["android", "web"]);
+		await removePromise;
+		assert.deepStrictEqual(dm.currentDevice, physicalAndroidMobile);
+		assert.deepStrictEqual(changedEvents.map((d) => d?.id), [physicalAndroidMobile.id]);
+		assert.notEqual(dm.getDevice(physicalAndroidMobile.id), undefined);
+
+		// 6. Reconnecting a remembered device sharing the same uncached platform promise avoids a transient switch to webChrome.
+		changedEvents.length = 0;
+		resolvePlatforms = deferPlatforms();
+		removePromise = daemon.disconnect(physicalAndroidMobile);
+		const sharedReconnectPromise = daemon.connect(physicalAndroidMobile, false);
+		resolvePlatforms(["android", "web"]);
+		await Promise.all([removePromise, sharedReconnectPromise]);
+		assert.deepStrictEqual(dm.currentDevice, physicalAndroidMobile);
+		assert.deepStrictEqual(changedEvents.map((d) => d?.id), [physicalAndroidMobile.id]);
+		assert.notEqual(dm.getDevice(physicalAndroidMobile.id), undefined);
+
+		// 7. A different ephemeral device connecting while a remembered device is removing is not blocked by the stale device.
+		await daemon.disconnect(emulatedAndroidMobile);
+		changedEvents.length = 0;
+		resolvePlatforms = deferPlatforms();
+		removePromise = daemon.disconnect(physicalAndroidMobile);
+		getSupportedStub.resolves(["android", "web"]);
+		await daemon.connect(emulatedAndroidMobile, false);
+		resolvePlatforms(["android", "web"]);
+		await removePromise;
+		assert.deepStrictEqual(dm.currentDevice, emulatedAndroidMobile);
+		assert.deepStrictEqual(changedEvents.map((d) => d?.id), [emulatedAndroidMobile.id]);
+	});
+
 	it("will auto-select a valid non-ephemeral device if there is no other device", async () => {
 		assert.deepStrictEqual(dm.currentDevice, undefined);
 
