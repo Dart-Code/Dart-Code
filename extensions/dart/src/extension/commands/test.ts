@@ -35,9 +35,9 @@ export class TestCommands implements IAmDisposable {
 		this.disposables.push(
 			vs.commands.registerCommand("_dart.startDebuggingTestFromOutline", (test: TestOutlineInfo, launchTemplate: Record<string, unknown> | undefined) => this.startTestFromOutline(false, test, launchTemplate)),
 			vs.commands.registerCommand("_dart.startWithoutDebuggingTestFromOutline", (test: TestOutlineInfo, launchTemplate: Record<string, unknown> | undefined) => this.startTestFromOutline(true, test, launchTemplate)),
-			vs.commands.registerCommand("_dart.startDebuggingTestsFromVsTestController", (suiteData: SuiteData, treeNodes: RunnableTreeNode[], suppressPrompts: boolean, includeCoverage: boolean, testRun: vs.TestRun | undefined, token?: vs.CancellationToken) => this.runTestsForNode(suiteData, treeNodes, true, suppressPrompts, treeNodes.length === 1 && treeNodes[0] instanceof TestNode, includeCoverage, token, testRun)),
-			vs.commands.registerCommand("_dart.startWithoutDebuggingTestsFromVsTestController", (suiteData: SuiteData, treeNodes: RunnableTreeNode[], suppressPrompts: boolean, includeCoverage: boolean, testRun: vs.TestRun | undefined, token?: vs.CancellationToken) => this.runTestsForNode(suiteData, treeNodes, false, suppressPrompts, treeNodes.length === 1 && treeNodes[0] instanceof TestNode, includeCoverage, token, testRun)),
-			vs.commands.registerCommand("_dart.runAllTestsWithoutDebugging", (suitesToRun: SuiteNode[] | undefined, nodesToExclude: TestNode[] | undefined, includeCoverage: boolean, testRun: vs.TestRun | undefined, isRunningAll: boolean, token?: vs.CancellationToken) => this.runAllTestsWithoutDebugging(suitesToRun, nodesToExclude, includeCoverage, testRun, isRunningAll, token)),
+			vs.commands.registerCommand("_dart.startDebuggingTestsFromVsTestController", (suiteData: SuiteData, treeNodes: RunnableTreeNode[], suppressPrompts: boolean, includeCoverage: boolean, testRun: vs.TestRun | undefined, token?: vs.CancellationToken, runSkippedTests?: boolean) => this.runTestsForNode(suiteData, treeNodes, true, suppressPrompts, runSkippedTests ?? (treeNodes.length === 1 && treeNodes[0] instanceof TestNode), includeCoverage, token, testRun)),
+			vs.commands.registerCommand("_dart.startWithoutDebuggingTestsFromVsTestController", (suiteData: SuiteData, treeNodes: RunnableTreeNode[], suppressPrompts: boolean, includeCoverage: boolean, testRun: vs.TestRun | undefined, token?: vs.CancellationToken, runSkippedTests?: boolean) => this.runTestsForNode(suiteData, treeNodes, false, suppressPrompts, runSkippedTests ?? (treeNodes.length === 1 && treeNodes[0] instanceof TestNode), includeCoverage, token, testRun)),
+			vs.commands.registerCommand("_dart.runAllTestsWithoutDebugging", (suitesToRun: SuiteNode[] | undefined, nodesToExclude: RunnableTreeNode[] | undefined, includeCoverage: boolean, testRun: vs.TestRun | undefined, isRunningAll: boolean, token?: vs.CancellationToken) => this.runAllTestsWithoutDebugging(suitesToRun, nodesToExclude, includeCoverage, testRun, isRunningAll, token)),
 			vs.commands.registerCommand("dart.goToTests", (resource: vs.Uri | undefined) => this.goToTestOrImplementationFile(resource), this),
 			vs.commands.registerCommand("dart.goToTestOrImplementationFile", () => this.goToTestOrImplementationFile(), this),
 			vs.commands.registerCommand("dart.findTestOrImplementationFile", () => this.findTestOrImplementationFile(), this),
@@ -53,13 +53,20 @@ export class TestCommands implements IAmDisposable {
 		this.updateEditorContexts(vs.window.activeTextEditor);
 	}
 
-	private async runAllTestsWithoutDebugging(suites: SuiteNode[] | undefined, exclusions: TestNode[] | undefined, includeCoverage: boolean, testRun: vs.TestRun | undefined, isRunningAll: boolean, token?: vs.CancellationToken): Promise<void> {
+	private async runAllTestsWithoutDebugging(suites: SuiteNode[] | undefined, exclusions: RunnableTreeNode[] | undefined, includeCoverage: boolean, testRun: vs.TestRun | undefined, isRunningAll: boolean, token?: vs.CancellationToken): Promise<void> {
 		// To run multiple folders/suites, we can pass the first as `program` and the rest as `args` which
 		// will be appended immediately after `program`. However, this only works for things in the same project
 		// as the first one that runs will be used for resolving package: URIs etc. We also can't mix and match
 		// integration tests with non-integration tests.
 		// So, fetch all project folders, then if we have suites in them, group them by that folders (and whether
 		// they're integration/non-integration), and otherwise use their 'test'/'integration_test' folders.
+
+		const excludedSuitePaths = new Set(
+			exclusions
+				?.filter((node): node is SuiteNode => node instanceof SuiteNode)
+				.map((node) => node.path),
+		);
+		const includedSuites = suites?.filter((suite) => !excludedSuitePaths.has(suite.path));
 
 		const projectFolders = await getAllProjectFolders(this.logger, getExcludedFolders, { requirePubspec: true, searchDepth: config.projectSearchDepth });
 		// Sort folders by length descending so that for any given suite, we know the first one that contains
@@ -73,10 +80,10 @@ export class TestCommands implements IAmDisposable {
 
 		const projectsWithTests: Array<{ projectFolder: string, name: string, integrationTests: boolean, relativeTestPaths: string[] }> = [];
 		function addTestItemsForProject(projectFolder: string, integrationTests: boolean) {
-			if (!suites)
+			if (!includedSuites)
 				return;
 
-			let testPaths = suites
+			let testPaths = includedSuites
 				.map((suite) => suite.path)
 				.filter((suitePath) => isWithinPath(suitePath, projectFolder))
 				.filter((suitePath) => isInsideFolderNamed(suitePath, "integration_test") === integrationTests)
@@ -115,7 +122,8 @@ export class TestCommands implements IAmDisposable {
 		}
 
 		if (projectsWithTests.length === 0) {
-			void vs.window.showErrorMessage("Unable to find any test folders");
+			if (!suites?.length || !excludedSuitePaths.size)
+				void vs.window.showErrorMessage("Unable to find any test folders");
 			return;
 		}
 
@@ -138,7 +146,7 @@ export class TestCommands implements IAmDisposable {
 				},
 				programPath: path.join(projectWithTests.projectFolder, projectWithTests.relativeTestPaths[0]),
 				shouldRunSkippedTests: false,
-				suppressPrompts: suites?.length !== 1,
+				suppressPrompts: includedSuites?.length !== 1,
 				testRun,
 				testSelection: undefined,
 				token: sessionToken,
