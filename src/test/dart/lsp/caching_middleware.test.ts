@@ -37,6 +37,12 @@ describe("caching middleware", () => {
 			return new vs.DocumentSymbol(name, "", vs.SymbolKind.Class, range, range);
 		}
 
+		function createCancellationTokenSource(): vs.CancellationTokenSource {
+			const cts = new vs.CancellationTokenSource();
+			defer("dispose cts", () => cts.dispose());
+			return cts;
+		}
+
 		it("returns the same promise and serves the same results for concurrent requests for the same doc/version", async () => {
 			const { provideDocumentSymbols } = createTestHarness();
 			const doc = createFakeDocument("file:///test/a.dart", 1);
@@ -198,6 +204,153 @@ describe("caching middleware", () => {
 
 			completer.resolve(symbols);
 			await Promise.all([promise1, promise2]);
+		});
+
+		for (const settleCancelledFirst of [true, false]) {
+			it(`starts a fresh request instead of coalescing onto a cancelled in-flight request (${settleCancelledFirst ? "cancelled settles first" : "replacement settles first"})`, async () => {
+				const { provideDocumentSymbols } = createTestHarness();
+				const doc = createFakeDocument("file:///test/cancel-reopen.dart", 1);
+				const symbols = [createFakeSymbol("MyClass")];
+
+				const completers = [
+					new PromiseCompleter<vs.DocumentSymbol[] | null>(),
+					new PromiseCompleter<vs.DocumentSymbol[] | null>(),
+				];
+				const capturedTokens: vs.CancellationToken[] = [];
+				const nextMock = mock.fn((_doc: vs.TextDocument, token: vs.CancellationToken) => {
+					const callIndex = capturedTokens.length;
+					capturedTokens.push(token);
+					return completers[callIndex].promise;
+				});
+
+				const cts1 = createCancellationTokenSource();
+				const cts2 = createCancellationTokenSource();
+
+				const promise1 = provideDocumentSymbols(doc, cts1.token, nextMock);
+				assert.equal(nextMock.mock.callCount(), 1);
+
+				// Cancel the first request while it is still in-flight.
+				cts1.cancel();
+				assert.equal(capturedTokens[0].isCancellationRequested, true);
+
+				// A subsequent active request for the same doc/version must start a fresh request.
+				const promise2 = provideDocumentSymbols(doc, cts2.token, nextMock);
+				assert.notStrictEqual(promise2, promise1);
+				assert.equal(nextMock.mock.callCount(), 2);
+				assert.equal(capturedTokens[1].isCancellationRequested, false);
+
+				if (settleCancelledFirst) {
+					completers[0].resolve(null);
+					assert.equal(await promise1, null);
+					completers[1].resolve(symbols);
+					assert.strictEqual(await promise2, symbols);
+				} else {
+					completers[1].resolve(symbols);
+					assert.strictEqual(await promise2, symbols);
+					completers[0].resolve(null);
+					assert.equal(await promise1, null);
+				}
+
+				// The completed replacement entry must stay cached regardless of settlement order.
+				const res3 = await provideDocumentSymbols(doc, fakeCancellationToken, nextMock);
+				assert.strictEqual(res3, symbols);
+				assert.equal(nextMock.mock.callCount(), 2);
+			});
+		}
+
+		it("starts a fresh request after all coalesced callers cancel while still in-flight", async () => {
+			const { provideDocumentSymbols } = createTestHarness();
+			const doc = createFakeDocument("file:///test/cancel-all-coalesced.dart", 1);
+			const symbols = [createFakeSymbol("MyClass")];
+
+			const completers = [
+				new PromiseCompleter<vs.DocumentSymbol[] | null>(),
+				new PromiseCompleter<vs.DocumentSymbol[] | null>(),
+			];
+			const capturedTokens: vs.CancellationToken[] = [];
+			const nextMock = mock.fn((_doc: vs.TextDocument, token: vs.CancellationToken) => {
+				const callIndex = capturedTokens.length;
+				capturedTokens.push(token);
+				return completers[callIndex].promise;
+			});
+
+			const cts1 = createCancellationTokenSource();
+			const cts2 = createCancellationTokenSource();
+			const cts3 = createCancellationTokenSource();
+			const cts4 = createCancellationTokenSource();
+
+			const promise1 = provideDocumentSymbols(doc, cts1.token, nextMock);
+			const promise2 = provideDocumentSymbols(doc, cts2.token, nextMock);
+			assert.strictEqual(promise1, promise2);
+
+			// Cancelling one caller leaves the in-flight entry active for new callers.
+			cts1.cancel();
+			assert.equal(capturedTokens[0].isCancellationRequested, false);
+			const promise3 = provideDocumentSymbols(doc, cts3.token, nextMock);
+			assert.strictEqual(promise3, promise1);
+			assert.equal(nextMock.mock.callCount(), 1);
+
+			// Cancelling the remaining callers cancels the underlying request so the next caller starts fresh.
+			cts2.cancel();
+			cts3.cancel();
+			assert.equal(capturedTokens[0].isCancellationRequested, true);
+
+			const promise4 = provideDocumentSymbols(doc, cts4.token, nextMock);
+			assert.notStrictEqual(promise4, promise1);
+			assert.equal(nextMock.mock.callCount(), 2);
+			assert.equal(capturedTokens[1].isCancellationRequested, false);
+
+			completers[0].resolve(null);
+			completers[1].resolve(symbols);
+			assert.equal(await promise1, null);
+			assert.strictEqual(await promise4, symbols);
+		});
+
+		it("does not cache or coalesce when cancelled synchronously during next()", async () => {
+			const { provideDocumentSymbols } = createTestHarness();
+			const doc = createFakeDocument("file:///test/sync-cancel.dart", 1);
+			const symbols = [createFakeSymbol("MyClass")];
+
+			const cts1 = createCancellationTokenSource();
+			const cts2 = createCancellationTokenSource();
+			const completers = [
+				new PromiseCompleter<vs.DocumentSymbol[] | null>(),
+				new PromiseCompleter<vs.DocumentSymbol[] | null>(),
+			];
+			let callCount = 0;
+			const nextMock = mock.fn(() => {
+				const index = callCount++;
+				if (index === 0)
+					cts1.cancel();
+				return completers[index].promise;
+			});
+
+			const promise1 = provideDocumentSymbols(doc, cts1.token, nextMock);
+			const promise2 = provideDocumentSymbols(doc, cts2.token, nextMock);
+			assert.notStrictEqual(promise2, promise1);
+			assert.equal(nextMock.mock.callCount(), 2);
+
+			completers[0].resolve(null);
+			completers[1].resolve(symbols);
+			assert.equal(await promise1, null);
+			assert.strictEqual(await promise2, symbols);
+		});
+
+		it("does not evict cached symbols when a caller token is cancelled after completion", async () => {
+			const { provideDocumentSymbols } = createTestHarness();
+			const doc = createFakeDocument("file:///test/cancel-after-complete.dart", 1);
+			const symbols = [createFakeSymbol("MyClass")];
+			const nextMock = mock.fn(() => symbols);
+
+			const cts1 = createCancellationTokenSource();
+			const res1 = await provideDocumentSymbols(doc, cts1.token, nextMock);
+			assert.strictEqual(res1, symbols);
+
+			cts1.cancel();
+
+			const res2 = await provideDocumentSymbols(doc, fakeCancellationToken, nextMock);
+			assert.strictEqual(res2, symbols);
+			assert.equal(nextMock.mock.callCount(), 1);
 		});
 
 		it("does not cache if request fails or returns null", async () => {
