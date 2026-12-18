@@ -583,7 +583,7 @@ describe("flutter daemon", () => {
 		const { daemon: localDaemon, getAppendedDaemonLines } = createIsolatedDaemon();
 		const proc = spawn.processes[0];
 
-		// Only kill if dispose() somehow sees a live daemon; skip real OS signaling of fake PID.
+		// dispose() unconditionally calls process.kill() on recorded additionalPidsToTerminate, even after exit.
 		sb.stub(process, "kill").returns(true);
 		proc.stdout.emit("data", Buffer.from(`${JSON.stringify([{ event: "daemon.connected", params: { version: "0.6.1", pid: 999998 } }])}\n`));
 		await waitForResult(() => localDaemon.capabilities.version === "0.6.1");
