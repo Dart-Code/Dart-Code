@@ -190,7 +190,7 @@ export class VsCodeTestController implements TestEventListener, IAmDisposable {
 			// As an optimisation, if we're no-debug, run all complete suites via the fast path
 			// in a single `dart test` invocation per project/type, leaving only suites with
 			// partial exclusions on the per-suite path.
-			if (wholeSuitesToRun.length || (isRunningAll && !testsToExclude.size && !nodesToRun.length)) {
+			if (!debug && (wholeSuitesToRun.length || (isRunningAll && !testsToExclude.size && !nodesToRun.length))) {
 				await vs.commands.executeCommand("_dart.runAllTestsWithoutDebugging", wholeSuitesToRun, nodesToExclude, includeCoverage, run, isRunningAll, token);
 				if (token.isCancellationRequested)
 					return;

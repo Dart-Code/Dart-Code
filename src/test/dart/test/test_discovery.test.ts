@@ -1988,6 +1988,18 @@ void main() => test("test inside ${newFilename}", () {});
 				assert.equal(showErrorMessageCalled, false, `Expected no error message when ${label}`);
 			}
 		});
+
+		it("does not invoke runAllTestsWithoutDebugging or show an error on Debug All when no suites exist", async () => {
+			sb.stub(privateApi.testDiscoverer, "ensureSuitesDiscovered").resolves();
+			const executeCommand = sb.spy(vs.commands, "executeCommand");
+			const harness = createExclusionRunHarness();
+
+			const { configs, enqueuedItems, showErrorMessageCalled } = await harness.run(true, false, new vs.TestRunRequest());
+			assert.deepStrictEqual(enqueuedItems, []);
+			assert.deepStrictEqual(configs, []);
+			assert.equal(showErrorMessageCalled, false);
+			assert.equal(executeCommand.calledWith("_dart.runAllTestsWithoutDebugging"), false);
+		});
 	});
 
 	function stubDebugSessionsWithCancellation(

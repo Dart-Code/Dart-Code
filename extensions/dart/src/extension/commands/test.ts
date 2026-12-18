@@ -122,7 +122,7 @@ export class TestCommands implements IAmDisposable {
 		}
 
 		if (projectsWithTests.length === 0) {
-			if (!suites?.length || !excludedSuitePaths.size)
+			if (!suites?.length || includedSuites?.length)
 				void vs.window.showErrorMessage("Unable to find any test folders");
 			return;
 		}

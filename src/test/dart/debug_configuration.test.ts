@@ -653,6 +653,15 @@ describe("dart test debugger", () => {
 			await vs.commands.executeCommand("_dart.runAllTestsWithoutDebugging", [selective1.suite.node], [selective1.suite.node], false, undefined, true);
 			assert.ok(startDebugging.notCalled);
 			assert.ok(showErrorMessage.notCalled);
+
+			// If non-excluded suites exist that match no project folder alongside an unrelated exclusion, still show the error.
+			const tempFolder = getRandomTempFolder();
+			defer("Cleanup temp non-project folder", () => tryDelete(tempFolder));
+			const orphanSuite = registerSuiteWithTests(path.join(tempFolder, "test", "orphan_test.dart"));
+			showErrorMessage.resetHistory();
+			await vs.commands.executeCommand("_dart.runAllTestsWithoutDebugging", [orphanSuite.suite.node], [selective2.suite.node], false, undefined, true);
+			assert.ok(startDebugging.notCalled);
+			assert.ok(showErrorMessage.calledOnceWithExactly("Unable to find any test folders"));
 		});
 
 		it("respects test filters and intentionally does not parse arbitrary args for suite paths", async () => {
