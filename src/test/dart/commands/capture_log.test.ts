@@ -1,11 +1,13 @@
 import { strict as assert } from "assert";
 import * as fs from "fs";
 import * as path from "path";
+import * as sinon from "sinon";
 import * as vs from "vscode";
-import { platformEol } from "../../../shared/constants";
+import { ExtensionRestartReason, platformEol } from "../../../shared/constants";
+import { DART_IS_CAPTURING_LOGS_CONTEXT } from "../../../shared/constants.contexts";
 import { LogCategory } from "../../../shared/enums";
 import { fsPath } from "../../../shared/utils/fs";
-import { activate, logger, privateApi, sb, waitForResult } from "../../helpers";
+import { activate, defer, logger, privateApi, sb, waitForResult } from "../../helpers";
 
 describe("capture logs command", () => {
 	beforeEach("activate", () => activate());
@@ -36,6 +38,15 @@ describe("capture logs command", () => {
 			},
 			withProgress,
 		};
+	}
+
+	function getCapturingLogsContextValues(executeCommand: sinon.SinonSpy): unknown[] {
+		return executeCommand.getCalls()
+			.filter((call) => call.args[0] === "setContext" && call.args[1] === DART_IS_CAPTURING_LOGS_CONTEXT)
+			.map((call) => {
+				const args: unknown[] = call.args;
+				return args[2];
+			});
 	}
 
 	function logWithCommand(command: string) {
@@ -207,5 +218,117 @@ describe("capture logs command", () => {
 		const decFilename = await decLog.stopLogging();
 		assert.ok(fs.existsSync(decFilename));
 		assert.equal(path.basename(decFilename), "Dart-Code-Log-2026-12-17 21-04-39.txt");
+	});
+
+	it("sets and resets the capturing logs context when starting and stopping via dart.stopLogging", async () => {
+		const executeCommand = sb.spy(vs.commands, "executeCommand");
+		const setSendLogsToClient = sb.spy(privateApi.debugCommands, "setSendLogsToClient");
+
+		const log = logWithCommand("dart.startLoggingExtensionOnly");
+		await waitForResult(() => getCapturingLogsContextValues(executeCommand).length === 1);
+		assert.deepEqual(getCapturingLogsContextValues(executeCommand), [true]);
+		assert.equal(setSendLogsToClient.calledOnceWithExactly(true), true);
+
+		const logFilename = await log.stopLogging();
+		assert.ok(fs.existsSync(logFilename));
+		assert.deepEqual(getCapturingLogsContextValues(executeCommand), [true, false]);
+		assert.equal(setSendLogsToClient.calledWithExactly(false), true);
+	});
+
+	it("resets the capturing logs context when cancelled via the progress notification", async () => {
+		const executeCommand = sb.spy(vs.commands, "executeCommand");
+		const setSendLogsToClient = sb.spy(privateApi.debugCommands, "setSendLogsToClient");
+		const tokenSource = new vs.CancellationTokenSource();
+		defer("Dispose cancellation token source", () => tokenSource.dispose());
+
+		sb.stub(vs.window, "withProgress").callsFake((_options, task) => task({ report: () => { } }, tokenSource.token));
+
+		const loggingCommand = vs.commands.executeCommand<string | undefined>("dart.startLoggingExtensionOnly");
+		await waitForResult(() => getCapturingLogsContextValues(executeCommand).length === 1);
+		assert.deepEqual(getCapturingLogsContextValues(executeCommand), [true]);
+
+		tokenSource.cancel();
+		const logFilename = await loggingCommand;
+		assert.ok(logFilename && fs.existsSync(logFilename));
+		assert.ok(fs.readFileSync(logFilename, "utf8").includes("Log file ended"));
+		assert.deepEqual(getCapturingLogsContextValues(executeCommand), [true, false]);
+		assert.equal(setSendLogsToClient.calledWithExactly(false), true);
+	});
+
+	it("resets the capturing logs context if withProgress rejects", async () => {
+		const executeCommand = sb.spy(vs.commands, "executeCommand");
+		const setSendLogsToClient = sb.spy(privateApi.debugCommands, "setSendLogsToClient");
+		sb.stub(vs.window, "withProgress").rejects(new Error("Progress failed"));
+
+		await assert.rejects(Promise.resolve(vs.commands.executeCommand("dart.startLoggingExtensionOnly")), /Progress failed/);
+
+		assert.deepEqual(getCapturingLogsContextValues(executeCommand), [true, false]);
+		assert.equal(setSendLogsToClient.calledWithExactly(false), true);
+	});
+
+	it("keeps the capturing logs context active while overlapping log captures remain running", async () => {
+		const clock = sb.useFakeTimers({
+			now: new Date(2026, 0, 5, 8, 7, 6).getTime(),
+			toFake: ["Date"],
+		});
+		const executeCommand = sb.spy(vs.commands, "executeCommand");
+		const setSendLogsToClient = sb.spy(privateApi.debugCommands, "setSendLogsToClient");
+		const tokenSource1 = new vs.CancellationTokenSource();
+		const tokenSource2 = new vs.CancellationTokenSource();
+		defer("Dispose cancellation token source 1", () => tokenSource1.dispose());
+		defer("Dispose cancellation token source 2", () => tokenSource2.dispose());
+
+		const withProgress = sb.stub(vs.window, "withProgress");
+		withProgress.onFirstCall().callsFake((_options, task) => task({ report: () => { } }, tokenSource1.token));
+		withProgress.onSecondCall().callsFake((_options, task) => task({ report: () => { } }, tokenSource2.token));
+
+		const loggingCommand1 = vs.commands.executeCommand<string | undefined>("dart.startLoggingExtensionOnly");
+		await waitForResult(() => withProgress.callCount === 1);
+
+		clock.tick(1000);
+		const loggingCommand2 = vs.commands.executeCommand<string | undefined>("dart.startLoggingAnalysisServer");
+		await waitForResult(() => withProgress.callCount === 2);
+
+		assert.equal(getCapturingLogsContextValues(executeCommand).includes(false), false);
+
+		// Stopping the first capture must leave context active while the second is still running.
+		tokenSource1.cancel();
+		const logFilename1 = await loggingCommand1;
+		assert.ok(logFilename1 && fs.existsSync(logFilename1));
+		assert.equal(getCapturingLogsContextValues(executeCommand).includes(false), false);
+		assert.equal(setSendLogsToClient.calledWithExactly(false), false);
+
+		// Stopping the remaining capture must reset the context.
+		await vs.commands.executeCommand("dart.stopLogging");
+		const logFilename2 = await loggingCommand2;
+		assert.ok(logFilename2 && fs.existsSync(logFilename2));
+		assert.equal(getCapturingLogsContextValues(executeCommand).at(-1), false);
+		assert.equal(setSendLogsToClient.calledWithExactly(false), true);
+	});
+
+	it("resets the capturing logs context and stops active capture on extension reload", async () => {
+		const executeCommand = sb.spy(vs.commands, "executeCommand");
+		const setSendLogsToClient = sb.spy(privateApi.debugCommands, "setSendLogsToClient");
+		const withProgress = sb.spy(vs.window, "withProgress");
+
+		const loggingCommand = vs.commands.executeCommand<string | undefined>("dart.startLoggingExtensionOnly");
+		await waitForResult(() => withProgress.called && getCapturingLogsContextValues(executeCommand).length === 1);
+		assert.deepEqual(getCapturingLogsContextValues(executeCommand), [true]);
+
+		await vs.commands.executeCommand("_dart.reloadExtension", ExtensionRestartReason.Test);
+
+		// Reloading must resolve the active capture, reset context to false, and notify debug listeners.
+		const logFilename = await loggingCommand;
+		assert.equal(logFilename, undefined);
+		assert.deepEqual(getCapturingLogsContextValues(executeCommand), [true, false]);
+		assert.equal(setSendLogsToClient.calledWithExactly(false), true);
+
+		// Verify logging works normally after reload as well.
+		executeCommand.resetHistory();
+		const postReloadLog = logWithCommand("dart.startLoggingExtensionOnly");
+		await waitForResult(() => getCapturingLogsContextValues(executeCommand).length === 1);
+		const postReloadFilename = await postReloadLog.stopLogging();
+		assert.ok(postReloadFilename && fs.existsSync(postReloadFilename));
+		assert.deepEqual(getCapturingLogsContextValues(executeCommand), [true, false]);
 	});
 });

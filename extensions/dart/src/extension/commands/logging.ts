@@ -15,12 +15,14 @@ export let isLogging = false;
 
 export class LoggingCommands implements IAmDisposable {
 	private disposables: IAmDisposable[] = [];
-	private currentLogCompleter: PromiseCompleter<void> | undefined;
+	private readonly activeLogCompleters = new Set<PromiseCompleter<void>>();
 	private onCaptureLogsEmitter = new vs.EventEmitter<boolean>();
 	public readonly onCaptureLogs = this.onCaptureLogsEmitter.event;
+	private isDisposed = false;
 
 	constructor(private readonly logger: EmittingLogger, private extensionLogPath: string, private readonly workspaceContext: WorkspaceContext) {
 		this.disposables.push(
+			this.onCaptureLogsEmitter,
 			vs.commands.registerCommand("dart.startLogging", this.startLoggingViaPicker.bind(this)),
 			vs.commands.registerCommand("dart.startLoggingDebugging", this.startLoggingDebugging.bind(this)),
 			vs.commands.registerCommand("dart.startLoggingAnalysisServer", this.startLoggingAnalysisServer.bind(this)),
@@ -68,7 +70,13 @@ export class LoggingCommands implements IAmDisposable {
 		return this.startLogging(extensionsLogCategories);
 	}
 
+	/**
+	 * Starts capturing extension logs for `categoriesToLog` until cancelled or stopped.
+	 */
 	private async startLogging(categoriesToLog: LogCategory[]): Promise<string | undefined> {
+		if (this.isDisposed)
+			return undefined;
+
 		const logFilename = path.join(forceWindowsDriveLetterToUppercase(this.extensionLogPath), this.generateFilename());
 		const logUri = vs.Uri.file(logFilename);
 		createFolderForFile(logFilename);
@@ -76,29 +84,39 @@ export class LoggingCommands implements IAmDisposable {
 		const allLoggedCategories = [LogCategory.General].concat(categoriesToLog);
 
 		const logger = captureLogs(this.logger, fsPath(logUri), getLogHeader(), captureLogsMaxLineLength, allLoggedCategories);
-		isLogging = true;
-		this.onCaptureLogsEmitter.fire(isLogging);
 		this.disposables.push(logger);
-		void vs.commands.executeCommand("setContext", DART_IS_CAPTURING_LOGS_CONTEXT, true);
 		const completer = new PromiseCompleter<void>();
-		this.currentLogCompleter = completer;
+		this.activeLogCompleters.add(completer);
 
 		const isFlutter = this.workspaceContext.hasAnyFlutterProjects || hasFlutterExtension;
-		await vs.window.withProgress(
-			{
-				cancellable: true,
-				location: vs.ProgressLocation.Notification,
-				title: `${isFlutter ? "Dart and Flutter" : "Dart"} logs are being captured. Reproduce your issue then click Cancel.`,
-			},
-			(_, token) => {
-				token.onCancellationRequested(() => completer.resolve());
-				return completer.promise;
-			},
-		);
+		try {
+			this.setLoggingState(true, !isLogging);
+			await vs.window.withProgress(
+				{
+					cancellable: true,
+					location: vs.ProgressLocation.Notification,
+					title: `${isFlutter ? "Dart and Flutter" : "Dart"} logs are being captured. Reproduce your issue then click Cancel.`,
+				},
+				(_, token) => {
+					if (token.isCancellationRequested)
+						completer.resolve();
+					token.onCancellationRequested(() => completer.resolve());
+					return completer.promise;
+				},
+			);
+		} finally {
+			this.activeLogCompleters.delete(completer);
+			// Skip context/event updates if already disposed so teardown cannot overwrite a new instance after reload.
+			if (!this.isDisposed && this.activeLogCompleters.size === 0)
+				this.setLoggingState(false, isLogging);
+			const index = this.disposables.indexOf(logger);
+			if (index !== -1)
+				this.disposables.splice(index, 1);
+			await logger.dispose();
+		}
 
-		isLogging = false;
-		this.onCaptureLogsEmitter.fire(isLogging);
-		await logger.dispose();
+		if (this.isDisposed)
+			return undefined;
 
 		const doc = await vs.workspace.openTextDocument(logUri);
 		await vs.window.showTextDocument(doc);
@@ -112,8 +130,18 @@ export class LoggingCommands implements IAmDisposable {
 	}
 
 	private stopLogging(): void {
-		if (this.currentLogCompleter)
-			this.currentLogCompleter.resolve();
+		for (const completer of this.activeLogCompleters)
+			completer.resolve();
+	}
+
+	/**
+	 * Updates `isLogging`, fires `onCaptureLogs` when needed, and updates the VS Code context key.
+	 */
+	private setLoggingState(isCapturing: boolean, fireEvent: boolean): void {
+		isLogging = isCapturing;
+		if (fireEvent)
+			this.onCaptureLogsEmitter.fire(isCapturing);
+		void vs.commands.executeCommand("setContext", DART_IS_CAPTURING_LOGS_CONTEXT, isCapturing);
 	}
 
 	private generateFilename(): string {
@@ -123,7 +151,15 @@ export class LoggingCommands implements IAmDisposable {
 		return `Dart-Code-Log-${formattedDate}.txt`;
 	}
 
+	/**
+	 * Stops any active log capture, resets the logging state and context, and disposes resources.
+	 */
 	public dispose(): void {
+		this.isDisposed = true;
+		const wasLogging = isLogging || this.activeLogCompleters.size > 0;
+		this.stopLogging();
+		this.activeLogCompleters.clear();
+		this.setLoggingState(false, wasLogging);
 		disposeAll(this.disposables);
 	}
 }
