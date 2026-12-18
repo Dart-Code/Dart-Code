@@ -76,13 +76,13 @@ export abstract class TreeNode {
 					? parent.name
 					: undefined;
 			if (parentName && name.startsWith(`${parentName} `))
-				return name.substr(parentName.length + 1); // +1 because of the space (included above).
+				return name.substr(parentName.length + 1).trimStart(); // +1 for the separator space, trimming any extra space left by skipped unnamed groups.
 
 			// Otherwise try next parent up.
 			parent = parent?.parent;
 		}
 
-		return name ?? "<unnamed>";
+		return name !== undefined ? name.trimStart() : "<unnamed>";
 	}
 
 	get isStale(): boolean {
@@ -593,7 +593,7 @@ export class TestModel {
 
 	/** Resolves a group/test parent node by protocol ID, falling back to the suite node. */
 	private getParentNode(suite: SuiteData, sessionID: string, parentID: number | undefined): SuiteNode | GroupNode {
-		return (parentID ? suite.getMyGroup(sessionID, parentID) : undefined) ?? suite.node;
+		return (parentID !== undefined ? suite.getMyGroup(sessionID, parentID) : undefined) ?? suite.node;
 	}
 
 	/**
