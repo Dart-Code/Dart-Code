@@ -65,18 +65,23 @@ export class TestSessionCoordinator implements IAmDisposable {
 	}
 
 	public handleDebugSessionEnd(debugSessionID: string, dartCodeDebugSessionID: string | undefined) {
+		dartCodeDebugSessionID ??= `untagged-session-${debugSessionID}`;
+
 		// Get the suite paths that have us as the owning debug session.
 		const suitePaths = Object.keys(this.owningDebugSessions).filter((suitePath) => {
 			const owningSessionID = this.owningDebugSessions[suitePath];
 			return owningSessionID === debugSessionID;
 		});
 
-		// End them all and remove from the lookup.
+		// End them all and remove from the lookups.
 		for (const suitePath of suitePaths) {
-			this.handleSuiteEnd(dartCodeDebugSessionID, this.data.suites.getForPath(suitePath)!);
-			this.owningDebugSessions[suitePath] = undefined;
 			delete this.owningDebugSessions[suitePath];
+			delete this.suiteOutlineVisitors[suitePath];
+			this.handleSuiteEnd(dartCodeDebugSessionID, suitePath);
 		}
+
+		delete this.debugSessionLookups[dartCodeDebugSessionID];
+		delete this.phantomGroupParents[dartCodeDebugSessionID];
 	}
 
 	public handleNotification(debugSessionID: string, dartCodeDebugSessionID: string, evt: Notification): void {
@@ -308,8 +313,8 @@ export class TestSessionCoordinator implements IAmDisposable {
 			: mappedValue ?? groupID;
 	}
 
-	private handleSuiteEnd(dartCodeDebugSessionID: string | undefined, suite: SuiteData) {
-		this.data.suiteDone(dartCodeDebugSessionID, suite.path);
+	private handleSuiteEnd(dartCodeDebugSessionID: string | undefined, suitePath: string) {
+		this.data.suiteDone(dartCodeDebugSessionID, suitePath);
 	}
 
 	private handlePrintNotification(dartCodeDebugSessionID: string, evt: PrintNotification) {
