@@ -249,7 +249,7 @@ describe("DartPackageUriTerminalLinkProvider", () => {
 	});
 
 	it("deduplicates identical and equivalent resolved paths across multiple projects", () => {
-		const equivalentDotPath = path.join(path.dirname(file1), "sub", "..", path.basename(file1));
+		const equivalentDotPath = [path.dirname(file1), "sub", "..", path.basename(file1)].join(path.sep);
 		provider.packageMaps = {
 			project1: fakePackageMap({}, () => file1),
 			project2: fakePackageMap({}, () => file1),
