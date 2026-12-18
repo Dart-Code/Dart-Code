@@ -296,7 +296,13 @@ export class ResourceConfig {
 		return undefined;
 	}
 
-	get analysisExcludedFolders(): string[] { return this.getConfig<string[]>("analysisExcludedFolders", []); }
+	get analysisExcludedFolders(): string[] {
+		const folders = this.getConfig<unknown>("analysisExcludedFolders", []);
+		if (!Array.isArray(folders))
+			return [];
+		// Ignore empty, whitespace-only, and non-string entries so they do not resolve to the workspace root.
+		return folders.filter((folder): folder is string => typeof folder === "string" && folder.trim().length > 0);
+	}
 	get cliAdditionalArgs(): string[] { return this.getConfig<string[]>("cliAdditionalArgs", []); }
 	get daemonPort(): undefined | number { return this.getConfig<null | number>("daemonPort", null); }
 	get evaluateGettersInDebugViews(): boolean { return this.getConfig<boolean>("evaluateGettersInDebugViews", true); }

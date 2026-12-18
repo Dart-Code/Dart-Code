@@ -148,6 +148,7 @@ export interface InternalExtensionApi {
 		flutterScreenshotPath: string | undefined;
 		flutterSdkPath: string | undefined;
 		flutterSdkPaths: string[];
+		for(uri?: Uri): { analysisExcludedFolders: string[] };
 		hasExplicitShowTodosSetting: boolean;
 		hotReloadOnSave: "never" | "manual" | "manualIfDirty" | "all" | "allIfDirty";
 		previewHotReloadOnSaveWatcher: boolean;

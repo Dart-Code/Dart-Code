@@ -1,9 +1,10 @@
 import { strict as assert } from "assert";
 import * as path from "path";
+import * as sinon from "sinon";
 import * as vs from "vscode";
 import { DebuggerType } from "../../shared/enums";
 import { fsPath } from "../../shared/utils/fs";
-import { activateWithoutAnalysis, defer, helloWorldFolder, privateApi, sb } from "../helpers";
+import { activateWithoutAnalysis, defer, extApi, helloWorldExampleSubFolder, helloWorldFolder, privateApi, sb } from "../helpers";
 
 type InspectResult = ReturnType<vs.WorkspaceConfiguration["inspect"]>;
 
@@ -31,6 +32,7 @@ function stubDartConfig(options: { inspectResult?: InspectResult; values?: Recor
 
 	const getConfiguration = sb.stub(vs.workspace, "getConfiguration").callThrough();
 	getConfiguration.withArgs("dart").returns(fakeConfig);
+	getConfiguration.withArgs("dart", sinon.match.any).returns(fakeConfig);
 	// Restore before privateApi.config.reload() because defer() runs before sb.restore().
 	defer("Restore config", () => {
 		getConfiguration.restore();
@@ -117,5 +119,57 @@ describe("Config path settings", () => {
 
 		assert.deepStrictEqual(privateApi.config.sdkPaths, []);
 		assert.deepStrictEqual(privateApi.config.flutterSdkPaths, [path.join(fsPath(helloWorldFolder), "relative-sdk")]);
+	});
+
+	it("filters empty, whitespace-only, and non-string entries out of analysisExcludedFolders while preserving valid entries", () => {
+		const values: Record<string, unknown> = {
+			analysisExcludedFolders: ["lib/excluded", "", "   ", "\t", ".", "./", "/abs/path", null, 123, undefined, {}],
+		};
+		stubDartConfig({ values });
+
+		assert.deepStrictEqual(
+			privateApi.config.for(helloWorldFolder).analysisExcludedFolders,
+			["lib/excluded", ".", "./", "/abs/path"],
+		);
+
+		values.analysisExcludedFolders = ["", "   "];
+		assert.deepStrictEqual(privateApi.config.for(helloWorldFolder).analysisExcludedFolders, []);
+
+		values.analysisExcludedFolders = "lib/excluded";
+		assert.deepStrictEqual(privateApi.config.for(helloWorldFolder).analysisExcludedFolders, []);
+
+		values.analysisExcludedFolders = null;
+		assert.deepStrictEqual(privateApi.config.for(helloWorldFolder).analysisExcludedFolders, []);
+	});
+
+	it("ignores empty, whitespace-only, and non-string entries in analysisExcludedFolders during project discovery", async () => {
+		const values: Record<string, unknown> = {
+			analysisExcludedFolders: ["nested_flutter_example", "", "   ", "\t", null, 42],
+		};
+		stubDartConfig({ values });
+		privateApi.clearCaches();
+		defer("clear caches", () => privateApi.clearCaches());
+
+		// Blank entries must not exclude the workspace root, while valid entries still exclude nested_flutter_example.
+		assert.deepStrictEqual(
+			await extApi.workspace.findProjectFolders(),
+			[fsPath(helloWorldFolder), fsPath(helloWorldExampleSubFolder)],
+		);
+
+		values.analysisExcludedFolders = ["nested_flutter_example", "example", "", "   "];
+		privateApi.clearCaches();
+		assert.deepStrictEqual(
+			await extApi.workspace.findProjectFolders(),
+			[fsPath(helloWorldFolder)],
+		);
+
+		// Explicit "." and "./" entries must continue to exclude the workspace root.
+		values.analysisExcludedFolders = ["."];
+		privateApi.clearCaches();
+		assert.deepStrictEqual(await extApi.workspace.findProjectFolders(), []);
+
+		values.analysisExcludedFolders = ["./"];
+		privateApi.clearCaches();
+		assert.deepStrictEqual(await extApi.workspace.findProjectFolders(), []);
 	});
 });
