@@ -3,43 +3,48 @@ import { commands, TextDocumentSaveReason, Uri, workspace } from "vscode";
 import { IAmDisposable } from "../../../../../src/shared/interfaces";
 import { disposeAll } from "../../../../../src/shared/utils";
 import { fsPath } from "../../../../../src/shared/utils/fs";
-import { isWithinWorkspace } from "../../../../../src/shared/vscode/project";
+import { isWithinWorkspace, locateBestProjectRoot } from "../../../../../src/shared/vscode/project";
 import { isInsideFolderNamed } from "../../../../../src/shared/vscode/utils";
 import { config } from "../config";
 import { isInsideFlutterProject } from "../utils";
 
 export class GenerateLocalizationsOnSaveHandler implements IAmDisposable {
 	private disposables: IAmDisposable[] = [];
-	private debounceDelayTimer: NodeJS.Timeout | undefined;
+	private readonly debounceDelayTimers = new Map<string, NodeJS.Timeout>();
 
-	// Track save reason so we can avoid hot reloading on auto-saves.
-	private lastSaveReason: TextDocumentSaveReason | undefined;
-	// And whether any saved file was dirty to support `..ifDirty` settings.
-	private isSavingDirtyFile = false;
+	// Track save reason and dirty state per file so multi-file saves (Save All) do not clobber one another.
+	private readonly pendingSaveState = new Map<string, { reason: TextDocumentSaveReason; isDirty: boolean }>();
 
 	constructor() {
 		this.disposables.push(workspace.onWillSaveTextDocument((e) => {
 			if (!this.isGeneratableFile(e.document))
 				return;
 
-			this.lastSaveReason = e.reason;
-			this.isSavingDirtyFile = this.isSavingDirtyFile || e.document.isDirty;
+			this.pendingSaveState.set(fsPath(e.document.uri), {
+				isDirty: e.document.isDirty,
+				reason: e.reason,
+			});
 		}));
 		this.disposables.push(workspace.onDidSaveTextDocument((td) => {
 			this.triggerGeneration(td);
 		}));
 	}
 
+	/**
+	 * Schedules a debounced `flutter.task.genl10n` task for the saved `.arb` file's project
+	 * when enabled by `dart.flutterGenerateLocalizationsOnSave`.
+	 */
 	private triggerGeneration(file: { uri: Uri, isUntitled?: boolean, languageId?: string }) {
-		const isAutoSave = this.lastSaveReason === TextDocumentSaveReason.FocusOut ||
-			this.lastSaveReason === TextDocumentSaveReason.AfterDelay;
-
-		// Never do anything for files inside .dart_tool folders.
 		if (!this.isGeneratableFile(file))
 			return;
 
-		const isDirty = this.isSavingDirtyFile;
-		this.isSavingDirtyFile = false;
+		const filePath = fsPath(file.uri);
+		const saveState = this.pendingSaveState.get(filePath);
+		this.pendingSaveState.delete(filePath);
+
+		const isAutoSave = saveState?.reason === TextDocumentSaveReason.FocusOut ||
+			saveState?.reason === TextDocumentSaveReason.AfterDelay;
+		const isDirty = saveState?.isDirty ?? false;
 
 		const configSetting = config.flutterGenerateLocalizationsOnSave;
 		if (configSetting === "never" || (isAutoSave && (configSetting === "manual" || configSetting === "manualIfDirty")))
@@ -49,18 +54,18 @@ export class GenerateLocalizationsOnSaveHandler implements IAmDisposable {
 			return;
 
 		const commandToRun = "flutter.task.genl10n";
-		const args = [file.uri];
+		const projectRoot = locateBestProjectRoot(filePath) ?? filePath;
 
-		// Debounce to avoid reloading multiple times during multi-file-save (Save All).
+		// Debounce per project to avoid running gen-l10n multiple times for the same project during multi-file-save (Save All).
 		// Hopefully we can improve in future: https://github.com/microsoft/vscode/issues/86087
-		if (this.debounceDelayTimer) {
-			clearTimeout(this.debounceDelayTimer);
-		}
+		const existingTimer = this.debounceDelayTimers.get(projectRoot);
+		if (existingTimer)
+			clearTimeout(existingTimer);
 
-		this.debounceDelayTimer = setTimeout(() => {
-			this.debounceDelayTimer = undefined;
-			void commands.executeCommand(commandToRun, args);
-		}, 200);
+		this.debounceDelayTimers.set(projectRoot, setTimeout(() => {
+			this.debounceDelayTimers.delete(projectRoot);
+			void commands.executeCommand(commandToRun, file.uri);
+		}, 200));
 	}
 
 	private isGeneratableFile(file: { uri: Uri, isUntitled?: boolean, languageId?: string }) {
@@ -89,8 +94,10 @@ export class GenerateLocalizationsOnSaveHandler implements IAmDisposable {
 	}
 
 	public dispose(): void | Promise<void> {
-		if (this.debounceDelayTimer)
-			clearTimeout(this.debounceDelayTimer);
+		for (const timer of this.debounceDelayTimers.values())
+			clearTimeout(timer);
+		this.debounceDelayTimers.clear();
+		this.pendingSaveState.clear();
 
 		disposeAll(this.disposables);
 	}

@@ -150,7 +150,7 @@ export abstract class BaseTaskProvider implements vs.TaskProvider {
 		return this.resolveTask(task);
 	}
 
-	protected async runProjectTask(uri: vs.Uri, command: string, args: string[]) {
+	protected async runProjectTask(uri: vs.Uri | undefined, command: string, args: string[]) {
 		const projectRoot = uri ? locateBestProjectRoot(fsPath(uri)) : undefined;
 		const projectRootUri = projectRoot ? vs.Uri.file(projectRoot) : undefined;
 		return this.runTask(projectRootUri, command, args);
