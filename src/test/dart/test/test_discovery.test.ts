@@ -509,6 +509,202 @@ hello_world
 		checkTreeNodeResults(makeTestTextTree({ uriFilter: helloWorldRenameTestFile }).join("\n"), afterRunTree);
 	});
 
+	it("restores hidden skipped groups and nested dynamic parent tests when a child starts running", async () => {
+		// https://github.com/Dart-Code/Dart-Code/issues/6698
+		await setConfigForTest("dart", "showSkippedTests", false);
+		const errorSpy = sb.spy(privateApi.logger, "error");
+
+		const controller = privateApi.testController!;
+		const model = privateApi.testModel;
+		const suitePath = path.join(path.dirname(fsPath(helloWorldTestDiscoveryFile)), "hidden_skipped_group_test.dart");
+		const suiteUri = vs.Uri.file(suitePath);
+
+		const createTrackedRun = (sessionID: string) => {
+			const run = controller.controller.createTestRun(new vs.TestRunRequest());
+			const started: vs.TestItem[] = [];
+			const passed: vs.TestItem[] = [];
+			const skipped: vs.TestItem[] = [];
+			const startedSpy = sb.spy(run, "started");
+			const passedSpy = sb.spy(run, "passed");
+			const skippedSpy = sb.spy(run, "skipped");
+			controller.registerTestRun(sessionID, run, { wasStartedByTestRunner: true });
+			defer(`End test session ${sessionID}`, () => {
+				controller.handleDebugSessionEnd({ configuration: { dartCodeDebugSessionID: sessionID } } as unknown as vs.DebugSession);
+				run.end();
+			});
+			const collect = () => {
+				started.splice(0, started.length, ...startedSpy.getCalls().map((c) => c.args[0]));
+				passed.splice(0, passed.length, ...passedSpy.getCalls().map((c) => c.args[0]));
+				skipped.splice(0, skipped.length, ...skippedSpy.getCalls().map((c) => c.args[0]));
+			};
+			return { collect, passed, skipped, started };
+		};
+
+		// Outline discovery with nested groups and a dynamic parent test inside a group.
+		const outlineSession = "hidden_skipped_outline";
+		const suite = model.suiteDiscovered(outlineSession, suitePath);
+		model.groupDiscovered(outlineSession, suitePath, TestSource.Outline, 1, "outer", undefined, suitePath, undefined);
+		model.groupDiscovered(outlineSession, suitePath, TestSource.Outline, 2, "outer inner", 1, suitePath, undefined);
+		model.testDiscovered(outlineSession, suitePath, TestSource.Outline, 3, "outer inner my test", 2, suitePath, undefined, undefined);
+		model.groupDiscovered(outlineSession, suitePath, TestSource.Outline, 4, "dyn group", undefined, suitePath, undefined);
+		model.testDiscovered(outlineSession, suitePath, TestSource.Outline, 5, "dyn group dyn $x", 4, suitePath, undefined, undefined, false, [
+			{ isDynamic: false, name: "dyn group" },
+			{ isDynamic: true, name: "dyn $x" },
+		]);
+		model.testDiscovered(outlineSession, suitePath, TestSource.Outline, 6, "visible test", undefined, suitePath, undefined, undefined);
+		model.updateSuiteTestCountLabels(suite, true);
+
+		// Run 1: my test and dyn 1 are skipped, hiding outer, inner, dyn group, and dyn $x.
+		const session1 = "hidden_skipped_run_1";
+		const run1 = createTrackedRun(session1);
+		model.suiteStarted(session1, suitePath);
+		model.groupDiscovered(session1, suitePath, TestSource.Result, 10, "outer", undefined, suitePath, undefined);
+		model.groupDiscovered(session1, suitePath, TestSource.Result, 11, "outer inner", 10, suitePath, undefined);
+		model.testDiscovered(session1, suitePath, TestSource.Result, 101, "outer inner my test", 11, suitePath, undefined, undefined, true);
+		model.testDone(session1, suitePath, 101, "skipped", undefined);
+		model.groupDiscovered(session1, suitePath, TestSource.Result, 12, "dyn group", undefined, suitePath, undefined);
+		model.testDiscovered(session1, suitePath, TestSource.Result, 102, "dyn group dyn 1", 12, suitePath, undefined, undefined, true);
+		model.testDone(session1, suitePath, 102, "skipped", undefined);
+		model.testDiscovered(session1, suitePath, TestSource.Result, 103, "visible test", undefined, suitePath, undefined, undefined, true);
+		model.testDone(session1, suitePath, 103, "success", undefined);
+		model.suiteDone(session1, suitePath);
+		run1.collect();
+
+		const suiteItem = findSuiteNode(suitePath);
+		assert.equal(suiteItem.children.get(`GROUP:${suitePath}:outer`), undefined);
+		assert.equal(suiteItem.children.get(`GROUP:${suitePath}:dyn group`), undefined);
+		assert.ok(suiteItem.children.get(`TEST:${suitePath}:visible test`));
+		// run.skipped must still receive the exact started TestItem even after hiding deletes mappings.
+		assert.equal(run1.started.length, 3);
+		assert.equal(run1.skipped.length, 2);
+		assert.equal(run1.skipped[0], run1.started[0]);
+		assert.equal(run1.skipped[1], run1.started[1]);
+		assert.equal(run1.passed.length, 1);
+		assert.equal(run1.passed[0], run1.started[2]);
+
+		// Refreshing hidden nodes while still skipped must not log "Failed to find parent".
+		model.updateSuiteTestCountLabels(suite, true);
+		model.testDiscovered(outlineSession, suitePath, TestSource.Outline, 3, "outer inner my test", 2, suitePath, undefined, undefined);
+		assert.equal(errorSpy.callCount, 0);
+
+		// Run 2: starting my test and dyn 1 restores live ancestor chains before run.started fires.
+		const session2 = "hidden_skipped_run_2";
+		const run2 = createTrackedRun(session2);
+		model.suiteStarted(session2, suitePath);
+		model.groupDiscovered(session2, suitePath, TestSource.Result, 20, "outer", undefined, suitePath, undefined);
+		model.groupDiscovered(session2, suitePath, TestSource.Result, 21, "outer inner", 20, suitePath, undefined);
+		model.testDiscovered(session2, suitePath, TestSource.Result, 201, "outer inner my test", 21, suitePath, undefined, undefined, true);
+		run2.collect();
+
+		const outerItem = suiteItem.children.get(`GROUP:${suitePath}:outer`);
+		assert.ok(outerItem, "Expected outer group to reappear when child starts running");
+		const innerItem = outerItem.children.get(`GROUP:${suitePath}:outer inner`);
+		assert.ok(innerItem, "Expected inner group to reappear when child starts running");
+		const myTestItem = innerItem.children.get(`TEST:${suitePath}:outer inner my test`);
+		assert.ok(myTestItem, "Expected my test to reappear under live inner group");
+		assert.equal(run2.started[0], myTestItem);
+		assert.equal(run2.started[0].parent, innerItem);
+		assert.equal(innerItem.parent, outerItem);
+		assert.equal(outerItem.parent, suiteItem);
+
+		model.testDone(session2, suitePath, 201, "success", undefined);
+		model.groupDiscovered(session2, suitePath, TestSource.Result, 22, "dyn group", undefined, suitePath, undefined);
+		model.testDiscovered(session2, suitePath, TestSource.Result, 202, "dyn group dyn 1", 22, suitePath, undefined, undefined, true);
+		run2.collect();
+
+		const dynGroupItem = suiteItem.children.get(`GROUP:${suitePath}:dyn group`);
+		assert.ok(dynGroupItem, "Expected dyn group to reappear when runtime child starts running");
+		const dynParentItem = dynGroupItem.children.get(`TEST:${suitePath}:dyn group dyn $x`);
+		assert.ok(dynParentItem, "Expected dynamic parent test to reappear when runtime child starts running");
+		const dyn1Item = dynParentItem.children.get(`TEST:${suitePath}:dyn group dyn 1`);
+		assert.ok(dyn1Item, "Expected dyn 1 to reappear under live dynamic parent test");
+		assert.equal(run2.started[1], dyn1Item);
+
+		model.testDone(session2, suitePath, 202, "success", undefined);
+		model.suiteDone(session2, suitePath);
+		run2.collect();
+
+		assert.equal(run2.passed.length, 2);
+		assert.equal(run2.passed[0], run2.started[0]);
+		assert.equal(run2.passed[1], run2.started[1]);
+		assert.equal(errorSpy.callCount, 0);
+		checkTreeNodeResults(makeTestTextTree({ sortByLabel: true, uriFilter: suiteUri }).join("\n"), `
+hello_world
+    test/hidden_skipped_group_test.dart [3/3 passed] Passed
+        dyn group [1/1 passed] Passed
+            dyn $x [1/1 passed] Passed
+                dyn 1 Passed
+        outer [1/1 passed] Passed
+            inner [1/1 passed] Passed
+                my test Passed
+        visible test Passed
+		`);
+	});
+
+	it("restores a hidden skipped group for a new runtime test while keeping skipped siblings hidden and completes re-skipped tests", async () => {
+		// https://github.com/Dart-Code/Dart-Code/issues/6698
+		await setConfigForTest("dart", "showSkippedTests", false);
+		const errorSpy = sb.spy(privateApi.logger, "error");
+
+		const controller = privateApi.testController!;
+		const model = privateApi.testModel;
+		const suitePath = path.join(path.dirname(fsPath(helloWorldTestDiscoveryFile)), "hidden_skipped_sibling_test.dart");
+		const suiteUri = vs.Uri.file(suitePath);
+
+		const run = controller.controller.createTestRun(new vs.TestRunRequest());
+		const startedSpy = sb.spy(run, "started");
+		const passedSpy = sb.spy(run, "passed");
+		const skippedSpy = sb.spy(run, "skipped");
+		const sessionID = "hidden_skipped_sibling_session";
+		controller.registerTestRun(sessionID, run, { wasStartedByTestRunner: true });
+		defer("End hidden skipped sibling test session", () => {
+			controller.handleDebugSessionEnd({ configuration: { dartCodeDebugSessionID: sessionID } } as unknown as vs.DebugSession);
+			run.end();
+		});
+
+		// Run 1: skipped sibling runs and skips, hiding both sibling and group.
+		model.suiteStarted(sessionID, suitePath);
+		model.groupDiscovered(sessionID, suitePath, TestSource.Result, 1, "skipped group", undefined, suitePath, undefined);
+		model.testDiscovered(sessionID, suitePath, TestSource.Result, 10, "skipped group skipped sibling", 1, suitePath, undefined, undefined, true);
+		model.testDone(sessionID, suitePath, 10, "skipped", undefined);
+
+		const suiteItem = findSuiteNode(suitePath);
+		assert.equal(suiteItem.children.get(`GROUP:${suitePath}:skipped group`), undefined);
+		assert.equal(skippedSpy.firstCall.args[0], startedSpy.firstCall.args[0]);
+
+		// Run 2: skipped sibling starts and skips again; group restores live, then hides again with run.skipped on the started item.
+		model.testDiscovered(sessionID, suitePath, TestSource.Result, 11, "skipped group skipped sibling", 1, suitePath, undefined, undefined, true);
+		const reShownGroup = suiteItem.children.get(`GROUP:${suitePath}:skipped group`);
+		assert.ok(reShownGroup);
+		const reShownSibling = reShownGroup.children.get(`TEST:${suitePath}:skipped group skipped sibling`);
+		assert.ok(reShownSibling);
+		assert.equal(startedSpy.secondCall.args[0], reShownSibling);
+
+		model.testDone(sessionID, suitePath, 11, "skipped", undefined);
+		assert.equal(suiteItem.children.get(`GROUP:${suitePath}:skipped group`), undefined);
+		assert.equal(skippedSpy.secondCall.args[0], reShownSibling);
+
+		// Discovering a new runtime test under the hidden group restores the group and keeps the skipped sibling hidden.
+		model.testDiscovered(sessionID, suitePath, TestSource.Result, 12, "skipped group new runtime test", 1, suitePath, undefined, undefined, true);
+		const liveGroup = suiteItem.children.get(`GROUP:${suitePath}:skipped group`);
+		assert.ok(liveGroup);
+		const newTestItem = liveGroup.children.get(`TEST:${suitePath}:skipped group new runtime test`);
+		assert.ok(newTestItem);
+		assert.equal(liveGroup.children.get(`TEST:${suitePath}:skipped group skipped sibling`), undefined);
+		assert.equal(startedSpy.thirdCall.args[0], newTestItem);
+
+		model.testDone(sessionID, suitePath, 12, "success", undefined);
+		model.suiteDone(sessionID, suitePath);
+		assert.equal(passedSpy.firstCall.args[0], newTestItem);
+		assert.equal(errorSpy.callCount, 0);
+		checkTreeNodeResults(makeTestTextTree({ uriFilter: suiteUri }).join("\n"), `
+hello_world
+    test/hidden_skipped_sibling_test.dart [1/1 passed] Passed
+        skipped group [1/1 passed] Passed
+            new runtime test Passed
+		`);
+	});
+
 	it("handles renaming of discovered tests", async () => {
 		await openFile(helloWorldRenameTestFile);
 		await setTestContent(`

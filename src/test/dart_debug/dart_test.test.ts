@@ -447,6 +447,99 @@ hello_world
 		checkTreeNodeResults(actualResults, expectedResults);
 	});
 
+	it("restores a hidden skipped group when an un-skipped test inside it runs end-to-end", async () => {
+		// https://github.com/Dart-Code/Dart-Code/issues/6698
+		await setConfigForTest("dart", "showSkippedTests", false);
+		const errorSpy = sb.spy(privateApi.logger, "error");
+		const emptyTestPath = fsPath(helloWorldTestEmptyFile);
+		defer("Restore empty_test.dart", async () => {
+			writeFileSync(emptyTestPath, "");
+			await vs.commands.executeCommand("workbench.action.files.revert");
+		});
+		writeFileSync(emptyTestPath, "");
+		const editor = await openFile(helloWorldTestEmptyFile);
+		const skippedContent = `
+import 'package:test/test.dart';
+
+void main() {
+  group('skipped group', () {
+    test('my test', () {}, skip: true);
+  });
+  test('visible test', () {});
+}
+		`.trim();
+		await setTestContent(skippedContent);
+		await editor.document.save();
+		await getExpectedOutline(editor.document);
+		privateApi.testDiscoverer?.forceUpdate(helloWorldTestEmptyFile);
+
+		const controller = privateApi.testController!;
+		const createTestRunOriginal = controller.controller.createTestRun.bind(controller.controller);
+		const capturedRuns: Array<{
+			started: Array<{ item: vs.TestItem; parent: vs.TestItem | undefined; groupInSuite: vs.TestItem | undefined }>;
+			passed: vs.TestItem[];
+			skipped: vs.TestItem[];
+		}> = [];
+		const suiteItem = findSuiteNode(emptyTestPath);
+		sb.stub(controller.controller, "createTestRun").callsFake((...args: Parameters<typeof controller.controller.createTestRun>) => {
+			const run = createTestRunOriginal(...args);
+			const record = {
+				passed: [] as vs.TestItem[],
+				skipped: [] as vs.TestItem[],
+				started: [] as Array<{ item: vs.TestItem; parent: vs.TestItem | undefined; groupInSuite: vs.TestItem | undefined }>,
+			};
+			capturedRuns.push(record);
+			const origStarted = run.started.bind(run);
+			const origPassed = run.passed.bind(run);
+			const origSkipped = run.skipped.bind(run);
+			sb.stub(run, "started").callsFake((item: vs.TestItem) => {
+				record.started.push({
+					groupInSuite: suiteItem.children.get(`GROUP:${emptyTestPath}:skipped group`),
+					item,
+					parent: item.parent,
+				});
+				origStarted(item);
+			});
+			sb.stub(run, "passed").callsFake((item: vs.TestItem, duration?: number) => {
+				record.passed.push(item);
+				origPassed(item, duration);
+			});
+			sb.stub(run, "skipped").callsFake((item: vs.TestItem) => {
+				record.skipped.push(item);
+				origSkipped(item);
+			});
+			return run;
+		});
+
+		// Run 1: my test is skipped so both my test and skipped group hide.
+		await controller.runTests(false, false, new vs.TestRunRequest([suiteItem]), fakeCancellationToken);
+		assert.equal(suiteItem.children.get(`GROUP:${emptyTestPath}:skipped group`), undefined);
+		const run1MyTestStart = capturedRuns[0].started.find((s) => s.item.label === "my test");
+		assert.ok(run1MyTestStart);
+		assert.deepStrictEqual(capturedRuns[0].skipped, [run1MyTestStart.item]);
+
+		// Edit to un-skip my test, save, and re-run the suite.
+		await setTestContent(skippedContent.replace(", skip: true", ""));
+		await editor.document.save();
+		await getExpectedOutline(editor.document);
+		privateApi.testDiscoverer?.forceUpdate(helloWorldTestEmptyFile);
+
+		await controller.runTests(false, false, new vs.TestRunRequest([suiteItem]), fakeCancellationToken);
+		const run2MyTestStart = capturedRuns[1].started.find((s) => s.item.label === "my test");
+		assert.ok(run2MyTestStart);
+		assert.ok(run2MyTestStart.groupInSuite, "Expected skipped group to be attached to suite when my test starts");
+		assert.equal(run2MyTestStart.parent, run2MyTestStart.groupInSuite);
+		assert.equal(capturedRuns[1].passed.includes(run2MyTestStart.item), true, "Expected run.passed on the same TestItem passed to run.started");
+		assert.equal(errorSpy.callCount, 0);
+		checkTreeNodeResults(makeTestTextTree({ uriFilter: helloWorldTestEmptyFile }).join("\n"), `
+hello_world
+    test/empty_test.dart [2/2 passed] Passed
+        skipped group [1/1 passed] Passed
+            my test Passed
+        visible test Passed
+		`);
+	});
+
 	it.skip("removes stale results when running a full suite", () => {
 		// Need to rename a test or something to ensure we get a stale result
 		// after a full suite run?
