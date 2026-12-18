@@ -792,6 +792,27 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 				}
 				: undefined,
 			createHotReloadOnSaveHandler: () => new HotReloadOnSaveHandler(),
+			createWidgetPreviewManagerForTest: sdks.flutter
+				? (options) => {
+					const flutterSdkPath = sdks.flutter;
+					if (!flutterSdkPath)
+						throw new Error("Flutter SDK is required");
+					const firstFlutterProject = workspaceContext.firstFlutterProject;
+					const firstWorkspaceFolder = vs.workspace.workspaceFolders?.[0];
+					const defaultWorkingDir = firstFlutterProject
+						? getPubWorkspaceFolderOrPackageFolderPath(firstFlutterProject)
+						: (firstWorkspaceFolder ? fsPath(firstWorkspaceFolder.uri) : "");
+					return new FlutterWidgetPreviewManager(
+						logger,
+						flutterSdkPath,
+						options.dtdUri ?? dartToolingDaemon?.dtdUri,
+						options.devtoolsServerUri ?? devTools?.devtoolsUrl,
+						options.tempWorkingDirectory ?? defaultWorkingDir,
+						options.location,
+						options.behavior,
+					);
+				}
+				: undefined,
 			currentAnalysis: () => withTimeout(analyzer.onCurrentAnalysisComplete, "In-progress analysis did not complete", 120),
 			dartCapabilities,
 			dartCommands,

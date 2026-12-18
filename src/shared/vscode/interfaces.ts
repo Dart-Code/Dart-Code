@@ -280,6 +280,15 @@ export interface InternalExtensionApi {
 		dispose(): Promise<void>;
 	};
 	createHotReloadOnSaveHandler?: () => IAmDisposable & { readonly hasFileSystemWatcher: boolean };
+	createWidgetPreviewManagerForTest?: (options: {
+		location: "sidebar" | "beside";
+		behavior: "startEagerly" | "startLazily";
+		dtdUri?: Promise<string | undefined>;
+		devtoolsServerUri?: Promise<string | undefined>;
+		tempWorkingDirectory?: string;
+	}) => IAmDisposable & {
+		showPreview(): Promise<void>;
+	};
 	getExperiments?: (logger: Logger, workspaceContext: WorkspaceContext, context: Context) => unknown;
 	hotReloadOnSaveHandler?: {
 		readonly hasFileSystemWatcher: boolean;
