@@ -36,10 +36,16 @@ export class TestSessionCoordinator implements IAmDisposable {
 	private suiteOutlineVisitors: Record<string, TestOutlineVisitor | undefined> = {};
 
 	/**
+	 * For each debug session ID, stores raw `package:test` names for non-root groups so nested unnamed
+	 * groups (whose prefixed name equals `${parentRawName} `) can be recognized as phantom groups.
+	 */
+	private groupRawNames: Record<string, Map<number, string> | undefined> = {};
+
+	/**
 	 * For each debug session ID, stores a mapping of phantom (empty) groups and their parent IDs so we can
 	 * jump over them.
 	 */
-	private phantomGroupParents: Record<string, Record<number, number | null | undefined>> = {};
+	private phantomGroupParents: Record<string, Map<number, number | null> | undefined> = {};
 
 	constructor(private readonly logger: Logger, private readonly data: TestModel, private readonly fileTracker: { getOutlineFor(uri: URI): Outline | undefined }) { }
 
@@ -198,7 +204,7 @@ export class TestSessionCoordinator implements IAmDisposable {
 
 		const rawGroupID = evt.test.groupIDs?.length ? evt.test.groupIDs[evt.test.groupIDs.length - 1] : undefined;
 		const groupID = this.getRealGroupId(dartCodeDebugSessionID, rawGroupID);
-		const groupName = groupID ? suite.getMyGroup(dartCodeDebugSessionID, groupID)?.name : undefined;
+		const groupName = groupID !== undefined ? suite.getMyGroup(dartCodeDebugSessionID, groupID)?.name : undefined;
 		const localTestName = groupName && testName?.startsWith(`${groupName} `)
 			? testName.slice(groupName.length + 1)
 			: testName;
@@ -277,11 +283,27 @@ export class TestSessionCoordinator implements IAmDisposable {
 	}
 
 	private handleGroupNotification(dartCodeDebugSessionID: string, evt: GroupNotification) {
+		const groupID = evt.group.id;
+		const groupName = evt.group.name;
+		const parentID = evt.group.parentID ?? undefined;
+		const groupRawNames = dartCodeDebugSessionID
+			? (this.groupRawNames[dartCodeDebugSessionID] ??= new Map<number, string>())
+			: undefined;
+		const parentRawName = parentID !== undefined ? groupRawNames?.get(parentID) : undefined;
+		// `package:test` prefixes child names with `${parentName} ` for non-root groups, so a nested
+		// `group('', ...)` arrives as `" "` or `"<parentName> "` rather than `""`.
+		const isPhantomGroup = !groupName || (parentRawName !== undefined && groupName === `${parentRawName} `);
+
+		// Skip recording a prefix for the implicit root group (`parentID == null` with empty name), because
+		// `package:test` does not prefix top-level child names with a leading space.
+		if (groupRawNames && groupName !== undefined && (parentID !== undefined || groupName))
+			groupRawNames.set(groupID, groupName);
+
 		// Skip phantom groups.
-		if (!evt.group.name) {
+		if (isPhantomGroup) {
 			if (dartCodeDebugSessionID) {
-				this.phantomGroupParents[dartCodeDebugSessionID] = this.phantomGroupParents[dartCodeDebugSessionID] || {};
-				this.phantomGroupParents[dartCodeDebugSessionID][evt.group.id] = evt.group.parentID ?? null; // Null signifies top-level.
+				const mapping = this.phantomGroupParents[dartCodeDebugSessionID] ??= new Map<number, number | null>();
+				mapping.set(groupID, evt.group.parentID ?? null); // Null signifies top-level.
 			}
 			return;
 		}
@@ -295,17 +317,30 @@ export class TestSessionCoordinator implements IAmDisposable {
 		const { path: groupPath, line, character } = this.getLocation(evt.group);
 
 		const range = this.getRangeForNode(suite, groupPath, line ?? undefined, character ?? undefined);
-		this.data.groupDiscovered(dartCodeDebugSessionID, suite.path, TestSource.Result, evt.group.id, evt.group.name, this.getRealGroupId(dartCodeDebugSessionID, evt.group.parentID), groupPath, range, true);
+		this.data.groupDiscovered(dartCodeDebugSessionID, suite.path, TestSource.Result, groupID, evt.group.name, this.getRealGroupId(dartCodeDebugSessionID, parentID), groupPath, range, true);
 	}
 
-	private getRealGroupId(dartCodeDebugSessionID: string, groupID: number | undefined) {
+	/** Walks `phantomGroupParents` to resolve `groupID` to the nearest non-phantom ancestor ID (or `undefined` for suite root). */
+	private getRealGroupId(dartCodeDebugSessionID: string, groupID: number | undefined): number | undefined {
+		if (groupID === undefined)
+			return undefined;
 		const mapping = dartCodeDebugSessionID ? this.phantomGroupParents[dartCodeDebugSessionID] : undefined;
-		const mappedValue = mapping && groupID ? mapping[groupID] : undefined;
-		// Null is a special value that means undefined top-level)
-		return mappedValue === null
-			? undefined
-			// Whereas a real undefined we just pass-through as it was.
-			: mappedValue ?? groupID;
+		if (!mapping)
+			return groupID;
+
+		const visited = new Set<number>();
+		let currentID: number | null | undefined = groupID;
+		while (currentID !== undefined && currentID !== null && mapping.has(currentID)) {
+			if (visited.has(currentID)) {
+				this.logger.warn(`Detected cyclic phantom group parent mapping for group ${currentID} in session ${dartCodeDebugSessionID}`);
+				return undefined;
+			}
+			visited.add(currentID);
+			currentID = mapping.get(currentID);
+		}
+
+		// Null is a special value that means top-level (undefined).
+		return currentID ?? undefined;
 	}
 
 	private handleSuiteEnd(dartCodeDebugSessionID: string | undefined, suite: SuiteData) {
