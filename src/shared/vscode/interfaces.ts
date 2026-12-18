@@ -143,6 +143,7 @@ export interface InternalExtensionApi {
 		customDartDapPath: string | undefined;
 		customFlutterDapPath: string | undefined;
 		daemonPort: number | undefined;
+		dynamicTestTracking: boolean;
 		flutterHotReloadOnSave: "never" | "manual" | "manualIfDirty" | "all" | "allIfDirty";
 		flutterScreenshotPath: string | undefined;
 		flutterSdkPath: string | undefined;

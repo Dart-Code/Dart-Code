@@ -519,6 +519,375 @@ void main() => test("test 2 renamed during run", () {});
 		assert.equal(makeTestTextTree({ uriFilter: helloWorldRenameTestFile }).join("\n").includes("(tearDownAll)"), false);
 	});
 
+	it("drops removed nodes and descendants from SuiteData so same-name reuse under a new parent does not corrupt unrelated siblings", () => {
+		const model = privateApi.testModel;
+		const suitePath = path.join(path.dirname(fsPath(helloWorldTestDiscoveryFile)), "removed_node_reuse_test.dart");
+		const outlineSession1 = "removed_node_outline_1";
+		const suite = model.suiteDiscovered(outlineSession1, suitePath);
+
+		const authGroup = model.groupDiscovered(outlineSession1, suitePath, TestSource.Outline, 1, "auth", undefined, suitePath, undefined);
+		const loginGroup = model.groupDiscovered(outlineSession1, suitePath, TestSource.Outline, 2, "auth login", 1, suitePath, undefined);
+		const worksTest = model.testDiscovered(outlineSession1, suitePath, TestSource.Outline, 3, "auth login works", 2, suitePath, undefined, undefined);
+		const logoutTest = model.testDiscovered(outlineSession1, suitePath, TestSource.Outline, 4, "auth logout works", 1, suitePath, undefined, undefined);
+		const dynamicGroup = model.groupDiscovered(outlineSession1, suitePath, TestSource.Outline, 5, "group $x", undefined, suitePath, undefined);
+		const dynamicRuntimeChildGroup = model.groupDiscovered("runtime_1", suitePath, TestSource.Result, 6, "group a", undefined, suitePath, undefined);
+		const dynamicRuntimeChildTest = model.testDiscovered("runtime_1", suitePath, TestSource.Result, 7, "group a leaf", 6, suitePath, undefined, undefined);
+		assert.equal(dynamicRuntimeChildGroup.parent, dynamicGroup);
+		assert.equal(dynamicRuntimeChildTest.parent, dynamicRuntimeChildGroup);
+		model.updateSuiteTestCountLabels(suite, true);
+
+		// Delete nested "auth login" and "group $x" via Outline update.
+		const outlineSession2 = "removed_node_outline_2";
+		model.markAllAsPotentiallyDeleted(suite, TestSource.Outline);
+		model.groupDiscovered(outlineSession2, suitePath, TestSource.Outline, 1, "auth", undefined, suitePath, undefined);
+		model.testDiscovered(outlineSession2, suitePath, TestSource.Outline, 2, "auth logout works", 1, suitePath, undefined, undefined);
+		model.removeAllPotentiallyDeletedNodes(suite, TestSource.Outline);
+		model.updateSuiteTestCountLabels(suite, true);
+
+		assert.equal(loginGroup.parent, undefined);
+		assert.equal(worksTest.parent, undefined);
+		assert.equal(dynamicRuntimeChildGroup.parent, undefined);
+		assert.equal(dynamicRuntimeChildTest.parent, undefined);
+		assert.equal(suite.getAllGroups().includes(loginGroup), false);
+		assert.equal(suite.getAllGroups().includes(dynamicRuntimeChildGroup), false);
+		assert.equal(suite.getAllTests().includes(worksTest), false);
+		assert.equal(suite.getAllTests().includes(dynamicRuntimeChildTest), false);
+		assert.equal(suite.reuseMatchingGroup("auth login"), undefined);
+		assert.equal(suite.reuseMatchingGroup("group a"), undefined);
+		assert.equal(suite.reuseMatchingTest("auth login works"), undefined);
+		assert.equal(suite.reuseMatchingTest("group a leaf"), undefined);
+		assert.equal(suite.getMyGroup(outlineSession1, 2), undefined);
+		assert.equal(suite.getCurrentTest(outlineSession1, 3), undefined);
+		assert.equal(suite.getMyGroup("runtime_1", 6), undefined);
+		assert.equal(suite.getCurrentTest("runtime_1", 7), undefined);
+
+		// Re-adding a top-level "auth login" group must create fresh nodes without splicing "auth".
+		const outlineSession3 = "removed_node_outline_3";
+		model.markAllAsPotentiallyDeleted(suite, TestSource.Outline);
+		model.groupDiscovered(outlineSession3, suitePath, TestSource.Outline, 1, "auth", undefined, suitePath, undefined);
+		model.testDiscovered(outlineSession3, suitePath, TestSource.Outline, 2, "auth logout works", 1, suitePath, undefined, undefined);
+		const topLevelLoginGroup = model.groupDiscovered(outlineSession3, suitePath, TestSource.Outline, 3, "auth login", undefined, suitePath, undefined);
+		const topLevelWorksTest = model.testDiscovered(outlineSession3, suitePath, TestSource.Outline, 4, "auth login works", 3, suitePath, undefined, undefined);
+		model.removeAllPotentiallyDeletedNodes(suite, TestSource.Outline);
+		model.updateSuiteTestCountLabels(suite, true);
+
+		assert.notEqual(topLevelLoginGroup, loginGroup);
+		assert.notEqual(topLevelWorksTest, worksTest);
+		assert.deepStrictEqual(authGroup.children, [logoutTest]);
+		assert.equal(suite.node.testCount, 2);
+
+		checkTreeNodeResults(makeTestTextTree({ uriFilter: vs.Uri.file(suitePath) }).join("\n"), `
+hello_world
+    test/removed_node_reuse_test.dart [0/2 passed] Unknown
+        auth [0/1 passed] Unknown
+            logout works Unknown
+        auth login [0/1 passed] Unknown
+            works Unknown
+		`);
+	});
+
+	it("does not corrupt SuiteNode children when refactoring static tests into a dynamic test and ignores late updates to removed nodes", () => {
+		const model = privateApi.testModel;
+		const suitePath = path.join(path.dirname(fsPath(helloWorldTestDiscoveryFile)), "refactor_to_dynamic_test.dart");
+		const suite = model.suiteDiscovered("refactor_outline_1", suitePath);
+
+		model.testDiscovered("refactor_outline_1", suitePath, TestSource.Outline, 1, "case 1", undefined, suitePath, undefined, undefined);
+		model.testDiscovered("refactor_outline_1", suitePath, TestSource.Outline, 2, "case 2", undefined, suitePath, undefined, undefined);
+		const unrelatedTest = model.testDiscovered("refactor_outline_1", suitePath, TestSource.Outline, 3, "unrelated test", undefined, suitePath, undefined, undefined);
+		model.updateSuiteTestCountLabels(suite, true);
+
+		// Refactor "case 1" and "case 2" into dynamic "case $i".
+		model.markAllAsPotentiallyDeleted(suite, TestSource.Outline);
+		const dynamicTest = model.testDiscovered(
+			"refactor_outline_2",
+			suitePath,
+			TestSource.Outline,
+			10,
+			"case $i",
+			undefined,
+			suitePath,
+			undefined,
+			undefined,
+			false,
+			[{ isDynamic: true, name: "case $i" }],
+		);
+		model.testDiscovered("refactor_outline_2", suitePath, TestSource.Outline, 11, "unrelated test", undefined, suitePath, undefined, undefined);
+		model.removeAllPotentiallyDeletedNodes(suite, TestSource.Outline);
+		model.updateSuiteTestCountLabels(suite, true);
+
+		// Simulate running only the dynamic test (including synthetic "(loading)").
+		const runSession = "refactor_run_1";
+		model.flagSuiteStart(suite, false);
+		model.suiteStarted(runSession, suitePath);
+		const loadingNode = model.testDiscovered(runSession, suitePath, TestSource.Result, 1, suiteLoadTestName, undefined, suitePath, undefined, undefined, true);
+		model.testDone(runSession, suitePath, 1, "success", undefined, true);
+		const case1Node = model.testDiscovered(runSession, suitePath, TestSource.Result, 2, "case 1", undefined, suitePath, undefined, undefined, true);
+		model.testDone(runSession, suitePath, 2, "success", undefined);
+		const case2Node = model.testDiscovered(runSession, suitePath, TestSource.Result, 3, "case 2", undefined, suitePath, undefined, undefined, true);
+		model.testDone(runSession, suitePath, 3, "success", undefined);
+		model.suiteDone(runSession, suitePath);
+
+		assert.deepStrictEqual(suite.node.children, [unrelatedTest, dynamicTest, loadingNode]);
+		assert.deepStrictEqual(dynamicTest.children, [case1Node, case2Node]);
+		assert.equal(suite.node.testCount, 3);
+		assert.equal(suite.node.testCountPass, 2);
+
+		checkTreeNodeResults(makeTestTextTree({ uriFilter: vs.Uri.file(suitePath) }).join("\n"), `
+hello_world
+    test/refactor_to_dynamic_test.dart [2/3 passed] Unknown
+        unrelated test Unknown
+        case $i [2/2 passed] Passed
+            case 1 Passed
+            case 2 Passed
+		`);
+
+		// Removing a group and test during an in-flight run must not crash late notifications.
+		const concurrentSession = "concurrent_remove_session";
+		model.suiteStarted(concurrentSession, suitePath);
+		model.groupDiscovered(concurrentSession, suitePath, TestSource.Result, 20, "transient group", undefined, suitePath, undefined, true);
+		const transientTest = model.testDiscovered(concurrentSession, suitePath, TestSource.Result, 21, "transient group t1", 20, suitePath, undefined, undefined, true);
+
+		model.markAllAsPotentiallyDeleted(suite, TestSource.Outline);
+		model.testDiscovered("refactor_outline_3", suitePath, TestSource.Outline, 30, "case $i", undefined, suitePath, undefined, undefined, false, [{ isDynamic: true, name: "case $i" }]);
+		model.testDiscovered("refactor_outline_3", suitePath, TestSource.Outline, 31, "unrelated test", undefined, suitePath, undefined, undefined);
+		model.removeAllPotentiallyDeletedNodes(suite, TestSource.Outline);
+		// Also remove transient group/test (which were TestSource.Result) via suite-wide pruning.
+		model.markAllAsPotentiallyDeleted(suite, TestSource.Result);
+		model.removeAllPotentiallyDeletedNodes(suite, TestSource.Result);
+
+		assert.doesNotThrow(() => {
+			model.testDone(concurrentSession, suitePath, 21, "success", undefined);
+			model.testDiscovered(concurrentSession, suitePath, TestSource.Result, 22, "late orphan", 20, suitePath, undefined, undefined, true);
+		});
+		assert.equal(transientTest.parent, undefined);
+	});
+
+	it("promotes reused TestSource.Result nodes to TestSource.Outline when discovered in an Outline update", async () => {
+		await openFile(helloWorldRenameTestFile);
+		await setTestContent("// line\n".repeat(12));
+		const model = privateApi.testModel;
+		const suitePath = fsPath(helloWorldRenameTestFile);
+		const range = (line: number) => ({ end: { character: 0, line: line + 2 }, start: { character: 0, line } });
+		const suite = model.suiteDiscovered("promote_result_1", suitePath);
+
+		const deletedTest = model.testDiscovered("promote_result_1", suitePath, TestSource.Result, 1, "deleted test", undefined, suitePath, range(2), undefined, true);
+		model.testDone("promote_result_1", suitePath, 1, "success", undefined);
+		const keptTest = model.testDiscovered("promote_result_1", suitePath, TestSource.Result, 2, "kept test", undefined, suitePath, range(5), undefined, true);
+		model.testDone("promote_result_1", suitePath, 2, "success", undefined);
+		const groupNode = model.groupDiscovered("promote_result_1", suitePath, TestSource.Result, 3, "my group", undefined, suitePath, range(8), true);
+		const nestedTest = model.testDiscovered("promote_result_1", suitePath, TestSource.Result, 4, "my group nested", 3, suitePath, range(9), undefined, true);
+		model.testDone("promote_result_1", suitePath, 4, "success", undefined);
+		model.suiteDone("promote_result_1", suitePath);
+
+		assert.equal(deletedTest.testSource, TestSource.Result);
+		assert.equal(groupNode.testSource, TestSource.Result);
+		assert.ok(deletedTest.rangeTracker, "Result node should have a range tracker when dynamicTestTracking is enabled");
+		assert.ok(groupNode.rangeTracker, "Result group should have a range tracker when dynamicTestTracking is enabled");
+
+		// Outline update reuses the Result nodes, promotes them to Outline, and disposes their range trackers.
+		model.markAllAsPotentiallyDeleted(suite, TestSource.Outline);
+		const reusedDeleted = model.testDiscovered("promote_outline_1", suitePath, TestSource.Outline, 1, "deleted test", undefined, suitePath, range(2), undefined);
+		const reusedKept = model.testDiscovered("promote_outline_1", suitePath, TestSource.Outline, 2, "kept test", undefined, suitePath, range(5), undefined);
+		const reusedGroup = model.groupDiscovered("promote_outline_1", suitePath, TestSource.Outline, 3, "my group", undefined, suitePath, range(8));
+		const reusedNested = model.testDiscovered("promote_outline_1", suitePath, TestSource.Outline, 4, "my group nested", 3, suitePath, range(9), undefined);
+		model.removeAllPotentiallyDeletedNodes(suite, TestSource.Outline);
+		model.updateSuiteTestCountLabels(suite, true);
+
+		assert.equal(reusedDeleted, deletedTest);
+		assert.equal(reusedKept, keptTest);
+		assert.equal(reusedGroup, groupNode);
+		assert.equal(reusedNested, nestedTest);
+		for (const node of [deletedTest, keptTest, groupNode, nestedTest]) {
+			assert.equal(node.testSource, TestSource.Outline);
+			assert.equal(node.rangeTracker, undefined);
+		}
+
+		// Subsequent Result updates must keep Outline ownership.
+		model.testDiscovered("promote_result_2", suitePath, TestSource.Result, 1, "kept test", undefined, suitePath, range(5), undefined, true);
+		model.testDone("promote_result_2", suitePath, 1, "success", undefined);
+		assert.equal(keptTest.testSource, TestSource.Outline);
+
+		// Deleting "deleted test" in a later Outline edit must now prune it cleanly.
+		model.markAllAsPotentiallyDeleted(suite, TestSource.Outline);
+		model.testDiscovered("promote_outline_2", suitePath, TestSource.Outline, 1, "kept test", undefined, suitePath, range(2), undefined);
+		model.testDiscovered("promote_outline_2", suitePath, TestSource.Outline, 2, "new test", undefined, suitePath, range(5), undefined);
+		model.groupDiscovered("promote_outline_2", suitePath, TestSource.Outline, 3, "my group", undefined, suitePath, range(8));
+		model.testDiscovered("promote_outline_2", suitePath, TestSource.Outline, 4, "my group nested", 3, suitePath, range(9), undefined);
+		model.removeAllPotentiallyDeletedNodes(suite, TestSource.Outline);
+		model.updateSuiteTestCountLabels(suite, true);
+
+		assert.equal(deletedTest.parent, undefined);
+		checkTreeNodeResults(makeTestTextTree({ uriFilter: helloWorldRenameTestFile }).join("\n"), `
+hello_world
+    test/rename_test.dart [2/3 passed] Unknown
+        kept test Passed
+        new test Unknown
+        my group [1/1 passed] Passed
+            nested Passed
+		`);
+
+		// With dynamicTestTracking disabled, Outline promotion must also update TestItem.range
+		// and allow dynamic child capture and range propagation on later Outline edits.
+		sb.stub(privateApi.config, "dynamicTestTracking").get(() => false);
+		const dynSuitePath = path.join(path.dirname(fsPath(helloWorldTestDiscoveryFile)), "promote_no_tracking_test.dart");
+		model.suiteDiscovered("promote_no_track_1", dynSuitePath);
+		const dynParent = model.testDiscovered("promote_no_track_1", dynSuitePath, TestSource.Result, 1, "dyn $i", undefined, dynSuitePath, range(10), undefined, false);
+		const dynSuiteItem = findSuiteNode(dynSuitePath);
+		assert.equal(dynSuiteItem.children.get(`TEST:${dynSuitePath}:dyn $i`)?.range?.start.line, 10);
+
+		model.testDiscovered("promote_no_track_outline_1", dynSuitePath, TestSource.Outline, 1, "dyn $i", undefined, dynSuitePath, range(20), undefined, false, [{ isDynamic: true, name: "dyn $i" }]);
+		assert.equal(dynParent.testSource, TestSource.Outline);
+		assert.equal(dynSuiteItem.children.get(`TEST:${dynSuitePath}:dyn $i`)?.range?.start.line, 20);
+
+		const dynChild = model.testDiscovered("promote_no_track_1", dynSuitePath, TestSource.Result, 2, "dyn 1", undefined, dynSuitePath, range(20), undefined, true);
+		model.testDone("promote_no_track_1", dynSuitePath, 2, "success", undefined);
+		assert.equal(dynChild.parent, dynParent);
+
+		model.testDiscovered("promote_no_track_outline_2", dynSuitePath, TestSource.Outline, 1, "dyn $i", undefined, dynSuitePath, range(30), undefined, false, [{ isDynamic: true, name: "dyn $i" }]);
+		assert.deepStrictEqual(dynChild.range, range(30));
+		assert.equal(dynSuiteItem.children.get(`TEST:${dynSuitePath}:dyn $i`)?.range?.start.line, 30);
+	});
+
+	it("removes old TestItem from previous parent when re-parenting groups or tests", () => {
+		const model = privateApi.testModel;
+		const suitePath = path.join(path.dirname(fsPath(helloWorldTestDiscoveryFile)), "reparent_items_test.dart");
+		const suite = model.suiteDiscovered("reparent_1", suitePath);
+
+		model.groupDiscovered("reparent_1", suitePath, TestSource.Outline, 1, "auth", undefined, suitePath, undefined);
+		model.groupDiscovered("reparent_1", suitePath, TestSource.Outline, 2, "auth login", 1, suitePath, undefined);
+		model.testDiscovered("reparent_1", suitePath, TestSource.Outline, 3, "auth login works", 2, suitePath, undefined, undefined);
+		model.testDiscovered("reparent_1", suitePath, TestSource.Outline, 4, "auth logout works", 1, suitePath, undefined, undefined);
+		model.testDiscovered("reparent_1", suitePath, TestSource.Outline, 5, "auth reset works", undefined, suitePath, undefined, undefined);
+		model.updateSuiteTestCountLabels(suite, true);
+
+		// Move "auth login" group to suite root, "auth logout works" test to suite root,
+		// and "auth reset works" test into "auth" group in a single Outline update.
+		model.markAllAsPotentiallyDeleted(suite, TestSource.Outline);
+		model.groupDiscovered("reparent_2", suitePath, TestSource.Outline, 1, "auth", undefined, suitePath, undefined);
+		model.testDiscovered("reparent_2", suitePath, TestSource.Outline, 2, "auth reset works", 1, suitePath, undefined, undefined);
+		model.groupDiscovered("reparent_2", suitePath, TestSource.Outline, 3, "auth login", undefined, suitePath, undefined);
+		model.testDiscovered("reparent_2", suitePath, TestSource.Outline, 4, "auth login works", 3, suitePath, undefined, undefined);
+		model.testDiscovered("reparent_2", suitePath, TestSource.Outline, 5, "auth logout works", undefined, suitePath, undefined, undefined);
+		model.removeAllPotentiallyDeletedNodes(suite, TestSource.Outline);
+		model.updateSuiteTestCountLabels(suite, true);
+
+		const suiteItem = findSuiteNode(suitePath);
+		const authItem = suiteItem.children.get(`GROUP:${suitePath}:auth`);
+		assert.ok(authItem);
+		assert.equal(authItem.children.get(`GROUP:${suitePath}:auth login`), undefined);
+		assert.equal(authItem.children.get(`TEST:${suitePath}:auth logout works`), undefined);
+		assert.equal(authItem.children.get(`TEST:${suitePath}:auth reset works`)?.label, "reset works");
+		assert.equal(suiteItem.children.get(`GROUP:${suitePath}:auth login`)?.label, "auth login");
+		assert.equal(suiteItem.children.get(`TEST:${suitePath}:auth logout works`)?.label, "auth logout works");
+		assert.equal(suiteItem.children.get(`TEST:${suitePath}:auth reset works`), undefined);
+
+		checkTreeNodeResults(makeTestTextTree({ uriFilter: vs.Uri.file(suitePath) }).join("\n"), `
+hello_world
+    test/reparent_items_test.dart [0/3 passed] Unknown
+        auth [0/1 passed] Unknown
+            reset works Unknown
+        auth login [0/1 passed] Unknown
+            works Unknown
+        auth logout works Unknown
+		`);
+
+		// Move a TestSource.Result test from "auth" under a newly added top-level dynamic Outline test.
+		model.groupDiscovered("reparent_result_1", suitePath, TestSource.Result, 10, "auth", undefined, suitePath, undefined, true);
+		model.testDiscovered("reparent_result_1", suitePath, TestSource.Result, 11, "auth case 1", 10, suitePath, undefined, undefined, true);
+		model.testDone("reparent_result_1", suitePath, 11, "success", undefined);
+		assert.equal(authItem.children.get(`TEST:${suitePath}:auth case 1`)?.label, "case 1");
+
+		model.markAllAsPotentiallyDeleted(suite, TestSource.Outline);
+		model.groupDiscovered("reparent_3", suitePath, TestSource.Outline, 1, "auth", undefined, suitePath, undefined);
+		model.testDiscovered("reparent_3", suitePath, TestSource.Outline, 2, "auth reset works", 1, suitePath, undefined, undefined);
+		model.groupDiscovered("reparent_3", suitePath, TestSource.Outline, 3, "auth login", undefined, suitePath, undefined);
+		model.testDiscovered("reparent_3", suitePath, TestSource.Outline, 4, "auth login works", 3, suitePath, undefined, undefined);
+		model.testDiscovered("reparent_3", suitePath, TestSource.Outline, 5, "auth logout works", undefined, suitePath, undefined, undefined);
+		model.testDiscovered("reparent_3", suitePath, TestSource.Outline, 6, "auth case $i", undefined, suitePath, undefined, undefined, false, [{ isDynamic: true, name: "auth case $i" }]);
+		model.removeAllPotentiallyDeletedNodes(suite, TestSource.Outline);
+		model.testDiscovered("reparent_result_2", suitePath, TestSource.Result, 1, "auth case 1", undefined, suitePath, undefined, undefined, true);
+		model.testDone("reparent_result_2", suitePath, 1, "success", undefined);
+		model.updateSuiteTestCountLabels(suite, true);
+
+		assert.equal(authItem.children.get(`TEST:${suitePath}:auth case 1`), undefined);
+		assert.equal(suiteItem.children.get(`TEST:${suitePath}:auth case 1`), undefined);
+		const dynamicItem = suiteItem.children.get(`TEST:${suitePath}:auth case $i`);
+		assert.ok(dynamicItem);
+		assert.equal(dynamicItem.children.get(`TEST:${suitePath}:auth case 1`)?.label, "auth case 1");
+	});
+
+	it("re-parents flattened groups in a single Outline edit without leaving duplicate TestItems", async () => {
+		await openFile(helloWorldRenameTestFile);
+		await setTestContent(`
+import "package:test/test.dart";
+
+void main() {
+  group("auth", () {
+    group("login", () {
+      test("works", () {});
+    });
+    test("logout works", () {});
+  });
+}
+		`);
+		await getExpectedOutline();
+		privateApi.testDiscoverer.forceUpdate(helloWorldRenameTestFile);
+
+		checkTreeNodeResults(makeTestTextTree({ uriFilter: helloWorldRenameTestFile }).join("\n"), `
+hello_world
+    test/rename_test.dart [0/2 passed] Unknown
+        auth [0/2 passed] Unknown
+            login [0/1 passed] Unknown
+                works Unknown
+            logout works Unknown
+		`);
+
+		await setTestContent(`
+import "package:test/test.dart";
+
+void main() {
+  group("auth", () {
+    test("logout works", () {});
+  });
+  group("auth login", () {
+    test("works", () {});
+  });
+}
+		`);
+
+		await waitFor(() => makeTestTextTree({ uriFilter: helloWorldRenameTestFile }).join("\n").includes("auth login"));
+
+		checkTreeNodeResults(makeTestTextTree({ uriFilter: helloWorldRenameTestFile }).join("\n"), `
+hello_world
+    test/rename_test.dart [0/2 passed] Unknown
+        auth [0/1 passed] Unknown
+            logout works Unknown
+        auth login [0/1 passed] Unknown
+            works Unknown
+		`);
+	});
+
+	it("updates parent test counts when a range-tracked TestSource.Result node is deleted in the editor", async () => {
+		const editor = await openFile(helloWorldRenameTestFile);
+		await setTestContent("// line 0\n// line 1\n// line 2\n");
+
+		const suitePath = fsPath(helloWorldRenameTestFile);
+		const model = privateApi.testModel;
+		const suite = model.suiteDiscovered("tracked_delete", suitePath);
+		const trackedRange = { end: { character: 7, line: 1 }, start: { character: 3, line: 1 } };
+		const resultTest = model.testDiscovered("tracked_delete", suitePath, TestSource.Result, 1, "runtime test", undefined, suitePath, trackedRange, undefined, true);
+		model.testDone("tracked_delete", suitePath, 1, "success", undefined);
+		assert.equal(suite.node.testCount, 1);
+		assert.equal(suite.node.description, "1/1 passed");
+
+		await editor.edit((e) => e.delete(new vs.Range(0, 0, 2, 0)));
+
+		await waitForResult(() => resultTest.parent === undefined);
+		assert.equal(suite.node.testCount, 0);
+		assert.equal(suite.node.description, "");
+		assert.equal(suite.reuseMatchingTest("runtime test"), undefined);
+	});
+
 	it("handles renaming of test files discovered from outline before suite discovery", async () => {
 		const originalFilename = "disk_rename_before_discovery_original_test.dart";
 		const originalFilePath = path.join(fsPath(helloWorldTestFolder), originalFilename);

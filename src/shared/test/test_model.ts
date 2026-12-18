@@ -149,7 +149,7 @@ export class SuiteNode extends RunnableTreeNode {
 export class GroupNode extends RunnableTreeNode {
 	public path: string;
 
-	constructor(suiteData: SuiteData, public parent: SuiteNode | GroupNode, public name: string | undefined, groupPath: string, public range: Range | undefined) {
+	constructor(suiteData: SuiteData, public parent: SuiteNode | GroupNode | undefined, public name: string | undefined, groupPath: string, public range: Range | undefined) {
 		super(suiteData);
 		this.path = groupPath;
 	}
@@ -172,7 +172,7 @@ export class TestNode extends RunnableTreeNode {
 	public path: string;
 
 	// TODO: Flatten test into this class so we're not tied to the test protocol.
-	constructor(suiteData: SuiteData, public parent: TreeNode, public name: string | undefined, testPath: string, public range: Range | undefined) {
+	constructor(suiteData: SuiteData, public parent: TreeNode | undefined, public name: string | undefined, testPath: string, public range: Range | undefined) {
 		super(suiteData);
 		this.path = testPath;
 	}
@@ -229,6 +229,7 @@ export class TestNode extends RunnableTreeNode {
 export interface NodeDidChangeEvent {
 	node: TreeNode;
 	nodeWasRemoved?: boolean;
+	previousParent?: TreeNode;
 }
 
 export class TestModel {
@@ -502,7 +503,7 @@ export class TestModel {
 		const suite = this.suites.getForPath(suitePath)!;
 		const existingGroup = suite.reuseMatchingGroup(groupName);
 		const oldParent = existingGroup?.parent;
-		let parent = parentID ? suite.getMyGroup(dartCodeDebugSessionID, parentID)! : suite.node;
+		let parent: SuiteNode | GroupNode = (parentID ? suite.getMyGroup(dartCodeDebugSessionID, parentID) : undefined) ?? suite.node;
 
 		// If we're a dynamic test/group, we should be re-parented under the dynamic node that came from
 		// the analyzer.
@@ -519,6 +520,9 @@ export class TestModel {
 			groupNode.path = groupPath;
 			if (range)
 				groupNode.range = range;
+			// Promote reused runtime nodes to Outline ownership so subsequent Outline edits can update/prune them.
+			if (source === TestSource.Outline)
+				groupNode.testSource = TestSource.Outline;
 		} else {
 			groupNode.testSource = source;
 		}
@@ -527,18 +531,22 @@ export class TestModel {
 
 		this.markAsNotDeleted(groupNode);
 
-		// Remove from old parent if required
-		const hasChangedParent = oldParent !== parent;
-		if (oldParent && hasChangedParent) {
-			oldParent.children.splice(oldParent.children.indexOf(groupNode), 1);
-			this.updateNode({ node: oldParent });
+		// Remove from old parent if required.
+		const previousParent = oldParent && oldParent !== parent ? oldParent : undefined;
+		if (previousParent) {
+			const oldIndex = previousParent.children.indexOf(groupNode);
+			if (oldIndex > -1)
+				previousParent.children.splice(oldIndex, 1);
 		}
 
 		// Push to new parent if required.
-		if (!groupNode.parent.children.find((n) => n === groupNode))
-			groupNode.parent.children.push(groupNode);
+		if (!parent.children.find((n) => n === groupNode))
+			parent.children.push(groupNode);
 
-		this.updateNode({ node: groupNode });
+		// Emit with previousParent before refreshing previousParent so listeners remove the moved item first.
+		this.updateNode({ node: groupNode, previousParent });
+		if (previousParent)
+			this.updateNode({ node: previousParent });
 		this.setupRangeTracking(groupNode, source, range, groupPath);
 
 		this.testEventListeners.forEach((l) => l.groupDiscovered(dartCodeDebugSessionID, groupNode));
@@ -551,20 +559,27 @@ export class TestModel {
 		const suite = this.suites.getForPath(suitePath)!;
 		const existingTest = suite.reuseMatchingTest(testName);
 		const oldParent = existingTest?.parent;
-		const parent: TreeNode = groupID ? suite.getMyGroup(dartCodeDebugSessionID, groupID)! : suite.node;
-		const testNode = existingTest ?? new TestNode(suite, parent, testName, testPath, range);
-		testNode.parent = parent;
+		const baseParent: TreeNode = (groupID ? suite.getMyGroup(dartCodeDebugSessionID, groupID) : undefined) ?? suite.node;
+		const testNode = existingTest ?? new TestNode(suite, baseParent, testName, testPath, range);
+		// Assign baseParent and name before checking isSynthetic, since super.label strips the parent prefix.
+		testNode.parent = baseParent;
 		testNode.name = testName;
 
 		// If we're a dynamic test/group, we should be re-parented under the dynamic node that came from
 		// the analyzer. Exclude synthetic tests such as (loading), (setUpAll), and (tearDownAll).
-		if (testName && source === TestSource.Result && !testNode.isSynthetic)
-			testNode.parent = this.findMatchingDynamicNode(parent, testName, false) ?? parent;
+		const parent = testName && source === TestSource.Result && !testNode.isSynthetic
+			? this.findMatchingDynamicNode(baseParent, testName, false) ?? baseParent
+			: baseParent;
+		testNode.parent = parent;
 
 		suite.storeTest(dartCodeDebugSessionID, testID, testNode);
 
 		if (existingTest) {
 			testNode.path = testPath;
+			// Promote reused runtime nodes to Outline ownership before checking testSource below so
+			// range propagation and subsequent Outline pruning apply to them.
+			if (source === TestSource.Outline)
+				testNode.testSource = TestSource.Outline;
 			if (range) {
 				const originalRange = testNode.range;
 				testNode.range = range;
@@ -592,15 +607,16 @@ export class TestModel {
 		testNode.testStartTime = startTime;
 
 		// Remove from old parent if required.
-		const hasChangedParent = oldParent && oldParent !== testNode.parent;
-		if (oldParent && hasChangedParent) {
-			oldParent.children.splice(oldParent.children.indexOf(testNode), 1);
-			this.updateNode({ node: oldParent });
+		const previousParent = oldParent && oldParent !== parent ? oldParent : undefined;
+		if (previousParent) {
+			const oldIndex = previousParent.children.indexOf(testNode);
+			if (oldIndex > -1)
+				previousParent.children.splice(oldIndex, 1);
 		}
 
 		// Push to new parent if required.
-		if (!testNode.parent.children.find((n) => n === testNode))
-			testNode.parent.children.push(testNode);
+		if (!parent.children.find((n) => n === testNode))
+			parent.children.push(testNode);
 
 		if (hasStarted) {
 			// Clear any test output from previous runs.
@@ -609,7 +625,10 @@ export class TestModel {
 			testNode.hidden = false;
 		}
 
-		this.updateNode({ node: testNode });
+		// Emit with previousParent before refreshing previousParent so listeners remove the moved item first.
+		this.updateNode({ node: testNode, previousParent });
+		if (previousParent)
+			this.updateNode({ node: previousParent });
 		this.setupRangeTracking(testNode, source, range, testPath);
 
 		if (hasStarted && dartCodeDebugSessionID)
@@ -683,7 +702,10 @@ export class TestModel {
 					node.range = newRange;
 					this.updateNode({ node });
 				} else {
+					const parent = node.parent;
 					this.removeNode(node);
+					if (parent instanceof RunnableTreeNode)
+						this.updateTestCountLabels(parent, false, "UP");
 				}
 			},
 		).then(
@@ -698,8 +720,10 @@ export class TestModel {
 	}
 
 	public testDone(dartCodeDebugSessionID: string, suitePath: string, testID: number, result: "skipped" | "success" | "failure" | "error" | undefined, endTime: number | undefined, hidden = false): void {
-		const suite = this.suites.getForPath(suitePath)!;
-		const testNode = suite.getCurrentTest(dartCodeDebugSessionID, testID)!;
+		const suite = this.suites.getForPath(suitePath);
+		const testNode = suite?.getCurrentTest(dartCodeDebugSessionID, testID);
+		if (!testNode)
+			return;
 
 		testNode.hidden = hidden;
 
@@ -753,29 +777,47 @@ export class TestModel {
 	}
 
 	public testOutput(dartCodeDebugSessionID: string, suitePath: string, testID: number, message: string) {
-		const suite = this.suites.getForPath(suitePath)!;
-		const test = suite.getCurrentTest(dartCodeDebugSessionID, testID);
+		const test = this.suites.getForPath(suitePath)?.getCurrentTest(dartCodeDebugSessionID, testID);
 
 		if (test)
 			this.testEventListeners.forEach((l) => l.testOutput(dartCodeDebugSessionID, test, message));
 	}
 
 	public testErrorOutput(dartCodeDebugSessionID: string, suitePath: string, testID: number, isFailure: boolean, message: string, stack: string) {
-		const suite = this.suites.getForPath(suitePath)!;
-		const test = suite.getCurrentTest(dartCodeDebugSessionID, testID);
+		const test = this.suites.getForPath(suitePath)?.getCurrentTest(dartCodeDebugSessionID, testID);
 
 		if (test)
 			this.testEventListeners.forEach((l) => l.testErrorOutput(dartCodeDebugSessionID, test, message, isFailure, stack));
 	}
 
 	private removeNode(node: TreeNode) {
+		// Skip already-detached group/test nodes (for example, descendants already removed with an ancestor).
+		if ((node instanceof GroupNode || node instanceof TestNode) && !node.parent)
+			return;
+
 		const parent = node.parent;
 		if (parent) {
 			const index = parent.children.indexOf(node);
 			if (index > -1)
 				parent.children.splice(index, 1);
 		}
+		// Emit removal before detaching so disposeSubtree and listeners (such as VsCodeTestController)
+		// can still inspect node.parent and node.children.
 		this.updateNode({ node, nodeWasRemoved: true });
+		this.detachSubtree(node);
+	}
+
+	/** Detaches `node` and all of its descendants from the tree and removes them from `SuiteData` indexes. */
+	private detachSubtree(node: TreeNode): void {
+		for (const child of node.children)
+			this.detachSubtree(child);
+		node.children.length = 0;
+
+		if (node instanceof GroupNode || node instanceof TestNode)
+			node.suiteData.dropNode(node);
+
+		if (node instanceof RunnableTreeNode)
+			node.parent = undefined;
 	}
 }
 
@@ -785,6 +827,7 @@ export class SuiteData {
 	private readonly groupsByName = new Map<string, GroupNode>();
 	private readonly testsById = new Map<string, TestNode>();
 	private readonly testsByName = new Map<string, TestNode>();
+	private readonly idsByNode = new WeakMap<GroupNode | TestNode, Set<string>>();
 
 	/**
 	 * A flag set when a suite starts running that indicates whether the entire suite was being run or not.
@@ -826,12 +869,57 @@ export class SuiteData {
 		return this.groupsById.get(`${sessionID}_${id}`);
 	}
 	public storeGroup(sessionID: string, groupID: number, node: GroupNode) {
-		this.groupsByName.set(node.name ?? SuiteData.unnamedItemMarker, node);
-		return this.groupsById.set(`${sessionID}_${groupID}`, node);
+		return this.storeNode(this.groupsById, this.groupsByName, sessionID, groupID, node);
 	}
 	public storeTest(sessionID: string, testID: number, node: TestNode) {
-		this.testsByName.set(node.name ?? SuiteData.unnamedItemMarker, node);
-		return this.testsById.set(`${sessionID}_${testID}`, node);
+		return this.storeNode(this.testsById, this.testsByName, sessionID, testID, node);
+	}
+	/** Removes `node` from the suite's ID and name lookup indexes. */
+	public dropNode(node: GroupNode | TestNode): void {
+		if (node instanceof GroupNode)
+			this.dropNodeFromMaps(this.groupsById, this.groupsByName, node);
+		else
+			this.dropNodeFromMaps(this.testsById, this.testsByName, node);
+	}
+	private storeNode<T extends GroupNode | TestNode>(
+		byId: Map<string, T>,
+		byName: Map<string, T>,
+		sessionID: string,
+		id: number,
+		node: T,
+	) {
+		const idKey = `${sessionID}_${id}`;
+		const previous = byId.get(idKey);
+		if (previous && previous !== node)
+			this.idsByNode.get(previous)?.delete(idKey);
+
+		let ids = this.idsByNode.get(node);
+		if (!ids) {
+			ids = new Set<string>();
+			this.idsByNode.set(node, ids);
+		}
+		ids.add(idKey);
+
+		byName.set(node.name ?? SuiteData.unnamedItemMarker, node);
+		return byId.set(idKey, node);
+	}
+	private dropNodeFromMaps<T extends GroupNode | TestNode>(
+		byId: Map<string, T>,
+		byName: Map<string, T>,
+		node: T,
+	): void {
+		const nameKey = node.name ?? SuiteData.unnamedItemMarker;
+		if (byName.get(nameKey) === node)
+			byName.delete(nameKey);
+
+		const ids = this.idsByNode.get(node);
+		if (ids) {
+			for (const id of ids) {
+				if (byId.get(id) === node)
+					byId.delete(id);
+			}
+			this.idsByNode.delete(node);
+		}
 	}
 	public reuseMatchingGroup(groupName: string | undefined): GroupNode | undefined {
 		return this.groupsByName.get(groupName ?? SuiteData.unnamedItemMarker);
