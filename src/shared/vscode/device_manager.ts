@@ -138,9 +138,10 @@ export class FlutterDeviceManager implements IAmDisposable {
 	public async deviceRemoved(dev: f.Device) {
 		this.devices = this.devices.filter((d) => d.id !== dev.id);
 		if (this.currentDevice?.id === dev.id) {
+			const removedDevice = this.currentDevice;
 			let nextDevice: f.Device | undefined;
 
-			// Try to select the next-best device
+			// Try to select the next-best device.
 			if (this.devices.length) {
 				const supportedPlatforms = await this.getSupportedPlatformsForWorkspace();
 				const supportedDevices = this.devices.filter((d) => this.isSupported(supportedPlatforms, d));
@@ -148,7 +149,11 @@ export class FlutterDeviceManager implements IAmDisposable {
 					nextDevice = supportedDevices[0];
 			}
 
-			this.setCurrentDevice(nextDevice);
+			// Re-check that the removed device is still selected in case another device
+			// was selected, reconnected, or cleared (for example, to launch an emulator)
+			// while awaiting supported platforms.
+			if (this.currentDevice === removedDevice)
+				this.setCurrentDevice(nextDevice);
 		}
 
 		void this.updateStatusBar();

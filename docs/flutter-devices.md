@@ -36,7 +36,7 @@ Flutter device management starts during activation only when the workspace conta
 
 > **Why Chrome and remote `web-server` have special auto-selection overrides:** In remote workspaces, host desktop targets (such as Linux) often report as non-ephemeral devices on a headless machine the user cannot view, so preferring `web-server` avoids defaulting to an unusable target. Conversely, when both `web-server` and `chrome` are available, `web-server` can report first; promoting `chrome` over a non-remembered `web-server` avoids stranding users on the headless server unless they explicitly chose it.
 
-- **Disconnection fallback and launch matching**: When the active device disconnects, Dart-Code selects the first remaining supported device (or clears selection). Launch configurations specifying `deviceId` or `emulatorId` resolve targets case-insensitively across ID and name (preferring exact ID), waiting briefly for late `deviceId` arrival or launching offline `emulatorId` targets.
+- **Disconnection fallback and launch matching**: When the active device disconnects, Dart-Code selects the first remaining supported device (or clears selection), re-checking that the removed device is still active after querying workspace platforms so slow queries do not overwrite a concurrent selection, reconnection, or clear. Launch configurations specifying `deviceId` or `emulatorId` resolve targets case-insensitively across ID and name (preferring exact ID), waiting briefly for late `deviceId` arrival or launching offline `emulatorId` targets.
 
 ---
 
