@@ -1316,6 +1316,51 @@ hello_world
 		});
 	});
 
+	it("does not execute excluded tests when running a suite from TestController", async () => {
+		await openFile(helloWorldTestBrokenFile);
+		await getExpectedOutline(currentEditor().document);
+		privateApi.testDiscoverer?.forceUpdate(helloWorldTestBrokenFile);
+
+		const brokenPath = fsPath(helloWorldTestBrokenFile);
+		const suiteItem = findSuiteNode(brokenPath);
+		const groupItem = suiteItem.children.get(`GROUP:${brokenPath}:might fail`)!;
+		const todayItem = groupItem.children.get(`TEST:${brokenPath}:might fail today`)!;
+		const notTodayItem = groupItem.children.get(`TEST:${brokenPath}:might fail not today`)!;
+
+		const controller = privateApi.testController!;
+		const createTestRunOriginal = controller.controller.createTestRun.bind(controller.controller);
+		const enqueued: vs.TestItem[] = [];
+		const started: vs.TestItem[] = [];
+		const passed: vs.TestItem[] = [];
+		const failed: vs.TestItem[] = [];
+		sb.stub(controller.controller, "createTestRun").callsFake((...args: Parameters<typeof controller.controller.createTestRun>) => {
+			const run = createTestRunOriginal(...args);
+			const enqueuedOriginal = run.enqueued.bind(run);
+			const startedOriginal = run.started.bind(run);
+			const passedOriginal = run.passed.bind(run);
+			const failedOriginal = run.failed.bind(run);
+			sb.stub(run, "enqueued").callsFake((item: vs.TestItem) => { enqueued.push(item); enqueuedOriginal(item); });
+			sb.stub(run, "started").callsFake((item: vs.TestItem) => { started.push(item); startedOriginal(item); });
+			sb.stub(run, "passed").callsFake((item: vs.TestItem, duration?: number) => { passed.push(item); passedOriginal(item, duration); });
+			sb.stub(run, "failed").callsFake((item: vs.TestItem, message: vs.TestMessage | readonly vs.TestMessage[], duration?: number) => { failed.push(item); failedOriginal(item, message, duration); });
+			return run;
+		});
+
+		await controller.runTests(false, false, new vs.TestRunRequest([suiteItem], [todayItem]), fakeCancellationToken);
+
+		assert.deepStrictEqual(enqueued, [notTodayItem]);
+		assert.deepStrictEqual(started, [notTodayItem]);
+		assert.deepStrictEqual(passed, [notTodayItem]);
+		assert.deepStrictEqual(failed, []);
+		checkTreeNodeResults(makeTestTextTree({ uriFilter: helloWorldTestBrokenFile }).join("\n"), `
+hello_world
+    test/broken_test.dart [1/2 passed] Unknown
+        might fail [1/2 passed] Unknown
+            today Unknown
+            not today Passed
+		`);
+	});
+
 	function getTestRanges(testSuiteUri: vs.Uri) {
 		const lines: string[] = [];
 		function appendNode(item: vs.TestItem, indent = 0) {

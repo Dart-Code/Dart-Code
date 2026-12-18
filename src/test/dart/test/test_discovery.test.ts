@@ -2,12 +2,14 @@ import { strict as assert } from "assert";
 import * as fs from "fs";
 import * as path from "path";
 import * as vs from "vscode";
+import { DartVsCodeLaunchArgs } from "../../../shared/debugging/interfaces";
+import { TestStatus } from "../../../shared/enums";
 import { NodeDidChangeEvent, TestSource } from "../../../shared/test/test_model";
 import { fsPath } from "../../../shared/utils/fs";
 import { waitFor } from "../../../shared/utils/promises";
 import { suiteLoadTestName } from "../../../shared/utils/test";
 import { captureTestDebugConfiguration, captureTestDebugConfigurationForItems, captureTestDebugConfigurations } from "../../debug_helpers";
-import { activate, checkTreeNodeResults, clearTestTree, defer, delay, fakeCancellationToken, findProjectNode, findSuiteNode, getCodeLens, getExpectedOutline, getExpectedResults, getPackages, helloWorldExampleSubFolder, helloWorldExampleSubFolderProjectTestFile, helloWorldFolder, helloWorldRenameTestFile, helloWorldTestDiscoveryFile, helloWorldTestDiscoveryLargeFile, helloWorldTestFolder, helloWorldTestMainFile, makeTestTextTree, openFile, positionOf, privateApi, sb, setConfigForTest, setTestContent, tryDelete, waitForResult } from "../../helpers";
+import { activate, checkTreeNodeResults, clearTestTree, defer, delay, fakeCancellationToken, findProjectNode, findSuiteNode, getCodeLens, getExpectedOutline, getExpectedResults, getPackages, helloWorldExampleSubFolder, helloWorldExampleSubFolderProjectTestFile, helloWorldFolder, helloWorldRenameTestFile, helloWorldTestBrokenFile, helloWorldTestDiscoveryFile, helloWorldTestDiscoveryLargeFile, helloWorldTestFolder, helloWorldTestMainFile, helloWorldTestSelective1File, helloWorldTestSelective2File, makeTestTextTree, openFile, positionOf, privateApi, sb, setConfigForTest, setTestContent, tryDelete, waitForResult } from "../../helpers";
 
 describe("dart tests", () => {
 	before("get packages", () => getPackages());
@@ -1710,6 +1712,294 @@ void main() => test("test inside ${newFilename}", () {});
 		// Calling again with an already-cancelled token should not invoke startDebugging at all.
 		await controller.runTests(true, false, new vs.TestRunRequest([suiteNode]), startDebugging.tokenSource.token);
 		assert.equal(startDebugging.stub.callCount, 1);
+	});
+
+	describe("exclusions", () => {
+		function createExclusionRunHarness() {
+			const controller = privateApi.testController!;
+			const createTestRunOriginal = controller.controller.createTestRun.bind(controller.controller);
+			const enqueuedItems: vs.TestItem[] = [];
+			sb.stub(controller.controller, "createTestRun").callsFake((...args: Parameters<typeof controller.controller.createTestRun>) => {
+				const run = createTestRunOriginal(...args);
+				const enqueuedOriginal = run.enqueued.bind(run);
+				sb.stub(run, "enqueued").callsFake((item: vs.TestItem) => {
+					enqueuedItems.push(item);
+					enqueuedOriginal(item);
+				});
+				return run;
+			});
+
+			const startDebugging = sb.stub(vs.debug, "startDebugging").resolves(false);
+			const showErrorMessage = sb.stub(vs.window, "showErrorMessage").resolves(undefined);
+
+			return {
+				async run(debug: boolean, includeCoverage: boolean, request: vs.TestRunRequest) {
+					enqueuedItems.length = 0;
+					startDebugging.resetHistory();
+					showErrorMessage.resetHistory();
+					await controller.runTests(debug, includeCoverage, request, fakeCancellationToken);
+					return {
+						configs: startDebugging.getCalls().map((call) => call.args[1] as vs.DebugConfiguration & DartVsCodeLaunchArgs),
+						enqueuedItems: [...enqueuedItems],
+						showErrorMessageCalled: showErrorMessage.called,
+					};
+				},
+			};
+		}
+
+		async function prepareBrokenSuite() {
+			await privateApi.testDiscoverer.ensureSuitesDiscovered();
+			const editor = await openFile(helloWorldTestBrokenFile);
+			await getExpectedOutline(editor.document);
+			privateApi.testDiscoverer.forceUpdate(helloWorldTestBrokenFile);
+
+			const brokenPath = fsPath(helloWorldTestBrokenFile);
+			const suiteItem = findSuiteNode(brokenPath);
+			const groupItem = suiteItem.children.get(`GROUP:${brokenPath}:might fail`)!;
+			const todayItem = groupItem.children.get(`TEST:${brokenPath}:might fail today`)!;
+			const notTodayItem = groupItem.children.get(`TEST:${brokenPath}:might fail not today`)!;
+			return { brokenPath, groupItem, notTodayItem, suiteItem, todayItem };
+		}
+
+		function getLaunchedPaths(config: vs.DebugConfiguration & DartVsCodeLaunchArgs): string[] {
+			const cwd = config.cwd;
+			const rawPaths = [config.program!, ...(config.args ?? [])];
+			return rawPaths.map((p) => (cwd && !path.isAbsolute(p) ? path.join(cwd, p) : p));
+		}
+
+		it("excludes hidden suite from Run All and Debug All while keeping unaffected projects on the fast path", async () => {
+			await privateApi.testDiscoverer.ensureSuitesDiscovered();
+			const brokenPath = fsPath(helloWorldTestBrokenFile);
+			const brokenSuiteItem = findSuiteNode(brokenPath);
+			const basicSuiteItem = findSuiteNode(fsPath(helloWorldTestMainFile));
+			const exampleSuiteItem = findSuiteNode(fsPath(helloWorldExampleSubFolderProjectTestFile));
+
+			const harness = createExclusionRunHarness();
+			const { configs, enqueuedItems, showErrorMessageCalled } = await harness.run(
+				false,
+				false,
+				new vs.TestRunRequest(undefined, [brokenSuiteItem]),
+			);
+
+			assert.equal(showErrorMessageCalled, false);
+			assert.equal(enqueuedItems.includes(brokenSuiteItem), false);
+
+			const helloWorldConfig = configs.find((c) => c.cwd === fsPath(helloWorldFolder));
+			const exampleConfig = configs.find((c) => c.cwd === fsPath(helloWorldExampleSubFolder));
+			assert.ok(helloWorldConfig, "Expected hello_world fast-path session");
+			assert.ok(exampleConfig, "Expected example fast-path session");
+
+			const helloWorldLaunched = getLaunchedPaths(helloWorldConfig);
+			assert.equal(helloWorldLaunched.includes(brokenPath), false, "Excluded suite must not be launched");
+			assert.equal(helloWorldLaunched.includes(fsPath(helloWorldTestMainFile)), true);
+			// Unaffected project still collapses to its top-level `test` folder.
+			assert.deepStrictEqual(exampleConfig.program, path.join(fsPath(helloWorldExampleSubFolder), "test"));
+			assert.deepStrictEqual(exampleConfig.args, []);
+			assert.equal(basicSuiteItem.parent !== undefined && exampleSuiteItem.parent !== undefined, true);
+
+			// Debug All (debug=true) also omits the excluded suite.
+			const { configs: debugConfigs } = await harness.run(true, false, new vs.TestRunRequest(undefined, [brokenSuiteItem]));
+			const debugPrograms = debugConfigs.map((c) => c.program);
+			assert.equal(debugPrograms.includes(brokenPath), false);
+			assert.equal(debugPrograms.includes(fsPath(helloWorldTestMainFile)), true);
+			assert.equal(debugPrograms.includes(fsPath(helloWorldExampleSubFolderProjectTestFile)), true);
+		});
+
+		it("excludes hidden project and workspace folder items", async () => {
+			await privateApi.testDiscoverer.ensureSuitesDiscovered();
+			const exampleProjectItem = findProjectNode(fsPath(helloWorldExampleSubFolder));
+			const exampleSuitePath = fsPath(helloWorldExampleSubFolderProjectTestFile);
+
+			const harness = createExclusionRunHarness();
+			const { configs } = await harness.run(false, false, new vs.TestRunRequest(undefined, [exampleProjectItem]));
+			assert.equal(configs.length, 1);
+			assert.equal(configs[0].cwd, fsPath(helloWorldFolder));
+			assert.equal(configs.some((c) => getLaunchedPaths(c).includes(exampleSuitePath)), false);
+
+			// Multi-root WorkspaceFolderNode containing a nested ProjectNode and an excluded child suite.
+			await clearTestTree();
+			privateApi.clearCaches();
+			defer("Clear project folder cache", () => privateApi.clearCaches());
+
+			const extraRoot = path.join(fsPath(helloWorldFolder), "extra_ws_root");
+			const extraRootUri = vs.Uri.file(extraRoot);
+			sb.stub(vs.workspace, "workspaceFolders").value([
+				{ index: 0, name: "Hub", uri: helloWorldFolder },
+				{ index: 1, name: "Extra", uri: extraRootUri },
+			]);
+			const originalGetWorkspaceFolder = vs.workspace.getWorkspaceFolder.bind(vs.workspace);
+			sb.stub(vs.workspace, "getWorkspaceFolder").callsFake((uri: vs.Uri) =>
+				fsPath(uri) === fsPath(helloWorldExampleSubFolder)
+					? { index: 0, name: "Hub", uri: helloWorldFolder }
+					: originalGetWorkspaceFolder(uri),
+			);
+
+			const model = privateApi.testModel;
+			const exampleSuite1Path = fsPath(helloWorldExampleSubFolderProjectTestFile);
+			const exampleSuite2Path = path.join(fsPath(helloWorldExampleSubFolder), "test", "second_test.dart");
+			model.suiteDiscovered("wf1", exampleSuite1Path);
+			model.suiteDiscovered("wf2", exampleSuite2Path);
+
+			const wfItem = privateApi.testController!.controller.items.get(`WF:${fsPath(helloWorldFolder)}`)!;
+			assert.ok(wfItem, "Expected WorkspaceFolderNode in multi-root workspace");
+			const excludedSuiteItem = findSuiteNode(exampleSuite2Path);
+
+			const { configs: wfConfigs } = await harness.run(false, false, new vs.TestRunRequest([wfItem], [excludedSuiteItem]));
+			assert.equal(wfConfigs.length, 1);
+			assert.deepStrictEqual(getLaunchedPaths(wfConfigs[0]), [exampleSuite1Path]);
+		});
+
+		it("keeps unaffected suites on the fast path during Run All when a single TestNode is excluded", async () => {
+			const { brokenPath, notTodayItem, suiteItem, todayItem } = await prepareBrokenSuite();
+			const harness = createExclusionRunHarness();
+
+			const { configs, enqueuedItems, showErrorMessageCalled } = await harness.run(
+				false,
+				false,
+				new vs.TestRunRequest(undefined, [todayItem]),
+			);
+
+			assert.equal(showErrorMessageCalled, false);
+			assert.equal(enqueuedItems.includes(todayItem), false);
+			assert.equal(enqueuedItems.includes(notTodayItem), true);
+
+			// Unaffected suites in hello_world and example still use the fast path, without running broken_test unfiltered.
+			const helloWorldFastPath = configs.find((c) => c.cwd === fsPath(helloWorldFolder) && c.program !== brokenPath);
+			const exampleFastPath = configs.find((c) => c.cwd === fsPath(helloWorldExampleSubFolder));
+			const brokenPerSuite = configs.find((c) => c.program === brokenPath);
+			assert.ok(helloWorldFastPath, "Expected unaffected hello_world suites to stay on fast path");
+			assert.ok(exampleFastPath, "Expected unaffected example project to stay on fast path");
+			assert.ok(brokenPerSuite, "Expected partially-excluded suite to run via per-suite path");
+
+			assert.equal(getLaunchedPaths(helloWorldFastPath).includes(brokenPath), false);
+			assert.deepStrictEqual(exampleFastPath.program, path.join(fsPath(helloWorldExampleSubFolder), "test"));
+			assert.deepStrictEqual(brokenPerSuite.toolArgs, ["--name", "^might fail not today( \\(variant: .*\\))?$"]);
+			assert.ok(suiteItem);
+		});
+
+		it("excludes child suites, groups, and tests when running Project, Suite, or Group nodes (Run, Debug, Coverage)", async () => {
+			const { brokenPath, groupItem, notTodayItem, suiteItem, todayItem } = await prepareBrokenSuite();
+			const harness = createExclusionRunHarness();
+
+			// ProjectNode with excluded SuiteNode.
+			const projectItem = findProjectNode(fsPath(helloWorldFolder));
+			const { configs: projectConfigs } = await harness.run(false, false, new vs.TestRunRequest([projectItem], [suiteItem]));
+			assert.equal(projectConfigs.some((c) => getLaunchedPaths(c).includes(brokenPath)), false);
+			assert.equal(projectConfigs.some((c) => getLaunchedPaths(c).includes(fsPath(helloWorldTestMainFile))), true);
+
+			// SuiteNode with excluded TestNode (Run, Debug, and Run with Coverage).
+			for (const [debug, includeCoverage] of [[false, false], [true, false], [false, true]] as const) {
+				const { configs, enqueuedItems } = await harness.run(debug, includeCoverage, new vs.TestRunRequest([suiteItem], [todayItem]));
+				assert.equal(enqueuedItems.includes(todayItem), false);
+				assert.equal(enqueuedItems.includes(notTodayItem), true);
+				assert.equal(configs.length, 1);
+				assert.equal(configs[0].program, brokenPath);
+				assert.equal(configs[0].noDebug, !debug);
+				assert.ok(configs[0].toolArgs?.includes("--name"));
+				assert.ok(configs[0].toolArgs?.includes("^might fail not today( \\(variant: .*\\))?$"));
+				assert.equal(configs[0].toolArgs?.includes("--run-skipped"), false);
+				if (includeCoverage)
+					assert.ok(configs[0].toolArgs?.includes("--branch-coverage"));
+			}
+
+			// GroupNode with excluded child TestNode.
+			const { configs: groupConfigs } = await harness.run(false, false, new vs.TestRunRequest([groupItem], [todayItem]));
+			assert.equal(groupConfigs.length, 1);
+			assert.deepStrictEqual(groupConfigs[0].toolArgs, ["--name", "^might fail not today( \\(variant: .*\\))?$"]);
+		});
+
+		it("omits synthetic nodes and does not pass --run-skipped when container expansion leaves one test", async () => {
+			await privateApi.testDiscoverer.ensureSuitesDiscovered();
+			const suitePath = fsPath(helloWorldTestSelective1File);
+			const model = privateApi.testModel;
+			const suite = model.suiteDiscovered("synthetic_exclusion", suitePath);
+			model.testDiscovered("synthetic_exclusion", suitePath, TestSource.Result, 1, "(setUpAll)", undefined, suitePath, undefined, undefined, false);
+			model.testDiscovered("synthetic_exclusion", suitePath, TestSource.Result, 2, "kept test", undefined, suitePath, undefined, undefined, false);
+			model.testDone("synthetic_exclusion", suitePath, 2, "skipped", undefined);
+			model.testDiscovered("synthetic_exclusion", suitePath, TestSource.Result, 3, "hidden test", undefined, suitePath, undefined, undefined, false);
+			// Also add a failed (loading) node to verify synthetic loading items are skipped during expansion.
+			const loadingNode = model.testDiscovered("synthetic_exclusion", suitePath, TestSource.Result, 4, suiteLoadTestName, undefined, suitePath, undefined, undefined, false);
+			loadingNode.status = TestStatus.Failed;
+			model.updateNode({ node: loadingNode });
+			assert.ok(suite);
+
+			const suiteItem = findSuiteNode(suitePath);
+			const hiddenItem = suiteItem.children.get(`TEST:${suitePath}:hidden test`)!;
+			const keptItem = suiteItem.children.get(`TEST:${suitePath}:kept test`)!;
+
+			const harness = createExclusionRunHarness();
+			const { configs, enqueuedItems } = await harness.run(false, false, new vs.TestRunRequest([suiteItem], [hiddenItem]));
+			assert.deepStrictEqual(enqueuedItems, [keptItem]);
+			assert.equal(configs.length, 1);
+			assert.deepStrictEqual(configs[0].toolArgs, ["--name", "^kept test( \\(variant: .*\\))?$"]);
+			assert.equal(configs[0].toolArgs?.includes("--run-skipped"), false);
+
+			// Running the single TestNode directly still enables --run-skipped.
+			const { configs: directConfigs } = await harness.run(false, false, new vs.TestRunRequest([keptItem]));
+			assert.equal(directConfigs.length, 1);
+			assert.deepStrictEqual(directConfigs[0].toolArgs, ["--name", "^kept test( \\(variant: .*\\))?$", "--run-skipped"]);
+		});
+
+		it("excludes concrete runtime children under dynamic TestNodes and excluded GroupNodes", async () => {
+			await privateApi.testDiscoverer.ensureSuitesDiscovered();
+			const suitePath = fsPath(helloWorldTestSelective2File);
+			const model = privateApi.testModel;
+			model.groupDiscovered("dyn_excl", suitePath, TestSource.Outline, 1, "excluded group", undefined, suitePath, undefined);
+			model.testDiscovered("dyn_excl", suitePath, TestSource.Outline, 2, "excluded group child", 1, suitePath, undefined, undefined);
+			model.testDiscovered("dyn_excl", suitePath, TestSource.Outline, 3, "dyn $i", undefined, suitePath, undefined, undefined, false, [{ isDynamic: true, name: "dyn $i" }]);
+			model.testDiscovered("dyn_excl", suitePath, TestSource.Result, 4, "dyn 0", undefined, suitePath, undefined, undefined, true);
+			model.testDone("dyn_excl", suitePath, 4, "success", undefined);
+			model.testDiscovered("dyn_excl", suitePath, TestSource.Result, 5, "dyn 1", undefined, suitePath, undefined, undefined, true);
+			model.testDone("dyn_excl", suitePath, 5, "success", undefined);
+
+			const suiteItem = findSuiteNode(suitePath);
+			const excludedGroupItem = suiteItem.children.get(`GROUP:${suitePath}:excluded group`)!;
+			const dynParentItem = suiteItem.children.get(`TEST:${suitePath}:dyn $i`)!;
+			const dyn0Item = dynParentItem.children.get(`TEST:${suitePath}:dyn 0`)!;
+			const dyn1Item = dynParentItem.children.get(`TEST:${suitePath}:dyn 1`)!;
+
+			const harness = createExclusionRunHarness();
+			const { configs, enqueuedItems } = await harness.run(false, false, new vs.TestRunRequest([suiteItem], [excludedGroupItem, dyn0Item]));
+			assert.deepStrictEqual(enqueuedItems, [dyn1Item]);
+			assert.equal(configs.length, 1);
+			assert.deepStrictEqual(configs[0].toolArgs, ["--name", "^dyn 1( \\(variant: .*\\))?$"]);
+		});
+
+		it("does not launch or enqueue anything when all included items or ancestors are excluded", async () => {
+			const { groupItem, notTodayItem, suiteItem, todayItem } = await prepareBrokenSuite();
+			const harness = createExclusionRunHarness();
+
+			const cases: Array<[string, () => vs.TestRunRequest]> = [
+				["included item is directly excluded", () => new vs.TestRunRequest([suiteItem], [suiteItem])],
+				["included test has an excluded ancestor group", () => new vs.TestRunRequest([todayItem], [groupItem])],
+				["included test has an excluded ancestor suite", () => new vs.TestRunRequest([todayItem], [suiteItem])],
+				["all child tests of an included suite are excluded", () => new vs.TestRunRequest([suiteItem], [todayItem, notTodayItem])],
+				["all root items are excluded on Run All", () => {
+					const roots: vs.TestItem[] = [];
+					privateApi.testController!.controller.items.forEach((item) => roots.push(item));
+					return new vs.TestRunRequest(undefined, roots);
+				}],
+			];
+
+			for (const [label, createRequest] of cases) {
+				const { configs, enqueuedItems, showErrorMessageCalled } = await harness.run(false, false, createRequest());
+				assert.deepStrictEqual(enqueuedItems, [], `Expected no enqueued items when ${label}`);
+				assert.deepStrictEqual(configs, [], `Expected no debug configs when ${label}`);
+				assert.equal(showErrorMessageCalled, false, `Expected no error message when ${label}`);
+			}
+		});
+
+		it("does not invoke runAllTestsWithoutDebugging or show an error on Debug All when no suites exist", async () => {
+			sb.stub(privateApi.testDiscoverer, "ensureSuitesDiscovered").resolves();
+			const executeCommand = sb.spy(vs.commands, "executeCommand");
+			const harness = createExclusionRunHarness();
+
+			const { configs, enqueuedItems, showErrorMessageCalled } = await harness.run(true, false, new vs.TestRunRequest());
+			assert.deepStrictEqual(enqueuedItems, []);
+			assert.deepStrictEqual(configs, []);
+			assert.equal(showErrorMessageCalled, false);
+			assert.equal(executeCommand.calledWith("_dart.runAllTestsWithoutDebugging"), false);
+		});
 	});
 
 	function stubDebugSessionsWithCancellation(
