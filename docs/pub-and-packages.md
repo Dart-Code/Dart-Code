@@ -10,7 +10,7 @@ This document explains how Dart-Code detects stale dependencies, handles Pub Wor
 >
 > **Related Documentation:**
 > - **[Extension Architecture, Lifecycle, and Background Services](architecture-and-lifecycle.md)**: Activation ordering, deferred startup package checks, and teardown cancellation.
-> - **[SDK Discovery and Workspace Classification](sdk-and-workspace-discovery.md)**: Project discovery exclusions, special workspaces (`disableAutomaticPub`), and `.dart_tool/package_config.json` fallback during SDK lookup.
+> - **[SDK Discovery and Workspace Classification](sdk-and-workspace-discovery.md)**: Project discovery exclusions, special workspaces that disable automatic Pub checks, and `.dart_tool/package_config.json` fallback during SDK lookup.
 >
 > **Important:** Any changes to staleness detection, Pub Workspace resolution, automatic triggers, command execution, or `.dart_tool/package_config.json` cache invalidation must be kept in sync between this document and the implementing files above.
 
@@ -23,7 +23,7 @@ This document explains how Dart-Code detects stale dependencies, handles Pub Wor
 
 > **Why SDK major/minor upgrades trigger `pub upgrade` while downgrades and Flutter path mismatches trigger `pub get`:** Newer major/minor SDKs often relax or require newer package constraints than those pinned in `pubspec.lock`, whereas downgrades or switching Flutter SDK paths only need `pub get` to regenerate the package config. Patch releases are ignored to avoid noisy prompts on hotfixes.
 
-- **Opt-outs and exclusions**: `dart.enablePub` disables all Pub commands, menus, watchers, and the Packages view; special workspaces (`Dart SDK`, `Bazel`, `Fuchsia`) set `disableAutomaticPub` to suppress automatic checks without blocking explicit user commands (see [`sdk-and-workspace-discovery.md`](sdk-and-workspace-discovery.md)); and `dart.promptToGetPackages` opts folders out of staleness prompts without blocking `"always"` save-triggered auto-fetches. General discovery exclusions live in [`sdk-and-workspace-discovery.md`](sdk-and-workspace-discovery.md); Pub watching additionally skips hidden folders relative to the workspace root and ignores non-editor events inside `build/`.
+- **Opt-outs and exclusions**: `dart.enablePub` disables all Pub commands, menus, watchers, and the Packages view; special workspaces (`Dart SDK`, `Bazel`, `Fuchsia`) disable automatic checks without blocking explicit user commands (see [`sdk-and-workspace-discovery.md`](sdk-and-workspace-discovery.md)); and `dart.promptToGetPackages` opts folders out of staleness prompts without blocking `"always"` save-triggered auto-fetches. General discovery exclusions live in [`sdk-and-workspace-discovery.md`](sdk-and-workspace-discovery.md); Pub watching additionally skips hidden folders relative to the workspace root and ignores non-editor events inside `build/`.
 
 > **Why hidden-folder checks are relative to the workspace root, and why `build/` allows editor saves:** Workspaces nested under a hidden ancestor (such as `~/.worktrees`) would otherwise be ignored, and generated `pubspec.yaml` files in build outputs should not trigger automatic fetches while deliberate edits to a real `build` package still run.
 

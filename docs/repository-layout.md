@@ -28,7 +28,7 @@ extensions/dart/               # Dart extension (package.json, media/, snippets/
 │  ├─ flutter/                 # Flutter daemon, handlers, project watcher, tasks, l10n, VM extensions
 │  │  └─ widget_preview/       # Widget preview manager and webview panels
 │  ├─ lsp/                     # closing_labels_decorations, go_to, test_discoverer (LSP-only)
-│  ├─ providers/               # DebugConfigProvider, 11 debug_adapter_* factories, MCP, snippets, lang
+│  ├─ providers/               # DebugConfigProvider, debug_adapter_* factories, MCP, snippets, lang
 │  ├─ pub/                     # Pub global and webdev package helpers
 │  ├─ recommendations/         # Extension recommendations and ARB hints
 │  ├─ sdk/                     # Flutter SDK helper, docs snippets, status bar tracker, utils.ts
@@ -37,7 +37,7 @@ extensions/dart/               # Dart extension (package.json, media/, snippets/
 │  ├─ test/                    # VS Code TestController (vs_test_controller.ts)
 │  ├─ utils/                   # log.ts, misc.ts, processes.ts
 │  │  └─ vscode/               # Extension VS Code helpers (diagnostics, input, projects, terminals)
-│  └─ views/                   # packages_view.ts and shared.ts tree helpers
+│  └─ views/                   # packages_view.ts and shared.ts webview/auth helpers
 │     └─ devtools/             # DevTools sidebar, Property Editor, base webview provider
 │        └─ legacy_post_message_sidebar/ # Legacy postMessage DevTools sidebar implementation
 ├─ src/debug/                  # Frozen legacy Web debug adapter (debug_entry.ts — do not modify)
@@ -55,8 +55,8 @@ src/shared/                    # Shared across bundles, legacy Web debug, and te
 ├─ pub/                        # Pub API, deps, package_map.ts, pub_add.ts, and utils.ts
 ├─ services/                   # StdIOService base, DTD client/services, and service interfaces
 ├─ test/                       # TestModel, DAP test coordinator, LCOV coverage, pkg:test version checks
-├─ utils/                      # 14 pure utility modules (fs, array, promises, outline, cache, ws, etc.)
-└─ vscode/                     # 33-file grab-bag of vscode-importing classes and utils
+├─ utils/                      # Pure utility modules (fs, array, promises, outline, cache, ws, etc.)
+└─ vscode/                     # Grab-bag of vscode-importing classes and utils
    ├─ terminal/                # File and package URI terminal link providers
    └─ uri_handlers/            # vscode:// URI handlers (including flutter_sample_handler)
 
