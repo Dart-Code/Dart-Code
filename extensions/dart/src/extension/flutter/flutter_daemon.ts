@@ -154,7 +154,7 @@ export class FlutterDaemon extends StdIOService<UnknownNotification> implements 
 	protected handleExit(code: number | null, signal: NodeJS.Signals | null) {
 		super.handleExit(code, signal);
 		this.clearStartupTimers();
-		if (code && !this.isShuttingDown) {
+		if ((code || signal) && !this.isShuttingDown) {
 			// Stop the remote ping watchdog immediately so it cannot fire between `exit` and `close`
 			// and show a duplicate lost-connection prompt before `handleClose` calls `handleUncleanExit`.
 			clearInterval(this.pingIntervalId);
@@ -168,7 +168,7 @@ export class FlutterDaemon extends StdIOService<UnknownNotification> implements 
 		// rather than `exit`, because `promptToReloadExtension` synchronously snapshots `ringLog`.
 		// Waiting for `close` ensures the termination message, draining `stderr`, and any trailing
 		// flushed `stdout` are already captured in `ringLog` before the snapshot is taken.
-		if (code && !this.isShuttingDown && !this.isDisposed)
+		if ((code || signal) && !this.isShuttingDown && !this.isDisposed)
 			this.handleUncleanExit();
 	}
 

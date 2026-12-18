@@ -273,4 +273,42 @@ describe("stdio_service", () => {
 		assert.notEqual(exit.code, 0);
 		assert.equal(exit.signal, null);
 	});
+
+	it("logs unexpected signal terminations at error level and clean exits at info level", () => {
+		const errorSpy = sb.spy(logger, "error");
+		const infoSpy = sb.spy(logger, "info");
+
+		const signalProc = createFakeSpawnedProcess();
+		service.attachFakeProcess(signalProc);
+		signalProc.emit("exit", null, "SIGKILL");
+		assert.equal(errorSpy.calledWithExactly("Process undefined terminated! null, SIGKILL"), true);
+
+		errorSpy.resetHistory();
+		infoSpy.resetHistory();
+
+		const cleanService = new FakeProcessStdIOService<unknown>(true);
+		const cleanProc = createFakeSpawnedProcess();
+		cleanService.attachFakeProcess(cleanProc);
+		cleanProc.emit("exit", 0, null);
+		assert.equal(errorSpy.notCalled, true);
+		assert.equal(infoSpy.calledWithExactly("Process undefined terminated! 0, null"), true);
+	});
+
+	it("logs signal and non-zero exits at info level after dispose", async () => {
+		const errorSpy = sb.spy(logger, "error");
+		const infoSpy = sb.spy(logger, "info");
+		for (const [code, signal] of [[null, "SIGTERM"], [1, null]] as const) {
+			errorSpy.resetHistory();
+			infoSpy.resetHistory();
+			const proc = createFakeSpawnedProcess();
+			const disposedService = new FakeProcessStdIOService<unknown>(true);
+			disposedService.attachFakeProcess(proc);
+
+			await disposedService.dispose();
+			proc.emit("exit", code, signal);
+
+			assert.equal(errorSpy.notCalled, true, `Expected no error log for exit (${code}, ${signal}) after dispose`);
+			assert.equal(infoSpy.calledWithExactly(`Process undefined terminated! ${code}, ${signal}`), true);
+		}
+	});
 });
