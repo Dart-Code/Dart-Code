@@ -8,6 +8,11 @@ This document explains the high-level design, behavioral contracts, and key deci
 > - **[`extensions/dart/src/extension/test/vs_test_controller.ts`](../extensions/dart/src/extension/test/vs_test_controller.ts)**: VS Code `TestController` bridge (`VsCodeTestController`) mapping `TestModel` nodes to `TestItem`s, managing `TestRun` lifecycle, run profiles, and coverage.
 > - **[`extensions/dart/src/extension/lsp/test_discoverer.ts`](../extensions/dart/src/extension/lsp/test_discoverer.ts)**: Lazy workspace suite discovery, file watchers, and static discovery from LSP Outlines (`TestDiscoverer`).
 >
+> **Related Documentation:**
+> - **[Analysis and Language Server Integration](analysis-and-language-server.md)**: Shared LSP Outlines consumed for static test discovery.
+> - **[Debugging and Launch Configuration Resolution](debugging.md)**: Pre-assigned session IDs, launch template merging, and rerun snapshots.
+> - **[SDK Discovery and Workspace Classification](sdk-and-workspace-discovery.md)**: Project discovery and exclusion rules.
+>
 > **Important:** Any changes to test discovery, model behavior, synthetic node handling, debug-session ownership, or coverage integration must be kept in sync between this document and the implementing files above.
 
 ---
@@ -53,13 +58,15 @@ Test Explorer for both Dart and Flutter lives in `extensions/dart/` and `src/sha
 ### Merging, Re-Parenting, and Live Range Tracking
 
 - **Dual indexing**: Suites index groups and tests by `(session, protocol ID)` (preventing concurrent numeric ID collisions) and by full name (enabling reuse across runs and sources). Removing a node clears it and its descendants from both indexes and detaches parent links so later discoveries with the same name cannot reuse stale removed nodes.
-- **Exact reuse and dynamic re-parenting**: Incoming runtime results first reuse exact-name matches in the suite while preserving the node's original source (preventing outline nodes from being pruned as runtime-only), whereas incoming outline updates reusing an existing runtime-result node promote it to outline ownership (and stop live range tracking) so subsequent outline edits can update or prune it. Independently, for non-synthetic runtime results (new or reused on re-runs), matching dynamic outline nodes of the same kind under the parent capture concrete runtime nodes beneath them, with exact same-kind direct siblings taking precedence. Whenever a node changes parents, its item is removed from the previous parent in Test Explorer rather than leaving duplicates.
+- **Exact reuse and source ownership**: Incoming runtime results reuse exact-name matches in the suite while preserving the node's original source (preventing outline nodes from being pruned as runtime-only). Conversely, incoming outline updates reusing an existing runtime-result node promote it to outline ownership (and stop live range tracking) so subsequent outline edits can update or prune it.
+- **Dynamic re-parenting**: Independently, for non-synthetic runtime results (new or reused on re-runs), matching dynamic outline nodes of the same kind under the parent capture concrete runtime nodes beneath them, with exact same-kind direct siblings taking precedence. Whenever a node changes parents, its item is removed from the previous parent in Test Explorer rather than leaving duplicates.
 - **Live range tracking (`dart.dynamicTestTracking`)**: When enabled (default), runtime result nodes track live edits and drop nodes whose spans are deleted or invalidated externally on reopen. When disabled, outline updates propagate range changes from dynamic outline tests to matching runtime children and controller updates avoid overwriting positions with stale result ranges.
 
 ### Staleness and Pruning
 
 - **Outline refresh**: Marks outline-owned nodes, clears visited nodes and ancestors, and removes unvisited outline nodes. Runtime-only nodes survive ordinary edits unless an enclosing deleted or renamed outline parent is removed.
-- **Test run pruning**: Starting a run marks suite items stale until each test completes. **Only whole-suite runs** (unfiltered by a `program` query string such as `?line=` or CLI name filter flags such as `--name`/`--plain-name`/`-n`/`-N`) mark runtime-only nodes for pruning and delete missing ones when the suite ends, ensuring filtered runs never delete unselected dynamic tests while whole-suite runs clean up deleted or renamed ones. Multi-suite fast-path runs pass their extra test file/folder targets explicitly to launch-config resolution (stripped before launching the debug adapter) so all suites in the run are flagged without parsing arbitrary CLI flags out of `args`; hand-written `launch.json` configs that pass extra test paths directly in `args` are intentionally not parsed.
+- **Whole-suite pruning**: Starting a run marks suite items stale until each test completes. **Only whole-suite runs** (unfiltered by a `program` query string such as `?line=` or CLI name filter flags) mark runtime-only nodes for pruning and delete missing ones when the suite ends, ensuring filtered runs never delete unselected dynamic tests while whole-suite runs clean up deleted or renamed ones.
+- **Multi-suite flagging**: Multi-suite fast-path runs pass their extra test file/folder targets explicitly to launch-config resolution (stripped before launching the debug adapter) so all suites in the run are flagged without parsing arbitrary CLI flags out of `args`; hand-written `launch.json` configs that pass extra test paths directly in `args` are intentionally not parsed.
 
 ---
 
@@ -99,5 +106,5 @@ Test Explorer for both Dart and Flutter lives in `extensions/dart/` and `src/sha
 Implemented in [`src/shared/test/coverage.ts`](../src/shared/test/coverage.ts) and [`src/shared/test/version.ts`](../src/shared/test/version.ts):
 
 - **Capability gating**: Always enabled for Flutter; gated on `package:test >= 1.27.0` for Dart (read from `.dart_tool/package_graph.json` and time-cached).
-- **Collection and reporting**: Collects temporary LCOV branch coverage (`--branch-coverage`, `--coverage-path`, plus `--coverage` for Flutter and `--coverage-package` for workspace packages on Flutter or `package:test >= 1.29.0`). On exit, resolves relative `SF` paths against `cwd`, excludes `dart.coverageExcludePatterns`, and lazily loads line coverage details.
+- **Collection and reporting**: Collects temporary LCOV branch coverage (scoping to workspace packages on Flutter or `package:test >= 1.29.0`). On exit, resolves relative `SF` paths against `cwd`, excludes `dart.coverageExcludePatterns`, and lazily loads line coverage details.
 - **Intentional parsing rules**: Ignores LCOV `LF`/`LH` summary totals because Dart branch reporting makes them inaccurate, folds `BRDA` branch records into line coverage, and treats line hit counts as boolean covered/uncovered.
