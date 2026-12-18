@@ -83,6 +83,7 @@ import { DartDebugAdapterHexViewFactory } from "./providers/debug_adapter_hex_vi
 import { DartDebugAdapterLaunchStatusFactory } from "./providers/debug_adapter_launch_status_factory";
 import { DartDebugAdapterLoggerFactory } from "./providers/debug_adapter_logger_factory";
 import { DartDebugAdapterRemoveErrorShowUserFactory } from "./providers/debug_adapter_remove_error_showUser_factory";
+import { DartDebugTestNameFilterHintFactory } from "./providers/debug_adapter_test_name_filter_hint_factory";
 import { DebugConfigProvider, DynamicDebugConfigProvider, InitialLaunchJsonDebugConfigProvider } from "./providers/debug_config_provider";
 import { DartMcpServerDefinitionProvider } from "./providers/mcp_server_definition_provider";
 import { SnippetCompletionItemProvider } from "./providers/snippet_completion_item_provider";
@@ -552,10 +553,12 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 	context.subscriptions.push(vs.debug.registerDebugAdapterTrackerFactory("dart", launchStatus));
 	const defaultExceptionPauseMode = new DartDebugDefaultExceptionPauseModeFactory();
 	context.subscriptions.push(vs.debug.registerDebugAdapterTrackerFactory("dart", defaultExceptionPauseMode));
+	const testNameFilterHint = new DartDebugTestNameFilterHintFactory(vsCodeTestController);
+	context.subscriptions.push(vs.debug.registerDebugAdapterTrackerFactory("dart", testNameFilterHint));
 	// Logger goes last, so it logs any mutations made by the above.
 	const debugLogger = new DartDebugAdapterLoggerFactory(logger);
 	context.subscriptions.push(vs.debug.registerDebugAdapterTrackerFactory("dart", debugLogger));
-	const trackerFactories = [globalEvaluationContext, hexFormatter, forcedDebugMode, forcedAnsiColors, forcedSingleThread, removeErrorShowUser, launchStatus, defaultExceptionPauseMode, debugLogger];
+	const trackerFactories = [globalEvaluationContext, hexFormatter, forcedDebugMode, forcedAnsiColors, forcedSingleThread, removeErrorShowUser, launchStatus, defaultExceptionPauseMode, testNameFilterHint, debugLogger];
 
 	const debugAdapterDescriptorFactory = new DartDebugAdapterDescriptorFactory(analytics, sdks, logger, extContext, workspaceContext);
 	context.subscriptions.push(vs.debug.registerDebugAdapterDescriptorFactory("dart", debugAdapterDescriptorFactory));
@@ -830,6 +833,7 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 			testCoordinator,
 			testDiscoverer,
 			testModel,
+			testNameFilterHintTrackerFactory: testNameFilterHint,
 			toolingDaemon: dartToolingDaemon,
 			trackerFactories,
 			webClient,

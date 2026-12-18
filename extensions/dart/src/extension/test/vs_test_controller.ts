@@ -77,6 +77,15 @@ export class VsCodeTestController implements TestEventListener, IAmDisposable {
 		this.testRuns[dartCodeDebugSessionID] = { run, wasStartedByTestRunner };
 	}
 
+	/**
+	 * Appends run-level output to an active `vs.TestRun` for `dartCodeDebugSessionID`, if one exists.
+	 */
+	public appendOutputForSession(dartCodeDebugSessionID: string | undefined, message: string): void {
+		const run = dartCodeDebugSessionID ? this.testRuns[dartCodeDebugSessionID]?.run : undefined;
+		if (run)
+			this.appendTestOutputLines(run, undefined, message);
+	}
+
 	public handleDebugSessionEnd(e: vs.DebugSession): void {
 		const debugSessionID = e.configuration.dartCodeDebugSessionID as string;
 		const run = this.testRuns[debugSessionID];

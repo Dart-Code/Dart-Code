@@ -180,7 +180,8 @@ export class DartDebugClient extends DebugClient {
 				const request = rawData as DebugProtocol.Request;
 				this.emit(request.command, request);
 			} else {
-				oldDispatch(body);
+				// Re-serialize rawData so DebugAdapterTracker.onDidSendMessage mutations take effect (matching VS Code).
+				oldDispatch(JSON.stringify(rawData));
 			}
 		};
 

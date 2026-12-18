@@ -8,7 +8,7 @@ import { ErrorNotification, GroupNotification, Notification, PrintNotification, 
 import { disposeAll } from "../utils";
 import { forceWindowsDriveLetterToUppercase, forceWindowsDriveLetterToUppercaseInUriString, fsPath, normalizeSlashes, uriComparisonString } from "../utils/fs";
 import { TestOutlineVisitor } from "../utils/outline";
-import { isSetupOrTeardownTestName, suiteLoadTestName } from "../utils/test";
+import { isSetupOrTeardownTestName, isSuiteLoadTest, suiteLoadTestName } from "../utils/test";
 import { SuiteData, TestModel, TestNode, TestSource } from "./test_model";
 
 /** Handles results from a test debug session and provides them to the test model. */
@@ -192,7 +192,7 @@ export class TestSessionCoordinator implements IAmDisposable {
 		this.debugSessionLookups[dartCodeDebugSessionID]!.suiteForTestID[evt.test.id] = suite;
 
 		// Rename suite load tests from "loading /path/to/test.dart" to "(loading)".
-		const testName = evt.test.name?.startsWith("loading ") && !evt.test.groupIDs?.length
+		const testName = isSuiteLoadTest(evt.test)
 			? suiteLoadTestName
 			: evt.test.name;
 

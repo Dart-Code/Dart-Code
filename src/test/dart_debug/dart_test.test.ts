@@ -632,6 +632,52 @@ void t() {
 		await checkRunSingleTestFromCodeLens(helloWorldTestEmptyFile, "tes^t1", "group2 test1"); // We won't build the full name because we can't see it.
 	});
 
+	it("shows a hint when a computed --name filter matches no tests", async () => {
+		// https://github.com/Dart-Code/Dart-Code/issues/6694
+		await setConfigForTest("dart", "testInvocationMode", "name");
+		const emptyTestPath = fsPath(helloWorldTestEmptyFile);
+		defer("Restore empty_test.dart", async () => {
+			writeFileSync(emptyTestPath, "");
+			await vs.commands.executeCommand("workbench.action.files.revert");
+		});
+		writeFileSync(emptyTestPath, "");
+		const editor = await openFile(helloWorldTestEmptyFile);
+		await setTestContent(`
+import 'package:test/test.dart';
+
+void main() {
+  final names = ['first', 'second'];
+
+  group('suite', () {
+    for (final name in names) {
+      group(name, () {
+        test('works', () {
+          expect(1 + 1, 2);
+        });
+      });
+    }
+  });
+}
+		`.trim());
+		await editor.document.save();
+
+		const rawConfig = await captureTestDebugConfiguration(
+			helloWorldTestEmptyFile,
+			(test) => !test.isGroup && test.fullName === "suite name works",
+		);
+		assert.equal(rawConfig.hasComputedTestNameFilter, true);
+
+		const config = await getResolvedDebugConfiguration(rawConfig);
+		await dc.start();
+		await waitAllThrowIfTerminates(dc,
+			dc.configurationSequence(),
+			dc.assertOutputContains("stderr", "No tests match regular expression"),
+			dc.assertOutputContains("stderr", "group('$name', ...)"),
+			dc.waitForEvent("terminated"),
+			dc.launch(config),
+		);
+	});
+
 	it("keeps test model updated as documents change", async () => {
 		writeFileSync(fsPath(helloWorldTestEmptyFile), "");
 		await openFile(helloWorldTestEmptyFile);
