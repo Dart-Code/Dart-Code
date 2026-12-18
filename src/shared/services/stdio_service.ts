@@ -63,23 +63,29 @@ export abstract class StdIOService<T> implements IAmDisposable {
 	}
 
 	protected registerProcessListeners(proc: SpawnedProcess) {
-		proc.stdout.on("data", (data: Buffer | string) => this.handleStdOut(data));
-		proc.stderr.on("data", (data: Buffer | string) => this.handleStdErr(data));
-		proc.stdin.on("error", (error) => this.handleStdInError(proc, error));
-		proc.stdout.on("error", (error) => this.logTraffic(`Process stdout errored! ${String(error)}`));
-		proc.stderr.on("error", (error) => this.logTraffic(`Process stderr errored! ${String(error)}`));
+		proc.stdout?.on("data", (data: Buffer | string) => this.handleStdOut(data));
+		proc.stderr?.on("data", (data: Buffer | string) => this.handleStdErr(data));
+		proc.stdin?.on("error", (error) => this.handleStdInError(proc, error));
+		proc.stdout?.on("error", (error) => this.logTraffic(`Process stdout errored! ${String(error)}`));
+		proc.stderr?.on("error", (error) => this.logTraffic(`Process stderr errored! ${String(error)}`));
 		proc.on("exit", (code, signal) => this.handleExit(code, signal));
 		proc.on("close", (code, signal) => this.handleClose(code, signal));
 	}
 
 	protected handleStdInError(proc: SpawnedProcess, error: unknown) {
 		this.logTraffic(`Process stdin errored! ${String(error)}`);
-		proc.stdin.destroy();
+		proc.stdin?.destroy();
 		if (!this.isShuttingDown && !this.isDisposed)
 			this.rejectAllRequests(new Error(`Process stdin errored: ${String(error)}`));
 	}
 
 	protected handleClose(code: number | null, signal: NodeJS.Signals | null) {
+		// When spawning fails asynchronously (for example ENOENT or EACCES), Node emits
+		// "error" and "close" without emitting "exit", so ensure exit handling runs before
+		// flushing output or settling requests.
+		if (!this.processExited)
+			this.handleExit(code, signal);
+
 		// Flush any remaining stdout without a trailing newline so partial startup/error output is not lost when the process closes.
 		this.processMessageBuffer(true);
 		if (!this.isShuttingDown && !this.isDisposed)
@@ -117,6 +123,9 @@ export abstract class StdIOService<T> implements IAmDisposable {
 	}
 
 	protected handleExit(code: number | null, signal: NodeJS.Signals | null) {
+		if (this.processExited)
+			return;
+
 		const isError = !!code;
 		this.logTraffic(`Process ${this.description} terminated! ${code}, ${signal}`, isError);
 		this.processExited = true;
@@ -146,7 +155,7 @@ export abstract class StdIOService<T> implements IAmDisposable {
 				reject(new Error(`Tried to call "${method}" after service was disposed`));
 				return;
 			}
-			if (this.processExited || !this.process?.stdin.writable) {
+			if (this.processExited || !this.process?.stdin?.writable) {
 				this.notifyRequestAfterExit();
 				reject(new Error(`Tried to call "${method}" but process has already exited with code ${this.process?.exitCode}`));
 				return;
@@ -187,7 +196,7 @@ export abstract class StdIOService<T> implements IAmDisposable {
 			this.logTraffic(`  (not sent: disposed)`);
 		else if (!this.process)
 			this.logTraffic(`  (not sent: no process)`);
-		else if (this.processExited || !this.process.stdin.writable)
+		else if (this.processExited || !this.process.stdin?.writable)
 			this.logTraffic(`  (not sent: stdin closed)`);
 		else
 			this.process.stdin.write(json);

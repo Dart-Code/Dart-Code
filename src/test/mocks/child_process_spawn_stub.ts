@@ -30,7 +30,7 @@ export interface FakeProcess extends EventEmitter {
 	exitCode: number | null;
 	signalCode: NodeJS.Signals | null;
 	kill: () => boolean;
-	pid: number;
+	pid: number | undefined;
 	stdin: PassThrough;
 	stderr: PassThrough;
 	stdout: PassThrough;
@@ -118,7 +118,7 @@ export class ChildProcessSpawnStub {
 	/** Creates a fake `ChildProcess` emitter that completes asynchronously with `res`. */
 	private static createFakeProcess(res: FakeSpawnResult): FakeProcess {
 		const proc = new EventEmitter() as FakeProcess;
-		proc.pid = 12345;
+		proc.pid = res.error ? undefined : 12345;
 		proc.exitCode = null;
 		proc.signalCode = null;
 		proc.stdin = new PassThrough();
@@ -136,7 +136,10 @@ export class ChildProcessSpawnStub {
 		// Simulate the process completing right away.
 		setImmediate(() => {
 			if (res.error) {
+				const exitCode = res.exitCode ?? -2;
+				proc.exitCode = exitCode;
 				proc.emit("error", res.error);
+				proc.emit("close", exitCode, null);
 				return;
 			}
 			if (isKilled) {
@@ -217,6 +220,13 @@ export class ChildProcessSpawnStub {
 	static flutterConfig(options?: FakeSpawnResult) {
 		return new ChildProcessSpawnStub(
 			(bin, args) => ChildProcessSpawnStub.isExecutable(bin, executableNames.flutter) && ChildProcessSpawnStub.includesArg(args, "config"),
+			options,
+		);
+	}
+
+	static flutterWidgetPreview(options?: FakeSpawnResult) {
+		return new ChildProcessSpawnStub(
+			(bin, args) => ChildProcessSpawnStub.isExecutable(bin, executableNames.flutter) && ChildProcessSpawnStub.includesArg(args, "widget-preview"),
 			options,
 		);
 	}

@@ -55,6 +55,9 @@ export class FlutterWidgetPreviewManager implements IAmDisposable {
 			this.devtoolsServerUri,
 			this.tempWorkingDirectory,
 		);
+		// Attach a no-op rejection handler so eager startup failures don't trigger unhandled
+		// rejections before setUpPreviewImpl() awaits server.previewUrl directly.
+		void this.server.previewUrl.catch(() => undefined);
 		this.disposables.push(this.server);
 		this.serverCompleter.resolve(this.server);
 	}
@@ -116,13 +119,13 @@ export class FlutterWidgetPreviewManager implements IAmDisposable {
 			return;
 
 		this.hasShownProgress = true;
-		vs.window.withProgress(
+		void vs.window.withProgress(
 			{
 				title: "Initializing Flutter Widget Preview…",
 				location: vs.ProgressLocation.Notification,
 				cancellable: false,
 			},
-			() => server.previewUrl,
+			() => server.previewUrl.catch(() => undefined),
 		);
 	}
 
