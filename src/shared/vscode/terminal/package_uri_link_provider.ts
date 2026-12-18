@@ -1,8 +1,9 @@
+import * as path from "path";
 import * as vs from "vscode";
 import { Logger } from "../../interfaces";
 import { PackageMap } from "../../pub/package_map";
 import { notUndefined } from "../../utils";
-import { fsPath } from "../../utils/fs";
+import { fsPath, uriComparisonString } from "../../utils/fs";
 import { WorkspaceContext } from "../../workspace";
 import { isDartDocument } from "../editors";
 import { DartPackageUriLink, findPackageUriLinks, formatLineColFragment } from "../terminal_link_provider_utils";
@@ -53,10 +54,33 @@ export class DartPackageUriLinkProvider implements vs.TerminalLinkProvider<DartP
 		return undefined;
 	}
 
+	/**
+	 * Resolves `uri` across all discovered workspace package maps, returning deduplicated
+	 * file paths in discovery order.
+	 */
 	private resolvePackageUris(uri: string): string[] {
 		if (!this.packageMaps)
 			return [];
-		return Object.values(this.packageMaps).map((map) => map.resolvePackageUri(uri)).filter(notUndefined);
+
+		const seenPaths = new Set<string>();
+		const filePaths: string[] = [];
+		for (const map of Object.values(this.packageMaps)) {
+			const filePath = map.resolvePackageUri(uri);
+			if (!filePath)
+				continue;
+
+			// Normalize and compare using VS Code's URI comparison semantics (case-insensitive
+			// on Windows) so Pub Workspace members and projects sharing a dependency collapse
+			// to a single entry.
+			const normalizedPath = path.normalize(filePath);
+			const key = uriComparisonString(vs.Uri.file(normalizedPath));
+			if (seenPaths.has(key))
+				continue;
+
+			seenPaths.add(key);
+			filePaths.push(normalizedPath);
+		}
+		return filePaths;
 	}
 
 	public async provideTerminalLinks(context: vs.TerminalLinkContext, _token: vs.CancellationToken): Promise<DartPackageUriLink[]> {

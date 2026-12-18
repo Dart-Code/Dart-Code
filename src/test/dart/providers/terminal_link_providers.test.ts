@@ -1,5 +1,7 @@
 
 import { strict as assert } from "assert";
+import * as fs from "fs";
+import * as path from "path";
 import sinon from "sinon";
 import * as vs from "vscode";
 import { isWin } from "../../../shared/constants";
@@ -8,8 +10,9 @@ import { PackageMap } from "../../../shared/pub/package_map";
 import { fsPath } from "../../../shared/utils/fs";
 import { DartPackageUriLinkProvider } from "../../../shared/vscode/terminal/package_uri_link_provider";
 import { DartPackageUriLink, findFileUriLinks, findPackageUriLinks } from "../../../shared/vscode/terminal_link_provider_utils";
+import { clearCaches } from "../../../shared/vscode/utils";
 import { WorkspaceContext } from "../../../shared/workspace";
-import { activate, currentDoc, emptyFile, fakeCancellationToken, helloWorldExampleSubFolder, helloWorldFolder, helloWorldMainFile, helloWorldMainLibFile, helloWorldPubspec, logger, openFile, rangeOf, sb, setTestContent } from "../../helpers";
+import { activate, currentDoc, defer, emptyFile, fakeCancellationToken, getRandomTempFolder, helloWorldExampleSubFolder, helloWorldFolder, helloWorldMainFile, helloWorldMainLibFile, helloWorldPubspec, logger, openFile, rangeOf, sb, setTestContent, tryDelete } from "../../helpers";
 
 describe("DartFileUriTerminalLinkProvider", () => {
 	beforeEach("activate", () => activate());
@@ -243,6 +246,91 @@ describe("DartPackageUriTerminalLinkProvider", () => {
 		assert.equal(jumpToLineCol.calledOnce, true);
 		const [, uri] = jumpToLineCol.firstCall.args as [unknown, vs.Uri];
 		assert.equal(fsPath(uri), file1);
+	});
+
+	it("deduplicates identical and equivalent resolved paths across multiple projects", () => {
+		const equivalentDotPath = [path.dirname(file1), "sub", "..", path.basename(file1)].join(path.sep);
+		provider.packageMaps = {
+			project1: fakePackageMap({}, () => file1),
+			project2: fakePackageMap({}, () => file1),
+			project3: fakePackageMap({}, () => equivalentDotPath),
+			...(isWin ? { project4: fakePackageMap({}, () => file1.toLowerCase()) } : {}),
+		};
+		const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
+		const jumpToLineCol = executeCommand.withArgs("_dart.jumpToLineColInUri", sinon.match.any, 1, 2).resolves();
+		const goToLocations = executeCommand.withArgs("editor.action.goToLocations", sinon.match.any, sinon.match.any, sinon.match.any, "gotoAndPeek", sinon.match.any).resolves();
+
+		provider.handleTerminalLink(link);
+
+		assert.equal(jumpToLineCol.calledOnce, true);
+		assert.equal(goToLocations.called, false);
+		const [, uri] = jumpToLineCol.firstCall.args as [unknown, vs.Uri];
+		assert.equal(fsPath(uri), file1);
+	});
+
+	it("deduplicates duplicate paths while keeping distinct results for peek", () => {
+		const caseVariant = path.join(path.dirname(file1), path.basename(file1).toUpperCase());
+		provider.packageMaps = {
+			project1: fakePackageMap({}, () => file1),
+			project2: fakePackageMap({}, () => file1),
+			project3: fakePackageMap({}, () => file2),
+			project4: fakePackageMap({}, () => caseVariant),
+		};
+		const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
+		const jumpToLineCol = executeCommand.withArgs("_dart.jumpToLineColInUri", sinon.match.any, 1, 2).resolves();
+		const goToLocations = executeCommand.withArgs("editor.action.goToLocations", sinon.match.any, sinon.match.any, sinon.match.any, "gotoAndPeek", sinon.match.any).resolves();
+
+		provider.handleTerminalLink(link);
+
+		assert.equal(jumpToLineCol.called, false);
+		assert.equal(goToLocations.calledOnce, true);
+		const [, uri, , locations] = goToLocations.firstCall.args as [unknown, vs.Uri, vs.Position, vs.Location[], unknown];
+		const expectedFiles = isWin ? [file1, file2] : [file1, file2, caseVariant];
+		assert.equal(fsPath(uri), file1);
+		assert.deepStrictEqual(locations.map((l) => fsPath(l.uri)), expectedFiles);
+	});
+
+	it("deduplicates resolved links in a Pub Workspace sharing a root package_config.json", async () => {
+		const tempFolder = fsPath(vs.Uri.file(getRandomTempFolder()));
+		defer("delete temp folder", () => tryDelete(tempFolder));
+		clearCaches();
+		defer("clear caches", () => clearCaches());
+		sb.stub(vs.workspace, "workspaceFolders").get(() => [
+			{ index: 0, name: path.basename(tempFolder), uri: vs.Uri.file(tempFolder) },
+		]);
+
+		const pkgAFolder = path.join(tempFolder, "pkg_a");
+		const pkgBFolder = path.join(tempFolder, "pkg_b");
+		const pkgAFile = path.join(pkgAFolder, "lib", "a.dart");
+		fs.mkdirSync(path.join(tempFolder, ".dart_tool"), { recursive: true });
+		fs.mkdirSync(path.dirname(pkgAFile), { recursive: true });
+		fs.mkdirSync(pkgBFolder, { recursive: true });
+		fs.writeFileSync(path.join(tempFolder, "pubspec.yaml"), "name: _\nworkspace:\n  - pkg_a\n  - pkg_b\n");
+		fs.writeFileSync(path.join(pkgAFolder, "pubspec.yaml"), "name: pkg_a\nresolution: workspace\n");
+		fs.writeFileSync(pkgAFile, "void a() {}\n");
+		fs.writeFileSync(path.join(pkgBFolder, "pubspec.yaml"), "name: pkg_b\nresolution: workspace\n");
+		fs.writeFileSync(path.join(tempFolder, ".dart_tool", "package_config.json"), JSON.stringify({
+			configVersion: 2,
+			packages: [
+				{ name: "pkg_a", rootUri: "../pkg_a", packageUri: "lib/" },
+				{ name: "pkg_b", rootUri: "../pkg_b", packageUri: "lib/" },
+			],
+		}));
+
+		const links = await provider.provideTerminalLinks(terminalLinkContext("package:pkg_a/a.dart:6:3"), fakeCancellationToken);
+		assert.deepStrictEqual(Object.keys(provider.packageMaps ?? {}).sort(), [pkgAFolder, pkgBFolder, tempFolder].sort());
+		assert.equal(links.length, 1);
+
+		const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
+		const jumpToLineCol = executeCommand.withArgs("_dart.jumpToLineColInUri", sinon.match.any, 6, 3).resolves();
+		const goToLocations = executeCommand.withArgs("editor.action.goToLocations", sinon.match.any, sinon.match.any, sinon.match.any, "gotoAndPeek", sinon.match.any).resolves();
+
+		provider.handleTerminalLink(links[0]);
+
+		assert.equal(jumpToLineCol.calledOnce, true);
+		assert.equal(goToLocations.called, false);
+		const [, uri] = jumpToLineCol.firstCall.args as [unknown, vs.Uri];
+		assert.equal(fsPath(uri), pkgAFile);
 	});
 
 	it("shows peek when multiple results", () => {
