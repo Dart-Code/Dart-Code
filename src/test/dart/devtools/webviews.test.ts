@@ -3,6 +3,7 @@ import * as sinon from "sinon";
 import * as vm from "vm";
 import * as vs from "vscode";
 import { firebaseStudioEnvironmentVariableName, widgetInspectorPage } from "../../../shared/constants";
+import { PromiseCompleter } from "../../../shared/utils";
 import { startFakeDebugSession } from "../../debug_helpers";
 import { activate, defer, fakeCancellationToken, privateApi, sb } from "../../helpers";
 
@@ -137,9 +138,15 @@ function createHarness(html: string, frameId: "devToolsFrame" | "widgetPreviewFr
 		id: frameId, onerror: null, onload: null, remove: sinon.spy(() => undefined), src: "about:blank",
 	};
 	const hasMsg = bodyContent.includes('id="messageContainer"');
+	const hasRetry = bodyContent.includes('id="retryButton"');
 	const messageContainer = { classList: new MockClassList(hasMsg ? ["hidden"] : []) };
 	const messageTitle = { textContent: "" };
 	const messageBody = { textContent: "" };
+	const retryListeners: Array<() => unknown> = [];
+	const retryButton = {
+		addEventListener: (ev: string, fn: () => unknown) => { if (ev === "click") retryListeners.push(fn); },
+		classList: new MockClassList(hasRetry ? ["hidden"] : []),
+	};
 	const authFrames: MockFrameElement[] = [];
 	const sentToExtension: unknown[] = [];
 	const savedStates: unknown[] = [];
@@ -161,7 +168,14 @@ function createHarness(html: string, frameId: "devToolsFrame" | "widgetPreviewFr
 		body: docBody,
 		createElement: (): MockFrameElement => ({ classList: new MockClassList(), contentWindow: null, id: "", onerror: null, onload: null, remove: sinon.spy(() => undefined), src: "" }),
 		documentElement: {},
-		getElementById: (id: string) => id === frameId ? frame : (hasMsg && id === "messageContainer" ? messageContainer : (hasMsg && id === "messageTitle" ? messageTitle : (hasMsg && id === "messageBody" ? messageBody : null))),
+		getElementById: (id: string) => {
+			if (id === frameId) return frame;
+			if (hasMsg && id === "messageContainer") return messageContainer;
+			if (hasMsg && id === "messageTitle") return messageTitle;
+			if (hasMsg && id === "messageBody") return messageBody;
+			if (hasRetry && id === "retryButton") return retryButton;
+			return null;
+		},
 	};
 	const winObj: Record<string, unknown> = {
 		addEventListener: (ev: string, fn: (e: unknown) => unknown) => winListeners.set(ev, [...(winListeners.get(ev) ?? []), fn]),
@@ -191,7 +205,8 @@ function createHarness(html: string, frameId: "devToolsFrame" | "widgetPreviewFr
 	for (const fn of docListeners.get("DOMContentLoaded") ?? []) fn({});
 
 	return {
-		authFrames, clipboardWrites, frame, keyboardEvents, messageBody, messageContainer, messageTitle, savedStates, sentToExtension,
+		authFrames, clipboardWrites, frame, keyboardEvents, messageBody, messageContainer, messageTitle, retryButton, savedStates, sentToExtension,
+		clickRetry: () => { for (const fn of retryListeners) fn(); },
 		dispatchMessage: async (event: { data: unknown; origin: string; source: unknown }) => { for (const fn of winListeners.get("message") ?? []) await fn(event); },
 		dispatchWindowKeydown: () => { docObj.activeElement = docBody; for (const fn of winListeners.get("keydown") ?? []) fn({}); },
 		simulateThemeChange: (isLight: boolean, bg: string) => {
@@ -529,6 +544,20 @@ describe("DevTools and Widget Preview webviews", () => {
 		await restored.triggerLoad();
 		assert.ok(restored.frame.src.startsWith("https://9200-firebase.cluster.cloudworkstations.dev/?theme=dark"));
 
+		// Editor mode has no #messageContainer, so matching restored URL must skip re-running handleUrlAuth/src assignment.
+		const wpAuthUrls = Promise.resolve({ authUrls: ["https://9200-firebase.cluster.cloudworkstations.dev/auth"], viewUrl: "https://9200-firebase.cluster.cloudworkstations.dev/" });
+		const wpEmbAuth = privateApi.webViewsForTest.createWidgetPreviewEmbeddedView(wpAuthUrls, "WP Auth");
+		defer("Dispose Widget Preview auth", () => wpEmbAuth.dispose());
+		await wpAuthUrls;
+		const matchingUrl = "https://9200-firebase.cluster.cloudworkstations.dev/?theme=dark&backgroundColor=1e1e1e&foregroundColor=cccccc";
+		const restoredMatching = createHarness(panels[1].latestHtml, "widgetPreviewFrame", { initialState: { [stateKey]: { frameUrl: matchingUrl } } });
+		let srcWrites = 0;
+		let currentSrc = restoredMatching.frame.src;
+		Object.defineProperty(restoredMatching.frame, "src", { get: () => currentSrc, set: (v: string) => { srcWrites++; currentSrc = v; } });
+		await restoredMatching.triggerLoad();
+		assert.equal(srcWrites, 1);
+		assert.equal(restoredMatching.authFrames.length, 0);
+
 		const wpProvider = providers.get("sidebarWidgetPreview");
 		assert.ok(wpProvider);
 		const sideRec = createRecorder();
@@ -538,5 +567,162 @@ describe("DevTools and Widget Preview webviews", () => {
 		assert.ok(sideHarness.frame.src.startsWith("http://127.0.0.1:9200/?theme="));
 		await sideHarness.dispatchMessage({ data: { command: "setUrls", urls: { viewUrl: "https://evil.example/" } }, origin: "https://evil.example", source: null });
 		assert.ok(sideHarness.frame.src.startsWith("http://127.0.0.1:9200/?theme="));
+	});
+
+	it("renders WidgetPreviewSidebarView error state on failed/empty URLs, supports retry and live recovery, and unblocks on dispose", async () => {
+		const { providers } = stubWebviewApis();
+		assert.ok(privateApi.webViewsForTest);
+
+		// Rejected previewUrls resolves cleanly to an error view without throwing and escapes </script>.
+		const failingSide = privateApi.webViewsForTest.createWidgetPreviewSidebarView(Promise.reject(new Error("boom </script><script>alert(1)</script>")));
+		defer("Dispose failing sidebar", () => failingSide.dispose());
+		let retryCount = 0;
+		const retrySub = failingSide.onDidRetry(() => retryCount++);
+		defer("Dispose retry sub", () => retrySub.dispose());
+
+		const provider = providers.get("sidebarWidgetPreview");
+		assert.ok(provider);
+		const rec = createRecorder();
+		await provider.resolveWebviewView(fakeView(rec), { state: undefined }, fakeCancellationToken);
+
+		const parsed = parseAndAssertStrictHtml(rec.latestHtml);
+		assert.equal(parsed.scriptContent.includes("</script>"), false);
+
+		const stateKey = getStateKey(rec.latestHtml);
+		const harness = createHarness(rec.latestHtml, "widgetPreviewFrame", {
+			initialState: { [stateKey]: { frameUrl: "https://stale.example/" } },
+			onPost: (m) => void rec.fireReceiveMessage(m),
+		});
+		await harness.triggerLoad();
+		assert.equal(harness.frame.src, "about:blank");
+		assert.equal(harness.frame.classList.contains("hidden"), true);
+		assert.equal(harness.messageContainer.classList.contains("hidden"), false);
+		assert.equal(harness.messageTitle.textContent, "Flutter Widget Preview Unavailable");
+		assert.ok(harness.messageBody.textContent.includes("boom </script><script>alert(1)</script>"));
+		assert.equal(harness.retryButton.classList.contains("hidden"), false);
+
+		// Clicking Retry posts retry command back to the extension host.
+		harness.clickRetry();
+		assert.equal(retryCount, 1);
+
+		// Live transitions via showMessage and setUrls require valid hostToken.
+		await harness.dispatchMessage({ data: { command: "showMessage", message: { body: "bad", showRetry: false, title: "Bad" } }, origin: "https://evil.example", source: null });
+		assert.equal(harness.messageTitle.textContent, "Flutter Widget Preview Unavailable");
+
+		failingSide.showMessage("Starting Flutter Widget Preview…", "Initializing…", false);
+		await harness.dispatchMessage({ data: rec.postedMessages.at(-1), origin: "vscode-webview://host", source: null });
+		assert.equal(harness.messageTitle.textContent, "Starting Flutter Widget Preview…");
+		assert.equal(harness.retryButton.classList.contains("hidden"), true);
+
+		failingSide.setUrls({ authUrls: undefined, viewUrl: "http://127.0.0.1:9201/" });
+		await harness.dispatchMessage({ data: rec.postedMessages.at(-1), origin: "vscode-webview://host", source: null });
+		assert.ok(harness.frame.src.startsWith("http://127.0.0.1:9201/?theme="));
+		assert.equal(harness.frame.classList.contains("hidden"), false);
+		assert.equal(harness.messageContainer.classList.contains("hidden"), true);
+
+		failingSide.showMessage("Flutter Widget Preview Unavailable", "Failed again", true);
+		await harness.dispatchMessage({ data: rec.postedMessages.at(-1), origin: "vscode-webview://host", source: null });
+		assert.equal(harness.frame.src, "about:blank");
+		assert.equal(harness.frame.classList.contains("hidden"), true);
+		assert.equal(harness.messageContainer.classList.contains("hidden"), false);
+		assert.equal(harness.retryButton.classList.contains("hidden"), false);
+		const lastState = harness.savedStates.at(-1) as Record<string, { frameUrl?: unknown }>;
+		assert.equal(lastState[stateKey].frameUrl, undefined);
+
+		// Empty (undefined) previewUrls resolves cleanly to the default unavailable message.
+		const emptySide = privateApi.webViewsForTest.createWidgetPreviewSidebarView(Promise.resolve(undefined));
+		defer("Dispose empty sidebar", () => emptySide.dispose());
+		const emptyProvider = providers.get("sidebarWidgetPreview");
+		assert.ok(emptyProvider);
+		const emptyRec = createRecorder();
+		await emptyProvider.resolveWebviewView(fakeView(emptyRec), { state: undefined }, fakeCancellationToken);
+		const emptyHarness = createHarness(emptyRec.latestHtml, "widgetPreviewFrame");
+		await emptyHarness.triggerLoad();
+		assert.equal(emptyHarness.messageTitle.textContent, "Flutter Widget Preview Unavailable");
+		assert.equal(emptyHarness.messageBody.textContent, "The Flutter Widget Preview server failed to start.");
+		assert.equal(emptyHarness.retryButton.classList.contains("hidden"), false);
+
+		// A live showMessage received before load must not be clobbered when load fires.
+		const earlyMessageHarness = createHarness(emptyRec.latestHtml, "widgetPreviewFrame");
+		const hostToken = getHostToken({ dartCodeHostToken: /const hostToken = "([^"]+)";/.exec(emptyRec.latestHtml)?.[1] });
+		await earlyMessageHarness.dispatchMessage({
+			data: { command: "showMessage", dartCodeHostToken: hostToken, message: { body: "Live update", showRetry: false, title: "Starting…" } },
+			origin: "vscode-webview://host",
+			source: null,
+		});
+		await earlyMessageHarness.triggerLoad();
+		assert.equal(earlyMessageHarness.messageTitle.textContent, "Starting…");
+		assert.equal(earlyMessageHarness.messageBody.textContent, "Live update");
+		assert.equal(earlyMessageHarness.retryButton.classList.contains("hidden"), true);
+
+		// Calling showMessage while resolveWebviewView awaits a never-settling pendingUrls unblocks immediately.
+		const blockedUrls = new Promise<{ authUrls: undefined; viewUrl: string } | undefined>(() => undefined);
+		const unblockedSide = privateApi.webViewsForTest.createWidgetPreviewSidebarView(blockedUrls);
+		defer("Dispose unblocked sidebar", () => unblockedSide.dispose());
+		const unblockedProvider = providers.get("sidebarWidgetPreview");
+		assert.ok(unblockedProvider);
+		const unblockedRec = createRecorder();
+		const unblockedPromise = unblockedProvider.resolveWebviewView(fakeView(unblockedRec), { state: undefined }, fakeCancellationToken);
+		unblockedSide.showMessage("Superseded", "Stopped waiting", true);
+		await unblockedPromise;
+		const unblockedHarness = createHarness(unblockedRec.latestHtml, "widgetPreviewFrame");
+		await unblockedHarness.triggerLoad();
+		assert.equal(unblockedHarness.messageTitle.textContent, "Superseded");
+		assert.equal(unblockedHarness.messageBody.textContent, "Stopped waiting");
+
+		// Disposing while resolveWebviewView awaits pending URLs unblocks immediately without setting HTML.
+		const neverResolves = new Promise<{ authUrls: undefined; viewUrl: string } | undefined>(() => undefined);
+		const pendingSide = privateApi.webViewsForTest.createWidgetPreviewSidebarView(neverResolves);
+		const pendingProvider = providers.get("sidebarWidgetPreview");
+		assert.ok(pendingProvider);
+		const pendingRec = createRecorder();
+		const resolvePromise = pendingProvider.resolveWebviewView(fakeView(pendingRec), { state: undefined }, fakeCancellationToken);
+		pendingSide.dispose();
+		await resolvePromise;
+		assert.equal(pendingRec.latestHtml, "");
+	});
+
+	it("ignores stale or cancelled WidgetPreviewSidebarView resolutions when view is replaced or cancelled", async () => {
+		const { providers } = stubWebviewApis();
+		assert.ok(privateApi.webViewsForTest);
+
+		const urlsCompleter = new PromiseCompleter<{ authUrls: undefined; viewUrl: string } | undefined>();
+		const side = privateApi.webViewsForTest.createWidgetPreviewSidebarView(urlsCompleter.promise);
+		defer("Dispose sidebar", () => side.dispose());
+		let retryCount = 0;
+		const retrySub = side.onDidRetry(() => retryCount++);
+		defer("Dispose retry sub", () => retrySub.dispose());
+		const provider = providers.get("sidebarWidgetPreview");
+		assert.ok(provider);
+
+		// Start resolving a first view, then cancel its token and replace with a second view.
+		const cts1 = new vs.CancellationTokenSource();
+		defer("Dispose cts1", () => cts1.dispose());
+		const rec1 = createRecorder();
+		const rec2 = createRecorder();
+		const resolve1 = provider.resolveWebviewView(fakeView(rec1), { state: undefined }, cts1.token);
+		const resolve2 = provider.resolveWebviewView(fakeView(rec2), { state: undefined }, fakeCancellationToken);
+
+		cts1.cancel();
+		urlsCompleter.resolve({ authUrls: undefined, viewUrl: "http://127.0.0.1:9300/" });
+		await Promise.all([resolve1, resolve2]);
+
+		assert.equal(rec1.latestHtml, "");
+		assert.notEqual(rec2.latestHtml, "");
+
+		// Replaced undisposed view's retry listener must be disposed and must not emit onDidRetry.
+		await rec1.fireReceiveMessage({ command: "retry" });
+		assert.equal(retryCount, 0);
+		await rec2.fireReceiveMessage({ command: "retry" });
+		assert.equal(retryCount, 1);
+
+		// Verify hostToken on the active second view is intact for subsequent updates.
+		const harness2 = createHarness(rec2.latestHtml, "widgetPreviewFrame", { onPost: (m) => void rec2.fireReceiveMessage(m) });
+		await harness2.triggerLoad();
+		assert.ok(harness2.frame.src.startsWith("http://127.0.0.1:9300/?theme="));
+
+		side.showMessage("Flutter Widget Preview Unavailable", "Stopped", true);
+		await harness2.dispatchMessage({ data: rec2.postedMessages.at(-1), origin: "vscode-webview://host", source: null });
+		assert.equal(harness2.messageTitle.textContent, "Flutter Widget Preview Unavailable");
 	});
 });
