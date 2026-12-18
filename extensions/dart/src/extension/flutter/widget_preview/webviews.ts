@@ -418,11 +418,13 @@ class WidgetPreviewSidebarViewProvider implements vs.WebviewViewProvider {
 		try {
 			while (this.pendingUrls && !this.isDisposed && this.webviewView === webviewView && !token.isCancellationRequested) {
 				const pending = this.pendingUrls;
-				const pendingChanged = this.pendingChangedCompleter.promise;
+				const pendingChangedCompleter = this.pendingChangedCompleter;
 				try {
-					const urls = await Promise.race([pending, pendingChanged, this.disposeCompleter.promise, abortedCompleter.promise]);
+					const urls = await Promise.race([pending, pendingChangedCompleter.promise, this.disposeCompleter.promise, abortedCompleter.promise]);
 					if (this.isDisposed || this.webviewView !== webviewView || token.isCancellationRequested)
 						return;
+					if (this.pendingChangedCompleter !== pendingChangedCompleter)
+						continue;
 					if (this.pendingUrls === pending) {
 						this.pendingUrls = undefined;
 						if (urls) {
