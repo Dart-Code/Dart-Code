@@ -312,6 +312,37 @@ describe("dart test debugger", () => {
 		assert.equal(config.env?.LAUNCH_ENV_VAR, "noDebugExplicitlyFalse");
 	});
 
+	it("resolves relative suite paths when running multiple suites even if custom events arrive before onDidStartDebugSession", async () => {
+		// https://github.com/Dart-Code/Dart-Code/issues/6702
+		await openFile(helloWorldTestShortFile);
+		const expectedResults = getExpectedResults();
+		assert.ok(expectedResults);
+		await privateApi.testDiscoverer?.ensureSuitesDiscovered();
+
+		const basicSuite = findSuiteNode(fsPath(helloWorldTestMainFile));
+		const shortSuite = findSuiteNode(fsPath(helloWorldTestShortFile));
+		const initialSuiteCount = privateApi.testModel.suites.size;
+
+		// Simulate VS Code delivering dart.testNotification before onDidStartDebugSession fires.
+		sb.stub(privateApi.testCoordinator, "handleDebugSessionStart");
+
+		const customEvents = await captureDebugSessionCustomEvents(() =>
+			privateApi.testController!.runTests(false, false, new vs.TestRunRequest([basicSuite, shortSuite]), fakeCancellationToken),
+		);
+		const suiteNotifications = customEvents
+			.filter((e) => e.event === "dart.testNotification")
+			.map((e) => e.body as { type?: string; suite?: { path?: string } })
+			.filter((b) => b.type === "suite");
+		assert.ok(
+			suiteNotifications.some((n) => n.suite?.path === "test/short_test.dart" || n.suite?.path === "test\\short_test.dart"),
+			`Expected a relative suite path in ${JSON.stringify(suiteNotifications)}`,
+		);
+
+		assert.equal(privateApi.testModel.suites.size, initialSuiteCount);
+		const actualResults = makeTestTextTree({ uriFilter: helloWorldTestShortFile }).join("\n");
+		checkTreeNodeResults(actualResults, expectedResults);
+	});
+
 	it("does not overwrite unrelated test nodes due to overlapping IDs", async () => {
 		// When we run an individual test, it will always have an ID of 1. Since the test we ran might
 		// not have been ID=1 in the previous run, we need to be sure we update the correct node in the tree.

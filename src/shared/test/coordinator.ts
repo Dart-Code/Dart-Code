@@ -43,19 +43,33 @@ export class TestSessionCoordinator implements IAmDisposable {
 
 	constructor(private readonly logger: Logger, private readonly data: TestModel, private readonly fileTracker: { getOutlineFor(uri: URI): Outline | undefined }) { }
 
-	public handleDebugSessionStart(debugSessionID: string, dartCodeDebugSessionID: string | undefined, cwd: string | undefined) {
-		dartCodeDebugSessionID ??= `untagged-session-${debugSessionID}`;
-		cwd = cwd ? this.normalizePath(cwd) : undefined;
-
-		const lookup = this.debugSessionLookups[dartCodeDebugSessionID] ??= { cwd, suiteForID: {}, suiteForTestID: {} };
-
-		if (cwd)
-			lookup.cwd = cwd;
+	/**
+	 * Returns the lookup state for `dartCodeDebugSessionID`, creating it if absent and recording
+	 * a normalized `cwd` when supplied.
+	 */
+	private getOrCreateSessionLookup(dartCodeDebugSessionID: string, cwd?: string) {
+		const normalizedCwd = cwd ? this.normalizePath(cwd) : undefined;
+		const lookup = this.debugSessionLookups[dartCodeDebugSessionID] ??= {
+			cwd: normalizedCwd,
+			suiteForID: {},
+			suiteForTestID: {},
+		};
+		if (normalizedCwd)
+			lookup.cwd = normalizedCwd;
+		return lookup;
 	}
 
-	public handleDebugSessionCustomEvent(debugSessionID: string, dartCodeDebugSessionID: string | undefined, event: string, body?: unknown) {
+	public handleDebugSessionStart(debugSessionID: string, dartCodeDebugSessionID: string | undefined, cwd: string | undefined) {
+		dartCodeDebugSessionID ??= `untagged-session-${debugSessionID}`;
+		this.getOrCreateSessionLookup(dartCodeDebugSessionID, cwd);
+	}
+
+	public handleDebugSessionCustomEvent(debugSessionID: string, dartCodeDebugSessionID: string | undefined, event: string, body?: unknown, cwd?: string) {
 		dartCodeDebugSessionID ??= `untagged-session-${debugSessionID}`;
 		if (event === "dart.testNotification") {
+			// Record cwd from the custom event session before normalizing because VS Code can deliver
+			// custom events before onDidStartDebugSession (https://github.com/microsoft/vscode/issues/71651).
+			this.getOrCreateSessionLookup(dartCodeDebugSessionID, cwd);
 			try {
 				this.handleNotification(debugSessionID, dartCodeDebugSessionID, body as Notification);
 			} catch (e) {
@@ -161,14 +175,14 @@ export class TestSessionCoordinator implements IAmDisposable {
 	}
 
 	private handleSuiteNotification(dartCodeDebugSessionID: string, evt: SuiteNotification) {
-		this.debugSessionLookups[dartCodeDebugSessionID] ??= { cwd: undefined, suiteForID: {}, suiteForTestID: {} };
+		const lookup = this.getOrCreateSessionLookup(dartCodeDebugSessionID);
 
 		const suiteData = this.data.suiteDiscovered(dartCodeDebugSessionID, evt.suite.path);
 
 		// As well as forcing discovery, we know this suite is running.
 		this.data.suiteStarted(dartCodeDebugSessionID, evt.suite.path);
 
-		this.debugSessionLookups[dartCodeDebugSessionID].suiteForID[evt.suite.id] = suiteData;
+		lookup.suiteForID[evt.suite.id] = suiteData;
 
 		// Also capture the test nodes from the outline so that we can look up the full range for a test (instead of online its line/col)
 		// to provide to VS Code to better support "run test at cursor".

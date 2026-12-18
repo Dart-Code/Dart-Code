@@ -224,7 +224,7 @@ export class DartDebugClient extends DebugClient {
 		// it as it won't receive the events normally because this is not a Code-spawned
 		// debug session.
 		if (testCoordinator)
-			this.on("dart.testNotification", (e: DebugSessionCustomEvent) => testCoordinator.handleDebugSessionCustomEvent(this.currentSession!.id, this.currentSession!.configuration.dartCodeDebugSessionID as string | undefined, e.event, e.body));
+			this.on("dart.testNotification", (e: DebugSessionCustomEvent) => testCoordinator.handleDebugSessionCustomEvent(this.currentSession!.id, this.currentSession!.configuration.dartCodeDebugSessionID as string | undefined, e.event, e.body, this.currentSession!.configuration.cwd as string | undefined));
 	}
 
 	private handleSessionEnd(): void {
