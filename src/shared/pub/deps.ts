@@ -37,12 +37,12 @@ export class PubDeps {
 		// For the new format, we use:
 		//   directDependencies: `rootPackage.directDependencies`
 		//   devDependencies: `rootPackage.devDependencies`
-		//   transitiveDependencies: walk down `rootPackage.dependencies` collecting from child `dependencies` where not already seen
+		//   transitiveDependencies: walk down `directDependencies` + `devDependencies` collecting from child `directDependencies` (falling back to `dependencies`) where not already seen
 		//
 		// Otherwise, we use:
 		//   directDependencies: `rootPackage.dependencies.filter((dep) => dep?.kind === "direct")`
-		//   devDependencies: `rootPackage.devDependencies.filter((dep) => dep?.kind === "dev")`
-		//   transitiveDependencies: walk down `rootPackage.dependencies` collecting from child `dependencies` where not already seen
+		//   devDependencies: `rootPackage.dependencies.filter((dep) => dep?.kind === "dev")`
+		//   transitiveDependencies: walk down `directDependencies` + `devDependencies` collecting from child `dependencies` where not already seen
 
 		const isNewFormat = !!rootPackage.directDependencies;
 
@@ -61,7 +61,7 @@ export class PubDeps {
 			dependencies: directDependencies.map((dep) => this._buildDependency(dep)),
 			devDependencies: devDependencies.map((dep) => this._buildDependency(dep)),
 			name: rootPackage.name,
-			transitiveDependencies: this._buildTransitiveDependencies(rootPackage, packages),
+			transitiveDependencies: this._buildTransitiveDependencies(rootPackage, directDependencies, devDependencies, packages),
 			version: rootPackage.version,
 		};
 	}
@@ -73,13 +73,22 @@ export class PubDeps {
 		};
 	}
 
-	private _buildTransitiveDependencies(rootPackage: PubDepsJsonPackage, packages: PubDepsJsonPackageLookup): PubDepsTreePackageTransitiveDependency[] {
-		const pkgDependencies = [...(rootPackage.dependencies ?? []), ...(rootPackage.devDependencies ?? [])].map((name) => packages[name]).filter((dep) => dep);
+	/**
+	 * Computes transitive dependencies of `rootPackage` via BFS from its direct and dev dependencies,
+	 * excluding `rootPackage` itself and any package already in `directDependencies` or `devDependencies`.
+	 */
+	private _buildTransitiveDependencies(rootPackage: PubDepsJsonPackage, directDependencies: PubDepsJsonPackage[], devDependencies: PubDepsJsonPackage[], packages: PubDepsJsonPackageLookup): PubDepsTreePackageTransitiveDependency[] {
 		const results: Record<string, PubDepsTreePackageTransitiveDependency> = {};
+		const visited = new Set<string>([rootPackage.name]);
 
 		// Queue is a list of pairs of packages to process, and the first (shortest) paths to get to them.
+		// Mark direct and dev dependencies as visited before traversing so they are neither duplicated in
+		// the queue nor added to transitive dependencies if reached via another dependency.
 		const queue: Array<[string, PubDepsTreePackageTransitiveDependency]> = [];
-		for (const dependency of pkgDependencies) {
+		for (const dependency of [...directDependencies, ...devDependencies]) {
+			if (visited.has(dependency.name))
+				continue;
+			visited.add(dependency.name);
 			queue.push([dependency.name, {
 				name: dependency.name,
 				shortestPath: [dependency.name],
@@ -93,12 +102,16 @@ export class PubDeps {
 		for (let i = 0; i < queue.length; i++) {
 			const [pkgName, transitiveDependency] = queue[i];
 
-			// Loop over this packages dependencies, and if we've not previously been to them
+			// Loop over this package's dependencies, and if we've not previously been to them
 			// this is (one of) the shortest paths there.
-			const dependencies = (packages[pkgName]?.dependencies ?? []).map((name) => packages[name]).filter((dep) => dep); // We don't have dev deps for non-roots.
+			// Prefer directDependencies when present (post-workspace format) so sibling workspace roots
+			// don't contribute their devDependencies as transitive dependencies.
+			const dependencyNames = packages[pkgName]?.directDependencies ?? packages[pkgName]?.dependencies ?? [];
+			const dependencies = dependencyNames.map((name) => packages[name]).filter((dep) => dep);
 			for (const dependency of dependencies) {
-				if (results[dependency.name])
+				if (visited.has(dependency.name))
 					continue;
+				visited.add(dependency.name);
 
 				const newTransitiveDependency: PubDepsTreePackageTransitiveDependency = {
 					name: dependency.name,
