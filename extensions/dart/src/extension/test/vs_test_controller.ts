@@ -153,38 +153,54 @@ export class VsCodeTestController implements TestEventListener, IAmDisposable {
 		if (isRunningAll)
 			await this.discoverer?.ensureSuitesDiscovered();
 
-		const testsToRun = new Set<vs.TestItem>();
 		const testsToExclude = new Set<vs.TestItem>();
-		(request.include ?? this.controller.items).forEach((item) => testsToRun.add(item));
-		request.exclude?.forEach((item) => { testsToRun.delete(item); testsToExclude.add(item); });
+		request.exclude?.forEach((item) => testsToExclude.add(item));
+		// Remove any excluded items already covered by an excluded ancestor so fast-path
+		// checks and expansion only see the highest excluded items.
+		this.removeRedundantChildNodes(testsToExclude);
 
+		const testsToRun = new Set<vs.TestItem>();
+		(request.include ?? this.controller.items).forEach((item) => {
+			if (!this.isItemExcluded(item, testsToExclude))
+				testsToRun.add(item);
+		});
 		// For each item in the set, remove any of its descendants because they will be run by the parent.
 		this.removeRedundantChildNodes(testsToRun);
 
-		// Similarly, remove any excluded tests that are already excluded by their suite, because that will allow the
-		// optimisation below (which requires only excluded suites) to work in more cases.
-		this.removeRedundantChildNodes(testsToExclude);
+		const { itemsToRun, nodesExpandedFromContainer } = this.resolveIncludedItems(testsToRun, testsToExclude);
 
 		const run = this.controller.createTestRun(request);
 
 		// Mark each node we will run as enqueued.
-		this.markEnqueued(run, testsToRun, testsToExclude);
+		this.markEnqueued(run, itemsToRun);
 
 		try {
-			// As an optimisation, if we're no-debug and running complete files (eg. all included or excluded items are
-			// suites), we can run the "fast path" in a single `dart test` invocation.
-			const nodesToRun = this.extractRunnableNodes(testsToRun);
+			const nodesToRun = this.extractRunnableNodes(itemsToRun);
 			const nodesToExclude = this.extractRunnableNodes(testsToExclude);
-			if (!debug && nodesToRun.every((item) => item instanceof SuiteNode) && nodesToExclude.every((item) => item instanceof SuiteNode)) {
-				await vs.commands.executeCommand("_dart.runAllTestsWithoutDebugging", nodesToRun, nodesToExclude, includeCoverage, run, isRunningAll, token);
+			if (!nodesToRun.length && (testsToExclude.size > 0 || !isRunningAll))
 				return;
+
+			const wholeSuitesToRun = !debug
+				? nodesToRun.filter((node): node is SuiteNode => node instanceof SuiteNode)
+				: [];
+			const perSuiteNodesToRun = !debug
+				? nodesToRun.filter((node) => !(node instanceof SuiteNode))
+				: nodesToRun;
+
+			// As an optimisation, if we're no-debug, run all complete suites via the fast path
+			// in a single `dart test` invocation per project/type, leaving only suites with
+			// partial exclusions on the per-suite path.
+			if (wholeSuitesToRun.length || (isRunningAll && !testsToExclude.size && !nodesToRun.length)) {
+				await vs.commands.executeCommand("_dart.runAllTestsWithoutDebugging", wholeSuitesToRun, nodesToExclude, includeCoverage, run, isRunningAll, token);
+				if (token.isCancellationRequested)
+					return;
 			}
 
-			// Group into suites since we need to run each seperately (although we can run
-			// multiple tests witthin one suite together).
+			// Group remaining nodes into suites since we need to run each separately (although we
+			// can run multiple tests within one suite together).
 			const testsBySuite = new Map<SuiteData, RunnableTreeNode[]>();
 
-			nodesToRun.forEach((node) => {
+			perSuiteNodesToRun.forEach((node) => {
 				const testNodes = testsBySuite.get(node.suiteData) ?? [];
 				testsBySuite.set(node.suiteData, testNodes);
 				testNodes.push(node);
@@ -196,10 +212,12 @@ export class VsCodeTestController implements TestEventListener, IAmDisposable {
 			const totalItems = testsBySuite.size;
 
 			if (totalItems === 0)
-				return; // Shouldn't get here
+				return;
 			else if (totalItems === 1) {
 				const [[suite, nodes]] = testsBySuite.entries();
-				await vs.commands.executeCommand(command, suite, nodes, false, includeCoverage, run, token);
+				const suppressPrompts = wholeSuitesToRun.length > 0;
+				const runSkippedTests = this.shouldRunSkippedTests(nodes, nodesExpandedFromContainer);
+				await vs.commands.executeCommand(command, suite, nodes, suppressPrompts, includeCoverage, run, token, runSkippedTests);
 			} else {
 				const title = debug ? "Debugging" : "Running";
 				await vs.window.withProgress({
@@ -223,7 +241,8 @@ export class VsCodeTestController implements TestEventListener, IAmDisposable {
 							progress.report({ message });
 
 							const suppressPrompts = true;
-							await vs.commands.executeCommand(command, suite, nodes, suppressPrompts, includeCoverage, run, combinedToken);
+							const runSkippedTests = this.shouldRunSkippedTests(nodes, nodesExpandedFromContainer);
+							await vs.commands.executeCommand(command, suite, nodes, suppressPrompts, includeCoverage, run, combinedToken, runSkippedTests);
 							progress.report({ increment: 100 / totalItems, message });
 						}
 					} finally {
@@ -236,11 +255,70 @@ export class VsCodeTestController implements TestEventListener, IAmDisposable {
 		}
 	}
 
-	private markEnqueued(run: vs.TestRun, testsToRun: Set<vs.TestItem>, testsToExclude?: Set<vs.TestItem>) {
-		const markTestEnqueued = (item: vs.TestItem) => {
-			if (testsToExclude?.has(item))
+	/**
+	 * Returns whether `item` or any of its ancestors is in `testsToExclude`.
+	 */
+	private isItemExcluded(item: vs.TestItem, testsToExclude: Set<vs.TestItem>): boolean {
+		let current: vs.TestItem | undefined = item;
+		while (current) {
+			if (testsToExclude.has(current))
+				return true;
+			current = current.parent;
+		}
+		return false;
+	}
+
+	/**
+	 * Expands any item in `testsToRun` that contains excluded descendants into its non-excluded
+	 * children so container nodes never run or enqueue excluded descendants.
+	 */
+	private resolveIncludedItems(testsToRun: Set<vs.TestItem>, testsToExclude: Set<vs.TestItem>): { itemsToRun: Set<vs.TestItem>, nodesExpandedFromContainer: Set<RunnableTreeNode> } {
+		const excludedAncestors = new Set<vs.TestItem>();
+		for (const item of testsToExclude) {
+			let parent = item.parent;
+			while (parent) {
+				excludedAncestors.add(parent);
+				parent = parent.parent;
+			}
+		}
+
+		const itemsToRun = new Set<vs.TestItem>();
+		const nodesExpandedFromContainer = new Set<RunnableTreeNode>();
+
+		const addExpanded = (item: vs.TestItem, expandedFromContainer: boolean) => {
+			if (testsToExclude.has(item))
 				return;
 
+			const node = this.nodeForItem.get(item);
+			// Synthetic nodes such as `(loading)` and `(setUpAll)` cannot be targeted directly as test filters.
+			if (expandedFromContainer && node instanceof TestNode && node.isSynthetic)
+				return;
+
+			if (!excludedAncestors.has(item)) {
+				itemsToRun.add(item);
+				if (expandedFromContainer && node instanceof RunnableTreeNode)
+					nodesExpandedFromContainer.add(node);
+				return;
+			}
+
+			const childExpandedFromContainer = expandedFromContainer || !(node instanceof TestNode);
+			item.children.forEach((child) => addExpanded(child, childExpandedFromContainer));
+		};
+
+		testsToRun.forEach((item) => addExpanded(item, false));
+		return { itemsToRun, nodesExpandedFromContainer };
+	}
+
+	/**
+	 * Returns whether `--run-skipped` should be enabled for `nodes`, only when a single test was
+	 * targeted directly rather than left as the sole survivor after expanding a container around exclusions.
+	 */
+	private shouldRunSkippedTests(nodes: RunnableTreeNode[], nodesExpandedFromContainer: Set<RunnableTreeNode>): boolean {
+		return nodes.length === 1 && nodes[0] instanceof TestNode && !nodesExpandedFromContainer.has(nodes[0]);
+	}
+
+	private markEnqueued(run: vs.TestRun, testsToRun: Set<vs.TestItem>) {
+		const markTestEnqueued = (item: vs.TestItem) => {
 			if (item.children.size === 0) {
 				// Enqueue only test items (VS Code will handle showing the status for containers).
 				const node = this.nodeForItem.get(item);
