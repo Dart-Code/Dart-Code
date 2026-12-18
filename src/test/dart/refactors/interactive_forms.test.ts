@@ -39,6 +39,60 @@ describe("interactive forms", () => {
 		assert.deepEqual(flow.nextMock.mock.calls[0].arguments, ["fooCommand", ["barArg", "bazArg"]]);
 	});
 
+	describe("command resolution", () => {
+		for (const emptyFormFields of [undefined, [], null] as Array<FormField[] | null | undefined>) {
+			const label = emptyFormFields === undefined ? "undefined" : JSON.stringify(emptyFormFields);
+			it(`executes without prompting when initial command/resolve returns ${label} formFields`, async () => {
+				const showInputBoxMock = mock.method(vscode.window, "showInputBox", () => Promise.resolve("unexpected"));
+				const showWarningMessageMock = mock.method(vscode.window, "showWarningMessage", () => Promise.resolve(undefined));
+
+				const flow = await runInteractiveFormTest({
+					formFields: emptyFormFields,
+					command: "fooCommand",
+					commandArguments: ["barArg"],
+				});
+
+				assert.equal(flow.resolveCallCount, 1);
+				assert.equal(showInputBoxMock.mock.callCount(), 0);
+				assert.equal(showWarningMessageMock.mock.callCount(), 0);
+				assert.equal(flow.executeCallRequestParams, null);
+				assert.equal(flow.nextMock.mock.callCount(), 1);
+				assert.deepEqual(flow.nextMock.mock.calls[0].arguments, ["fooCommand", ["barArg"]]);
+			});
+		}
+
+		for (const completedFormFields of [undefined, [], null] as Array<FormField[] | null | undefined>) {
+			const label = completedFormFields === undefined ? "undefined" : JSON.stringify(completedFormFields);
+			it(`completes and preserves formAnswers when follow-up command/resolve returns ${label} formFields`, async () => {
+				const showInputBoxMock = mock.method(vscode.window, "showInputBox", () => Promise.resolve("myExtractedMethod"));
+				const showWarningMessageMock = mock.method(vscode.window, "showWarningMessage", () => Promise.resolve(undefined));
+
+				const flow = await runInteractiveFormTest({
+					formFields: [
+						{
+							id: "name",
+							description: "Method Name",
+							type: { kind: "string" },
+							required: true,
+						}
+					],
+					completedFormFields,
+				});
+
+				assert.equal(flow.resolveCallCount, 2);
+				assert.deepEqual(flow.resolveCallRequestParams[1].formAnswers, [
+					{ id: "name", value: "myExtractedMethod" }
+				]);
+				assert.equal(showInputBoxMock.mock.callCount(), 1);
+				assert.equal(showWarningMessageMock.mock.callCount(), 0);
+				assert.equal(flow.nextMock.mock.callCount(), 0);
+				assert.deepEqual(flow.executeCallRequestParams.formAnswers, [
+					{ id: "name", value: "myExtractedMethod" }
+				]);
+			});
+		}
+	});
+
 	describe("field types", () => {
 		describe("string", () => {
 			it("handles and validates required", async () => {
@@ -715,7 +769,9 @@ describe("interactive forms", () => {
  */
 async function runInteractiveFormTest(params: {
 	// Fields to return from `/resolve`.
-	formFields?: FormField[];
+	formFields?: FormField[] | null;
+	// Fields to return on subsequent `/resolve` calls once the form is complete.
+	completedFormFields?: FormField[] | null;
 	// Function to call to allow the test to simulate user interaction.
 	mockUserInteraction?: () => void;
 	// If testing lazy enum, the mock response to return from `interactive/listEnum`.
@@ -735,6 +791,7 @@ async function runInteractiveFormTest(params: {
 
 	// How many times `/resolve` was called.
 	let resolveCallCount = 0;
+	const resolveCallRequestParams: Array<Record<string, unknown>> = [];
 
 	// Capture the params send to the underlying execute command for test
 	// validation.
@@ -757,6 +814,7 @@ async function runInteractiveFormTest(params: {
 		sendRequest: async (method: string, requestParams: Record<string, unknown>) => {
 			if (method === "command/resolve") {
 				resolveCallCount++;
+				resolveCallRequestParams.push({ ...requestParams });
 				if (resolveCallCount === 1 || params.returnFormFieldsIndefinitely) {
 					return {
 						command: requestParams.command,
@@ -768,6 +826,7 @@ async function runInteractiveFormTest(params: {
 					return {
 						command: requestParams.command,
 						arguments: requestParams.arguments,
+						formFields: params.completedFormFields,
 						formAnswers: requestParams.formAnswers
 					};
 				}
@@ -807,6 +866,7 @@ async function runInteractiveFormTest(params: {
 		executeCallRequestParams: executeCallRequestParams!, // params passed to the final executeCommand() after form completion.
 		nextMock, // Mock used as the next() implementation (called in middleware when not completing forms).
 		resolveCallCount, // The number of times `/resolve` was called.
+		resolveCallRequestParams, // Params passed to each `/resolve` call.
 	};
 }
 
