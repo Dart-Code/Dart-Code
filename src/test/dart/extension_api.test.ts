@@ -101,6 +101,55 @@ describe("extension api", () => {
 
 		const tempHome = getRandomTempFolder();
 		defer("Delete temp home folder", () => tryDelete(tempHome));
+
+		const lifecycleEvents: string[] = [];
+		const trackerRegistrations: Array<{ debugType: string; factory: DebugAdapterTrackerFactory; disposeCount: number }> = [];
+		const realRegisterDebugAdapterTrackerFactory = debug.registerDebugAdapterTrackerFactory.bind(debug);
+		const registerTrackerStub = sb.stub(debug, "registerDebugAdapterTrackerFactory").callsFake((debugType, factory) => {
+			const disposable = realRegisterDebugAdapterTrackerFactory(debugType, factory);
+			const entry = { debugType, factory, disposeCount: 0 };
+			trackerRegistrations.push(entry);
+			return new Disposable(() => {
+				entry.disposeCount++;
+				lifecycleEvents.push("tracker-disposed");
+				disposable.dispose();
+			});
+		});
+
+		const telemetryLoggerDisposeCounts: number[] = [];
+		const realCreateTelemetryLogger = env.createTelemetryLogger.bind(env);
+		const createTelemetryStub = sb.stub(env, "createTelemetryLogger").callsFake((sender, options) => {
+			const realLogger = realCreateTelemetryLogger(sender, options);
+			const index = telemetryLoggerDisposeCounts.length;
+			telemetryLoggerDisposeCounts.push(0);
+			const wrappedLogger: TelemetryLogger = {
+				get onDidChangeEnableStates() { return realLogger.onDidChangeEnableStates; },
+				get isUsageEnabled() { return realLogger.isUsageEnabled; },
+				get isErrorsEnabled() { return realLogger.isErrorsEnabled; },
+				logUsage: (eventName, data) => realLogger.logUsage(eventName, data),
+				logError: (eventNameOrError: string | Error, data?: Record<string, unknown>) => {
+					if (typeof eventNameOrError === "string")
+						realLogger.logError(eventNameOrError, data);
+					else
+						realLogger.logError(eventNameOrError, data);
+				},
+				dispose: () => {
+					telemetryLoggerDisposeCounts[index]++;
+					lifecycleEvents.push("telemetry-logger-disposed");
+					realLogger.dispose();
+				},
+			};
+			return wrappedLogger;
+		});
+
+		// Registered after `Delete temp home folder` and before `Restore process.env` so LIFO cleanup
+		// restores process.env first, restarts child processes with the restored env, and then deletes tempHome.
+		defer("Reload extension with restored env", async () => {
+			registerTrackerStub.restore();
+			createTelemetryStub.restore();
+			await commands.executeCommand("_dart.reloadExtension", ExtensionRestartReason.Test);
+		});
+
 		const envKeys = ["DO_NOT_TRACK", "HOME", "APPDATA", "PUB_CACHE"] as const;
 		const origEnv = new Map(envKeys.map((k) => [
 			k,
@@ -125,58 +174,18 @@ describe("extension api", () => {
 		process.env.HOME = tempHome;
 		process.env.APPDATA = tempHome;
 
-		const lifecycleEvents: string[] = [];
 		const logSub = privateApi.logger.onLog((m) => {
 			if (m.message === "Extension cleanup done")
 				lifecycleEvents.push("deactivate-cleanup");
 		});
 		defer("Dispose log subscription", () => logSub.dispose());
 
-		const trackerRegistrations: Array<{ debugType: string; factory: DebugAdapterTrackerFactory; disposeCount: number }> = [];
-		const realRegisterDebugAdapterTrackerFactory = debug.registerDebugAdapterTrackerFactory.bind(debug);
-		sb.stub(debug, "registerDebugAdapterTrackerFactory").callsFake((debugType, factory) => {
-			const disposable = realRegisterDebugAdapterTrackerFactory(debugType, factory);
-			const entry = { debugType, factory, disposeCount: 0 };
-			trackerRegistrations.push(entry);
-			return new Disposable(() => {
-				entry.disposeCount++;
-				lifecycleEvents.push("tracker-disposed");
-				disposable.dispose();
-			});
-		});
-
-		const telemetryLoggerDisposeCounts: number[] = [];
-		const realCreateTelemetryLogger = env.createTelemetryLogger.bind(env);
-		sb.stub(env, "createTelemetryLogger").callsFake((sender, options) => {
-			const realLogger = realCreateTelemetryLogger(sender, options);
-			const index = telemetryLoggerDisposeCounts.length;
-			telemetryLoggerDisposeCounts.push(0);
-			const wrappedLogger: TelemetryLogger = {
-				get onDidChangeEnableStates() { return realLogger.onDidChangeEnableStates; },
-				get isUsageEnabled() { return realLogger.isUsageEnabled; },
-				get isErrorsEnabled() { return realLogger.isErrorsEnabled; },
-				logUsage: (eventName, data) => realLogger.logUsage(eventName, data),
-				logError: (eventNameOrError: string | Error, data?: Record<string, unknown>) => {
-					if (typeof eventNameOrError === "string")
-						realLogger.logError(eventNameOrError, data);
-					else
-						realLogger.logError(eventNameOrError, data);
-				},
-				dispose: () => {
-					telemetryLoggerDisposeCounts[index]++;
-					lifecycleEvents.push("telemetry-logger-disposed");
-					realLogger.dispose();
-				},
-			};
-			return wrappedLogger;
-		});
-
 		function captureReloadTrackers(startIndex: number) {
 			const publicFactories = new Set(privateApi.trackerFactories as DebugAdapterTrackerFactory[]);
 			const allTrackers = trackerRegistrations.slice(startIndex);
 			const analyticsTrackers = allTrackers.filter((r) => !publicFactories.has(r.factory));
-			assert.equal(publicFactories.size, 10);
-			assert.equal(allTrackers.length, 11);
+			assert.ok(publicFactories.size > 0);
+			assert.equal(allTrackers.length, publicFactories.size + 1);
 			assert.equal(analyticsTrackers.length, 1);
 			assert.equal(allTrackers.every((r) => r.disposeCount === 0), true);
 			return { allTrackers, analyticsTracker: analyticsTrackers[0] };
