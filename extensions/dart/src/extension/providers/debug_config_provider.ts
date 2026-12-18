@@ -196,8 +196,8 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 			return undefined;
 		if (requiresDevice) {
 			if (this.deviceManager && this.daemon && deviceToLaunchOn?.id !== "flutter-tester") {
-				let supportedPlatforms = this.daemon.capabilities.providesPlatformTypes && debugConfig.cwd
-					? (await this.deviceManager.tryGetSupportedPlatformTypes(debugConfig.cwd))
+				let supportedPlatforms = this.daemon.capabilities.providesPlatformTypes && projectRoot
+					? (await this.deviceManager.tryGetSupportedPlatformTypes(projectRoot))
 					: undefined;
 
 				if (!suppressPrompts) {
@@ -207,8 +207,8 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 
 					// Refresh the supported platforms, as the we may have enabled new platforms during
 					// the call to showDevicePicker.
-					supportedPlatforms = this.daemon.capabilities.providesPlatformTypes && debugConfig.cwd
-						? (await this.deviceManager.tryGetSupportedPlatformTypes(debugConfig.cwd))
+					supportedPlatforms = this.daemon.capabilities.providesPlatformTypes && projectRoot
+						? (await this.deviceManager.tryGetSupportedPlatformTypes(projectRoot))
 						: undefined;
 				}
 
@@ -411,6 +411,7 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 	}
 
 	protected selectDebuggerType(debugConfig: vs.DebugConfiguration & DartVsCodeLaunchArgs & { debuggerType?: DebuggerType | string }, argsHaveTestFilter: boolean, isTest: boolean, logger: Logger): { debuggerType: DebuggerType, projectRoot: string | undefined } {
+		const projectRoot = debugConfig.projectRootPath ?? debugConfig.cwd;
 		if (debugConfig.debuggerType !== undefined) {
 			// User can specify the numbers or the names.
 			const specifiedDebuggerType = typeof debugConfig.debuggerType === "string"
@@ -419,7 +420,7 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 
 			if (specifiedDebuggerType !== undefined && Object.values(DebuggerType).includes(specifiedDebuggerType)) {
 				logger.info(`Debugger type is explicitly set in launch configuration as "${debugConfig.debuggerType}", so using "${DebuggerType[specifiedDebuggerType]}".`);
-				return { debuggerType: specifiedDebuggerType, projectRoot: undefined };
+				return { debuggerType: specifiedDebuggerType, projectRoot };
 			}
 		}
 
@@ -427,7 +428,6 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 
 		let debuggerType = DebuggerType.Dart;
 		let firstPathSegment: string | undefined;
-		const projectRoot = debugConfig.projectRootPath ?? debugConfig.cwd;
 		if (projectRoot && debugConfig.program && isWithinPath(debugConfig.program, projectRoot)) {
 			const relativePath = debugConfig.program ? path.relative(projectRoot, debugConfig.program) : undefined;
 			firstPathSegment = relativePath?.split(path.sep)[0];

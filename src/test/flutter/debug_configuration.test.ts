@@ -8,7 +8,7 @@ import { VmServiceInfo } from "../../shared/services/tooling_daemon_services";
 import { TestSource } from "../../shared/test/test_model";
 import { fsPath, isWithinPathOrEqual } from "../../shared/utils/fs";
 import { flutterTestDeviceId, ResolvedDartDebugConfig, resolveWithProvider, startFakeDebugSession, stubStartDebuggingWithResolution, waitForFlutterTestDevice } from "../debug_helpers";
-import { activate, clearTestTree, createTempTestFile, defer, ensureArrayContainsArray, FakeQuickPick, flutterHelloWorldFolder, flutterHelloWorldMainFile, flutterIntegrationTestFile, flutterTestDriverTestFile, flutterTestMainFile, flutterTestSelective1File, flutterTestSelective2File, getAttachConfiguration, getRandomTempFolder, getResolvedDebugConfiguration, openFile, privateApi, sb, setConfigForTest, tryDelete, waitForResult } from "../helpers";
+import { activate, clearTestTree, createTempTestFile, defer, ensureArrayContainsArray, FakeQuickPick, flutterHelloWorldFolder, flutterHelloWorldMainFile, flutterIntegrationTestFile, flutterTestDriverTestFile, flutterTestMainFile, flutterTestSelective1File, flutterTestSelective2File, getAttachConfiguration, getRandomTempFolder, getResolvedDebugConfiguration, helloWorldFolder, openFile, privateApi, sb, setConfigForTest, tryDelete, waitForResult } from "../helpers";
 import { androidEmulator, emulatedAndroidMobile, emulatediOSMobile } from "./flutter_test_devices";
 
 describe(`flutter run debugger`, () => {
@@ -715,6 +715,95 @@ describe(`flutter run debugger`, () => {
 			assert.ok(showInformationMessage.calledOnceWithExactly("Cannot launch without an active device"));
 		});
 
+		it("queries supported platforms and passes projectRoot using resolved project root when cwd is non-Flutter", async () => {
+			const dm = privateApi.deviceManager!;
+			const originalDevice = dm.currentDevice;
+			defer("Restore currentDevice", () => { dm.currentDevice = originalDevice; });
+			sb.stub(dm, "updateStatusBar").resolves();
+			sb.stub(privateApi.flutterDaemon!.capabilities, "providesPlatformTypes").get(() => true);
+
+			// 1. Monorepo root cwd (no pubspec.yaml) with relative nested Flutter program.
+			const monorepoRoot = fsPath(vs.Uri.file(getRandomTempFolder()));
+			defer("delete temp monorepo", () => tryDelete(monorepoRoot));
+			const nestedAppRoot = path.join(monorepoRoot, "app");
+			const nestedMainFile = path.join(nestedAppRoot, "lib", "main.dart");
+			fs.mkdirSync(path.dirname(nestedMainFile), { recursive: true });
+			fs.writeFileSync(path.join(nestedAppRoot, "pubspec.yaml"), "name: nested_app\ndependencies:\n  flutter:\n    sdk: flutter\n");
+			fs.writeFileSync(nestedMainFile, "void main() {}\n");
+
+			const tryGetSupportedPlatformTypes = sb.stub(dm, "tryGetSupportedPlatformTypes");
+			tryGetSupportedPlatformTypes.withArgs(nestedAppRoot).resolves(["android"]);
+			tryGetSupportedPlatformTypes.withArgs(monorepoRoot).resolves([]);
+			const showDevicePicker = sb.stub(dm, "showDevicePicker").resolves(undefined);
+			const showInformationMessage = sb.stub(vs.window, "showInformationMessage").resolves(undefined);
+
+			dm.currentDevice = emulatedAndroidMobile;
+			const monorepoConfig = await getResolvedDebugConfiguration({
+				cwd: monorepoRoot,
+				program: path.join("app", "lib", "main.dart"),
+			});
+			assert.ok(monorepoConfig);
+			assert.equal(monorepoConfig.debuggerType, DebuggerType.Flutter);
+			assert.equal(monorepoConfig.cwd, monorepoRoot);
+			assert.equal(monorepoConfig.projectRootPath, nestedAppRoot);
+			assert.equal(monorepoConfig.deviceId, emulatedAndroidMobile.id);
+			assert.equal(tryGetSupportedPlatformTypes.withArgs(nestedAppRoot).callCount, 2);
+			assert.equal(tryGetSupportedPlatformTypes.withArgs(monorepoRoot).callCount, 0);
+			assert.ok(showDevicePicker.notCalled);
+			assert.ok(showInformationMessage.notCalled);
+
+			// 2. Non-Flutter Dart cwd with external Flutter program passes projectRoot to showDevicePicker and refreshes against projectRoot.
+			const flutterRoot = fsPath(flutterHelloWorldFolder);
+			const dartCwd = fsPath(helloWorldFolder);
+			tryGetSupportedPlatformTypes.resetHistory();
+			tryGetSupportedPlatformTypes.withArgs(dartCwd).resolves([]);
+			tryGetSupportedPlatformTypes.withArgs(flutterRoot)
+				.onFirstCall().resolves(["android"])
+				.onSecondCall().resolves(["android", "ios"]);
+			showDevicePicker.resetHistory();
+			showDevicePicker.resolves(emulatediOSMobile);
+			showInformationMessage.resetHistory();
+
+			dm.currentDevice = emulatediOSMobile;
+			const externalConfig = await getResolvedDebugConfiguration({
+				cwd: dartCwd,
+				program: fsPath(flutterHelloWorldMainFile),
+			});
+			assert.ok(externalConfig);
+			assert.equal(externalConfig.debuggerType, DebuggerType.Flutter);
+			assert.equal(externalConfig.cwd, dartCwd);
+			assert.equal(externalConfig.projectRootPath, flutterRoot);
+			assert.equal(externalConfig.deviceId, emulatediOSMobile.id);
+			assert.equal(tryGetSupportedPlatformTypes.withArgs(flutterRoot).callCount, 2);
+			assert.equal(tryGetSupportedPlatformTypes.withArgs(dartCwd).callCount, 0);
+			assert.ok(showDevicePicker.calledOnceWithExactly(["android"], flutterRoot));
+			assert.ok(showInformationMessage.notCalled);
+
+			// 3. Explicit debuggerType preserves resolved projectRoot for platform queries and showDevicePicker.
+			tryGetSupportedPlatformTypes.reset();
+			tryGetSupportedPlatformTypes.withArgs(flutterRoot).resolves(["android"]);
+			tryGetSupportedPlatformTypes.withArgs(dartCwd).resolves([]);
+			showDevicePicker.resetHistory();
+			showDevicePicker.resolves(emulatedAndroidMobile);
+			showInformationMessage.resetHistory();
+
+			dm.currentDevice = emulatediOSMobile;
+			const explicitTypeConfig = await getResolvedDebugConfiguration({
+				cwd: dartCwd,
+				debuggerType: "flutter",
+				program: fsPath(flutterHelloWorldMainFile),
+			});
+			assert.ok(explicitTypeConfig);
+			assert.equal(explicitTypeConfig.debuggerType, DebuggerType.Flutter);
+			assert.equal(explicitTypeConfig.cwd, dartCwd);
+			assert.equal(explicitTypeConfig.projectRootPath, flutterRoot);
+			assert.equal(explicitTypeConfig.deviceId, emulatedAndroidMobile.id);
+			assert.equal(tryGetSupportedPlatformTypes.withArgs(flutterRoot).callCount, 2);
+			assert.equal(tryGetSupportedPlatformTypes.withArgs(dartCwd).callCount, 0);
+			assert.ok(showDevicePicker.calledOnceWithExactly(["android"], flutterRoot));
+			assert.ok(showInformationMessage.notCalled);
+		});
+
 		it("warns when console is set to terminal in a Flutter project", async () => {
 			const showWarningMessage = sb.stub(vs.window, "showWarningMessage").resolves(undefined);
 
@@ -1166,6 +1255,39 @@ describe("flutter test debugger", () => {
 			ensureArrayContainsArray(integrationConfig.toolArgs, ["-d", emulatedAndroidMobile.id]);
 			assert.equal(tryGetSupportedPlatformTypes.withArgs(fsPath(flutterHelloWorldFolder)).callCount, 2);
 			assert.equal(isSupported.withArgs(["android"], emulatedAndroidMobile).callCount, 2);
+		});
+
+		it("queries supported platforms using resolved project root when integration_test has a non-Flutter cwd", async () => {
+			const dm = privateApi.deviceManager!;
+			const originalDevice = dm.currentDevice;
+			defer("Restore currentDevice", () => { dm.currentDevice = originalDevice; });
+			dm.currentDevice = emulatedAndroidMobile;
+
+			sb.stub(dm, "updateStatusBar").resolves();
+			sb.stub(privateApi.flutterDaemon!.capabilities, "providesPlatformTypes").get(() => true);
+
+			const flutterRoot = fsPath(flutterHelloWorldFolder);
+			const dartCwd = fsPath(helloWorldFolder);
+			const tryGetSupportedPlatformTypes = sb.stub(dm, "tryGetSupportedPlatformTypes");
+			tryGetSupportedPlatformTypes.withArgs(flutterRoot).resolves(["android"]);
+			tryGetSupportedPlatformTypes.withArgs(dartCwd).resolves([]);
+			const showDevicePicker = sb.stub(dm, "showDevicePicker").resolves(undefined);
+			const showInformationMessage = sb.stub(vs.window, "showInformationMessage").resolves(undefined);
+
+			const integrationConfig = await getResolvedDebugConfiguration({
+				cwd: dartCwd,
+				name: "Integration Tests",
+				program: fsPath(flutterIntegrationTestFile),
+			});
+			assert.ok(integrationConfig);
+			assert.equal(integrationConfig.debuggerType, DebuggerType.FlutterTest);
+			assert.equal(integrationConfig.cwd, dartCwd);
+			assert.equal(integrationConfig.projectRootPath, flutterRoot);
+			assert.equal(integrationConfig.deviceId, emulatedAndroidMobile.id);
+			assert.equal(tryGetSupportedPlatformTypes.withArgs(flutterRoot).callCount, 2);
+			assert.equal(tryGetSupportedPlatformTypes.withArgs(dartCwd).callCount, 0);
+			assert.ok(showDevicePicker.notCalled);
+			assert.ok(showInformationMessage.notCalled);
 		});
 
 		it("reruns test_driver and integration_test sessions cleanly without duplicating env, deviceId, name suffix, or toolArgs", async () => {
