@@ -1031,6 +1031,63 @@ void main() => test("test 1", () {});
 		assert.equal(!!results.find((suite) => suite.includes("excluded_by_analysis_options")), false, "excluded_by_analysis_options was in the test list");
 	});
 
+	it("does not discover tests in folders excluded with trailing separators or unnormalized paths", async () => {
+		// https://github.com/Dart-Code/Dart-Code/issues/6687
+		const tempProjectFolder = path.join(fsPath(helloWorldFolder), "temp_excluded_slash");
+		const tempTestFolder = path.join(tempProjectFolder, "test");
+		const keptTestFile = path.join(tempTestFolder, "kept_test.dart");
+		const ignoredSettingDir = path.join(tempTestFolder, "ignored_by_setting_slash");
+		const ignoredOptionsDir = path.join(tempTestFolder, "ignored_by_analysis_options_slash");
+		const ignoredAbsoluteDir = path.join(tempTestFolder, "ignored_by_absolute_path");
+		defer("Clear project folder cache", () => privateApi.clearCaches());
+		defer("Cleanup temp excluded project", () => tryDelete(tempProjectFolder));
+
+		fs.mkdirSync(ignoredSettingDir, { recursive: true });
+		fs.mkdirSync(ignoredOptionsDir, { recursive: true });
+		fs.mkdirSync(ignoredAbsoluteDir, { recursive: true });
+		fs.writeFileSync(path.join(tempProjectFolder, "pubspec.yaml"), "name: temp_excluded_slash\n");
+		fs.writeFileSync(path.join(tempProjectFolder, "analysis_options.yaml"), "analyzer:\n  exclude:\n    - test/ignored_by_analysis_options_slash/\n");
+		fs.writeFileSync(keptTestFile, "");
+		fs.writeFileSync(path.join(ignoredSettingDir, "my_test.dart"), "");
+		fs.writeFileSync(path.join(ignoredOptionsDir, "my_test.dart"), "");
+		fs.writeFileSync(path.join(ignoredAbsoluteDir, "my_test.dart"), "");
+
+		const unnormalizedAbsoluteExclusion = `${ignoredAbsoluteDir.replace("ignored_by_absolute_path", "IGNORED_BY_ABSOLUTE_PATH")}${path.sep}`.replace(/\\/g, "/");
+		const relativeSettingExclusion = "temp_excluded_slash/test/ignored_by_setting_slash/";
+		const origGetConfiguration = vs.workspace.getConfiguration.bind(vs.workspace);
+		sb.stub(vs.workspace, "getConfiguration").callsFake((section?: string, scope?: vs.ConfigurationScope | null) => {
+			const cfg = origGetConfiguration(section, scope);
+			if (section !== "dart")
+				return cfg;
+			return {
+				get: <T>(key: string, defaultValue?: T): T => {
+					const value = defaultValue === undefined ? cfg.get<T>(key) : cfg.get<T>(key, defaultValue);
+					if (key === "analysisExcludedFolders" && Array.isArray(value))
+						return [...value, relativeSettingExclusion, unnormalizedAbsoluteExclusion] as T;
+					return value as T;
+				},
+				has: (key: string) => cfg.has(key),
+				inspect: <T>(key: string) => cfg.inspect<T>(key),
+				update: (key: string, value: unknown, configurationTarget?: vs.ConfigurationTarget | boolean | null, overrideInLanguage?: boolean) =>
+					cfg.update(key, value, configurationTarget, overrideInLanguage),
+			};
+		});
+
+		privateApi.clearCaches();
+		await privateApi.testDiscoverer.ensureSuitesDiscovered();
+
+		const excludedFolders = [...(privateApi.testDiscoverer.excludedFolders ?? [])];
+		assert.equal(excludedFolders.some((f) => f.endsWith(`ignored_by_setting_slash${path.sep}`)), true, "Expected trailing separator on setting exclusion");
+		assert.equal(excludedFolders.some((f) => f.endsWith(`ignored_by_analysis_options_slash${path.sep}`)), true, "Expected trailing separator on analysis_options exclusion");
+		assert.equal(excludedFolders.includes(unnormalizedAbsoluteExclusion), true, "Expected unnormalized absolute exclusion");
+
+		const results = makeTestTextTree();
+		assert.equal(results.some((suite) => suite.includes("kept_test.dart")), true, "kept_test.dart was missing from the test list");
+		assert.equal(results.some((suite) => suite.includes("ignored_by_setting_slash")), false, "ignored_by_setting_slash was in the test list");
+		assert.equal(results.some((suite) => suite.includes("ignored_by_analysis_options_slash")), false, "ignored_by_analysis_options_slash was in the test list");
+		assert.equal(results.some((suite) => suite.includes("ignored_by_absolute_path")), false, "ignored_by_absolute_path was in the test list");
+	});
+
 	it("handles create/delete of test files on disk", async () => {
 		await privateApi.testDiscoverer.ensureSuitesDiscovered();
 

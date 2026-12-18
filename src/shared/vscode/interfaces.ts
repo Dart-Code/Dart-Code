@@ -254,7 +254,7 @@ export interface InternalExtensionApi {
 		coverageParser: CoverageParser,
 	} | undefined;
 	testCoordinator: TestSessionCoordinator;
-	testDiscoverer: { forceUpdate(uri: Uri): void, ensureSuitesDiscovered(): Promise<void>, testDiscoveryPerformed: Promise<void> | undefined },
+	testDiscoverer: { excludedFolders: Set<string> | undefined, forceUpdate(uri: Uri): void, ensureSuitesDiscovered(): Promise<void>, testDiscoveryPerformed: Promise<void> | undefined },
 	testModel: TestModel;
 	testNameFilterHintTrackerFactory: DebugAdapterTrackerFactory;
 	toolingDaemon: DartToolingDaemon | undefined;

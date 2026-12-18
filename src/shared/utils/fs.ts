@@ -114,9 +114,9 @@ export function isWithinPath(file: string, folder: string) {
 	return !!relative && !relative.startsWith("..") && !path.isAbsolute(relative);
 }
 
-export function isWithinPathOrEqual(file: string, folder: string) {
-	const relative = path.relative(folder.toLowerCase(), file.toLowerCase());
-	return relative === "" || (!!relative && !relative.startsWith("..") && !path.isAbsolute(relative));
+export function isWithinPathOrEqual(file: string, folder: string, pathModule: path.PlatformPath = path) {
+	const relative = pathModule.relative(folder.toLowerCase(), file.toLowerCase());
+	return relative === "" || (!!relative && !relative.startsWith("..") && !pathModule.isAbsolute(relative));
 }
 
 export function findCommonAncestorFolder(folderPaths: string[]): string | undefined {
