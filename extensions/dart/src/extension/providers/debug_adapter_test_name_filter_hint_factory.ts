@@ -49,7 +49,8 @@ class DartDebugTestNameFilterHint implements vs.DebugAdapterTracker {
 	private hasAppendedHint = false;
 	/**
 	 * Retains any trailing incomplete `stderr` line across DAP output events because
-	 * `DartTestDebugAdapter` streams raw `process.stderr` chunks rather than complete lines.
+	 * `DartTestDebugAdapter` and `FlutterTestDebugAdapter` stream raw `process.stderr`
+	 * chunks rather than complete lines.
 	 */
 	private stderrBuffer = "";
 
