@@ -118,12 +118,49 @@ describe("test_outline_visitor", () => {
 		// is indistinguishable from toSource() for an interpolated string; we intentionally treat it as dynamic.
 		assert.deepStrictEqual(parseTestNameFromOutline(`group(""price $foo"")`), { isDynamic: true, name: "price $foo" });
 
-		// Edge cases: partial quotes, single-quote names, unclosed "${", empty/malformed inputs.
+		// Triple-quoted interpolated descriptions (including multiline leading whitespace+newline).
+		assert.deepStrictEqual(parseTestNameFromOutline(`test("'''hello $x'''")`), { isDynamic: true, name: "hello $x" });
+		assert.deepStrictEqual(parseTestNameFromOutline(`group(""""grp $x"""")`), { isDynamic: true, name: "grp $x" });
+		assert.deepStrictEqual(parseTestNameFromOutline(`test("'''\${1 + 1}'''")`), { isDynamic: true, name: "${1 + 1}" });
+		assert.deepStrictEqual(parseTestNameFromOutline(`test("'''\nhello $x'''")`), { isDynamic: true, name: "hello $x" });
+		assert.deepStrictEqual(parseTestNameFromOutline(`group("""" \t\r\n  grp \${1 + 1}\n"""")`), { isDynamic: true, name: "  grp ${1 + 1}\n" });
+		assert.deepStrictEqual(parseTestNameFromOutline(`test("'''\n\nhello $x'''")`), { isDynamic: true, name: "\nhello $x" });
+		assert.deepStrictEqual(parseTestNameFromOutline(`test("'''"$x"'''")`), { isDynamic: true, name: "\"$x\"" });
+		assert.deepStrictEqual(parseTestNameFromOutline(`group(""""'$x'"""")`), { isDynamic: true, name: "'$x'" });
+		assert.deepStrictEqual(parseTestNameFromOutline(`group("'''price $5'''")`), { isDynamic: false, name: "price $5" });
+
+		// Edge cases: partial quotes, single/triple-quote names, unclosed "${", empty/malformed inputs.
 		assert.deepStrictEqual(parseTestNameFromOutline(`test("with quotes ">= foo"")`), { isDynamic: false, name: `with quotes ">= foo"` });
 		assert.deepStrictEqual(parseTestNameFromOutline(`test("'")`), { isDynamic: false, name: "'" });
+		assert.deepStrictEqual(parseTestNameFromOutline(`test("'''")`), { isDynamic: false, name: "'''" });
+		assert.deepStrictEqual(parseTestNameFromOutline(`test("''''")`), { isDynamic: false, name: "''''" });
+		assert.deepStrictEqual(parseTestNameFromOutline(`test("'''''")`), { isDynamic: false, name: "'''''" });
+		assert.deepStrictEqual(parseTestNameFromOutline(`test("''''''")`), { isDynamic: false, name: "" });
+		assert.deepStrictEqual(parseTestNameFromOutline(`test("'''hello ''' '$x'")`), { isDynamic: true, name: "'''hello ''' '$x'" });
+		assert.deepStrictEqual(parseTestNameFromOutline(`test("'mismatched"")`), { isDynamic: false, name: `'mismatched"` });
 		assert.deepStrictEqual(parseTestNameFromOutline(`group("'price \${unclosed'")`), { isDynamic: false, name: "price ${unclosed" });
 		assert.equal(parseTestNameFromOutline(""), undefined);
 		assert.equal(parseTestNameFromOutline("invalid"), undefined);
+	});
+
+	it("builds matching regexes from parsed triple-quoted interpolated test and group outlines", () => {
+		const singleLineTest = parseTestNameFromOutline(`test("'''hello $x'''")`);
+		assert.ok(singleLineTest);
+		const singleLineRegex = new RegExp(makeRegexForTests([{ isDynamic: singleLineTest.isDynamic, isGroup: false, name: singleLineTest.name, position: undefined, segments: [singleLineTest] }]));
+		assert.equal(singleLineRegex.test("hello 1"), true);
+		assert.equal(singleLineRegex.test("hello 1 (variant: linux)"), true);
+		assert.equal(singleLineRegex.test("''hello 1''"), false);
+
+		const multilineTest = parseTestNameFromOutline(`test("'''\n  multiline $x\n'''")`);
+		assert.ok(multilineTest);
+		const multilineRegex = new RegExp(makeRegexForTests([{ isDynamic: multilineTest.isDynamic, isGroup: false, name: multilineTest.name, position: undefined, segments: [multilineTest] }]));
+		assert.equal(multilineRegex.test("  multiline 1\n"), true);
+
+		const tripleDoubleGroup = parseTestNameFromOutline(`group(""""grp $x"""")`);
+		assert.ok(tripleDoubleGroup);
+		const groupRegex = new RegExp(makeRegexForTests([{ isDynamic: tripleDoubleGroup.isDynamic, isGroup: true, name: tripleDoubleGroup.name, position: undefined, segments: [tripleDoubleGroup] }]));
+		assert.equal(groupRegex.test("grp 1"), true);
+		assert.equal(groupRegex.test("grp 1 inner"), true);
 	});
 
 	it("preserves literal dollar signs in makeRegexForTests when isDynamic is false", () => {

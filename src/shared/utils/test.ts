@@ -188,6 +188,34 @@ void main() {
 	};
 }
 
+const tripleQuoteDelimiters = ["'''", "\"\"\""] as const;
+const singleQuoteDelimiters = ["'", "\""] as const;
+
+/**
+ * Strips matching Dart string delimiters (`'''...'''`, `"""..."""`, `'...'`, `"..."`)
+ * from an Outline description produced by `toSource()`.
+ */
+function stripSourceQuotes(elementName: string): string {
+	for (const quote of tripleQuoteDelimiters) {
+		if (elementName.startsWith(quote) && elementName.endsWith(quote) && elementName.length >= quote.length * 2) {
+			// Dart ignores a whitespace-only first line immediately following an opening triple quote.
+			return elementName.substring(quote.length, elementName.length - quote.length).replace(/^[ \t]*(?:\r\n|\r|\n)/, "");
+		}
+	}
+
+	// Avoid stripping a single quote from inputs that start or end with triple quotes
+	// (such as literal `'''` strings or adjacent triple+single quoted strings).
+	if (tripleQuoteDelimiters.some((quote) => elementName.startsWith(quote) || elementName.endsWith(quote)))
+		return elementName;
+
+	for (const quote of singleQuoteDelimiters) {
+		if (elementName.startsWith(quote) && elementName.endsWith(quote) && elementName.length >= quote.length * 2)
+			return elementName.substring(quote.length, elementName.length - quote.length);
+	}
+
+	return elementName;
+}
+
 export function parseTestNameFromOutline(elementName: string): TestNameSegment | undefined {
 	if (!elementName)
 		return;
@@ -218,8 +246,7 @@ export function parseTestNameFromOutline(elementName: string): TestNameSegment |
 	const minQuotedLength = unparenthesized.startsWith("r") ? 3 : 2;
 	const hasSourceQuotes = startsWithQuote && endsWithQuote && unparenthesized.length >= minQuotedLength;
 
-	if ((elementName.startsWith("'") || elementName.startsWith("\"")) && (elementName.endsWith("'") || elementName.endsWith("\"")) && elementName.length >= 2)
-		elementName = elementName.substring(1, elementName.length - 1);
+	elementName = stripSourceQuotes(elementName);
 
 	return {
 		isDynamic: hasSourceQuotes && dartInterpolationPattern.test(elementName),
