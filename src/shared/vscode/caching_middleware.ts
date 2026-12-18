@@ -60,7 +60,7 @@ export class CachingMiddlewareFeature implements StaticFeature, IAmDisposable {
 			return Promise.resolve(next(document, token));
 
 		const existing = this.documentSymbols.get(document);
-		if (existing) {
+		if (existing && !existing.tokenSource?.token.isCancellationRequested) {
 			existing.tokenSource?.addToken(token);
 			return existing.promise;
 		}
@@ -68,6 +68,7 @@ export class CachingMiddlewareFeature implements StaticFeature, IAmDisposable {
 		const version = document.version;
 		const tokenSource = new CompositeCancellationTokenSource(token);
 		let shouldKeepInCache = false;
+		let cancellationListener: IAmDisposable | undefined;
 		const entry: InFlightDocumentSymbols = {
 			tokenSource,
 			promise: Promise.resolve(next(document, tokenSource.token)).then(
@@ -79,6 +80,7 @@ export class CachingMiddlewareFeature implements StaticFeature, IAmDisposable {
 					return result;
 				},
 			).finally(() => {
+				cancellationListener?.dispose();
 				entry.tokenSource = undefined;
 				tokenSource.dispose();
 				if (!shouldKeepInCache)
@@ -86,7 +88,14 @@ export class CachingMiddlewareFeature implements StaticFeature, IAmDisposable {
 			}),
 		};
 
-		this.documentSymbols.set(document, entry);
+		if (!document.isClosed && document.version === version && !tokenSource.token.isCancellationRequested) {
+			// Evict immediately when all callers cancel so subsequent active requests don't coalesce
+			// onto a cancelled in-flight request while waiting for the server to finish.
+			cancellationListener = tokenSource.token.onCancellationRequested(() => {
+				this.documentSymbols.deleteIfSame(document, entry);
+			});
+			this.documentSymbols.set(document, entry);
+		}
 		return entry.promise;
 	}
 
