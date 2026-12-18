@@ -109,11 +109,11 @@ export class EditCommands implements IAmDisposable {
 		switch (commonPrefix) {
 			case "NONE":
 				// If no prefix, insert doubles (or triples when onlyDartdoc).
-				await this.prefixLines(editor, lines, onlyDartdoc ? "/// " : "// ");
+				await this.prefixLines(editor, lines, onlyDartdoc ? "/// " : "// ", { alignToMinIndent: true });
 				break;
 			case "DOUBLE":
-				// If already double, add an additional slash to make triple.
-				await this.prefixLines(editor, lines, "/");
+				// If already double, add an additional slash at each line's own indent to make triple.
+				await this.prefixLines(editor, lines, "/", { alignToMinIndent: false });
 				break;
 			case "TRIPLE":
 				// If already triple, remove slashes.
@@ -142,14 +142,20 @@ export class EditCommands implements IAmDisposable {
 		return lines;
 	}
 
-	private async prefixLines(editor: vs.TextEditor, lines: vs.TextLine[], prefix: string) {
-		// Find the minimum indent, so we can insert all slashes at the same level even if
-		// there is indented code.
-		const minIndent = lines.reduce((min, line) => Math.min(min, line.firstNonWhitespaceCharacterIndex), Infinity);
+	/**
+	 * Prefixes each line either at the shared minimum indentation (when commenting out blocks of
+	 * uncommented code so relative indentation is preserved) or at each line's own indentation
+	 * (when promoting existing comments).
+	 */
+	private async prefixLines(editor: vs.TextEditor, lines: vs.TextLine[], prefix: string, { alignToMinIndent }: { alignToMinIndent: boolean }) {
+		const minIndent = alignToMinIndent
+			? lines.reduce((min, line) => Math.min(min, line.firstNonWhitespaceCharacterIndex), Infinity)
+			: undefined;
 
 		await editor.edit((edit) => {
 			for (const line of lines) {
-				const insertionPoint = line.range.start.translate(0, minIndent);
+				const indent = minIndent ?? line.firstNonWhitespaceCharacterIndex;
+				const insertionPoint = line.range.start.translate(0, indent);
 				edit.insert(insertionPoint, prefix);
 			}
 		});

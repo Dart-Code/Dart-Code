@@ -167,4 +167,56 @@ bar() {
   // }
 		`);
 	});
+
+	it("preserves indentation when toggling double-slash comments with differing indentation", async () => {
+		await setTestContent(`
+// outer
+
+  // inner
+
+void foo() {
+  // outer indented
+    // inner indented
+}
+		`);
+		select(
+			rangeOf(`|// outer
+
+  // inner|`),
+			rangeOf(`|// outer indented
+    // inner indented|`),
+		);
+
+		await waitForEditorChange(() => vs.commands.executeCommand("dart.toggleLineComment"));
+		await ensureTestContent(`
+/// outer
+
+  /// inner
+
+void foo() {
+  /// outer indented
+    /// inner indented
+}
+		`);
+
+		select(
+			rangeOf(`|/// outer
+
+  /// inner|`),
+			rangeOf(`|/// outer indented
+    /// inner indented|`),
+		);
+
+		await waitForEditorChange(() => vs.commands.executeCommand("dart.toggleLineComment"));
+		await ensureTestContent(`
+outer
+
+  inner
+
+void foo() {
+  outer indented
+    inner indented
+}
+		`);
+	});
 });
