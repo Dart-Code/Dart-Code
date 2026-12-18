@@ -8,7 +8,7 @@ import { escapeDartString, generateTestNameFromFileName, isDartSdkFromFlutter, i
 import { arrayContainsArray } from "../../shared/utils/array";
 import { fsPath, homeRelativePath, isWithinPath, isWithinPathOrEqual } from "../../shared/utils/fs";
 import { hasTestFilter } from "../../shared/utils/test";
-import { resolvePaths } from "../../shared/vscode/utils";
+import { getWorkspaceBaseDirectory, resolvePaths } from "../../shared/vscode/utils";
 import { emptyFile, everythingFile, flutterEmptyFile, flutterHelloWorldFolder, flutterHelloWorldMainFile, helloWorldFolder, helloWorldMainFile, repoRoot, sb } from "../helpers";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -282,6 +282,34 @@ describe("resolvePaths", () => {
 
 	it("maps \".\" to the workspace folder", () => {
 		assert.equal(resolvePaths("."), fsPath(helloWorldFolder));
+	});
+});
+
+describe("getWorkspaceBaseDirectory", () => {
+	const sampleWorkspaceFilePath = path.join(fsPath(flutterHelloWorldFolder), "foo.code-workspace");
+	const sampleWorkspaceFileUri = vs.Uri.file(sampleWorkspaceFilePath);
+	const sampleWorkspaceFolderPath = path.dirname(sampleWorkspaceFilePath);
+
+	it("returns saved workspaceFile directory when scheme is file", () => {
+		sb.stub(vs.workspace, "workspaceFile").get(() => sampleWorkspaceFileUri);
+		assert.equal(getWorkspaceBaseDirectory(), sampleWorkspaceFolderPath);
+	});
+
+	it("ignores untitled workspaceFile and falls back to first local workspace folder", () => {
+		sb.stub(vs.workspace, "workspaceFile").get(() => vs.Uri.parse("untitled:1797610395938"));
+		sb.stub(vs.workspace, "workspaceFolders").get(() => [
+			{ index: 0, name: "virtual", uri: vs.Uri.parse("vscode-vfs://github/owner/repo") },
+			{ index: 1, name: "hello_world", uri: helloWorldFolder },
+		]);
+		assert.equal(getWorkspaceBaseDirectory(), fsPath(helloWorldFolder));
+	});
+
+	it("returns undefined when no local workspace is open", () => {
+		sb.stub(vs.workspace, "workspaceFile").get(() => vs.Uri.parse("untitled:1797610395938"));
+		sb.stub(vs.workspace, "workspaceFolders").get(() => [
+			{ index: 0, name: "virtual", uri: vs.Uri.parse("vscode-vfs://github/owner/repo") },
+		]);
+		assert.equal(getWorkspaceBaseDirectory(), undefined);
 	});
 });
 

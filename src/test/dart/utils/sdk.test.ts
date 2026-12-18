@@ -178,7 +178,7 @@ describe("runCustomGetSDKCommand", () => {
 		await activate();
 	});
 
-	async function runCommand(exitCode: number, outputPath: string | undefined) {
+	async function runCommand(exitCode: number, outputPath: string | undefined, overrides?: Partial<GetSDKCommandConfig>) {
 		const command: GetSDKCommandConfig = {
 			args: [`${exitCode}`],
 			cwd: undefined,
@@ -186,6 +186,7 @@ describe("runCustomGetSDKCommand", () => {
 				DC_TEST_DART_PATH: outputPath,
 			} : undefined,
 			executable,
+			...overrides,
 		};
 		return privateApi.sdkUtils?.runCustomGetSDKCommand(command, "dart.getDartSdkCommand", false);
 	}
@@ -249,7 +250,7 @@ describe("runCustomGetSDKCommand", () => {
 	});
 
 	it("uses workspaceFile directory as working directory when in a multi-root workspace", async () => {
-		// In a multi-root workspace (where vs.workspace.workspaceFile is defined), getWorkingDirectoryForGetSdkCommand()
+		// In a saved multi-root workspace (where vs.workspace.workspaceFile has scheme "file"), getWorkspaceBaseDirectory()
 		// should use the directory containing the .code-workspace file as the default working directory (cwd)
 		// when command.cwd is not specified, rather than workspaceFolders[0].
 		const fakeWorkspaceDir = getRandomTempFolder();
@@ -266,15 +267,60 @@ describe("runCustomGetSDKCommand", () => {
 		assert.equal(spawnOptions?.cwd, fakeWorkspaceDir);
 	});
 
+	it("falls back to first workspace folder when workspaceFile has untitled scheme", async () => {
+		// In an unsaved multi-root workspace, vs.workspace.workspaceFile uses the "untitled" scheme and has
+		// no directory on disk, so getWorkspaceBaseDirectory() must ignore it and use workspaceFolders[0].
+		const secondFolder = getRandomTempFolder();
+		defer("delete secondFolder", () => tryDelete(secondFolder));
+		sb.stub(vs.workspace, "workspaceFile").get(() => vs.Uri.parse("untitled:1797610395938"));
+		sb.stub(vs.workspace, "workspaceFolders").get(() => [
+			{ index: 0, name: "hello_world", uri: helloWorldFolder },
+			{ index: 1, name: "second", uri: vs.Uri.file(secondFolder) },
+		]);
+		const spawnSpy = sb.spy(childProcess, "spawn");
+
+		const resultDefaultCwd = await runCommand(0, privateApi.workspaceContext.sdks.dart, {
+			executable: path.join("scripts", `custom_dart_path${shellExt}`),
+		});
+		assert.equal(resultDefaultCwd?.path, privateApi.workspaceContext.sdks.dart);
+		assert.ok(spawnSpy.calledOnce);
+		assert.equal((spawnSpy.firstCall.args[2] as SpawnOptions | undefined)?.cwd, fsPath(helloWorldFolder));
+
+		const resultRelativeCwd = await runCommand(0, privateApi.workspaceContext.sdks.dart, {
+			cwd: "scripts",
+			executable: `.${path.sep}custom_dart_path${shellExt}`,
+		});
+		assert.equal(resultRelativeCwd?.path, privateApi.workspaceContext.sdks.dart);
+		assert.equal(spawnSpy.callCount, 2);
+		assert.equal((spawnSpy.secondCall.args[2] as SpawnOptions | undefined)?.cwd, path.join(fsPath(helloWorldFolder), "scripts"));
+	});
+
 	it("returns undefined path when no workspace is open", async () => {
-		// When neither workspaceFile nor workspaceFolders is defined, getWorkingDirectoryForGetSdkCommand()
+		// When neither a file-scheme workspaceFile nor a local workspaceFolder is defined, getWorkspaceBaseDirectory()
 		// returns undefined and runCustomGetSDKCommand() returns early with { path: undefined }.
+		const spawnSpy = sb.spy(childProcess, "spawn");
 		sb.stub(vs.workspace, "workspaceFile").get(() => undefined);
 		sb.stub(vs.workspace, "workspaceFolders").get(() => undefined);
 
 		const result = await runCommand(0, privateApi.workspaceContext.sdks.dart);
 		assert.equal(result?.path, undefined);
 		assert.equal(result?.error, undefined);
+
+		// Empty untitled workspace (untitled workspaceFile with no folders) should also return early without spawning.
+		sb.stub(vs.workspace, "workspaceFile").get(() => vs.Uri.parse("untitled:1797610395938"));
+		sb.stub(vs.workspace, "workspaceFolders").get(() => []);
+		const untitledEmptyResult = await runCommand(0, privateApi.workspaceContext.sdks.dart);
+		assert.equal(untitledEmptyResult?.path, undefined);
+		assert.equal(untitledEmptyResult?.error, undefined);
+
+		// Virtual-only workspace (non-file workspace folder) should also return early without spawning.
+		sb.stub(vs.workspace, "workspaceFile").get(() => undefined);
+		sb.stub(vs.workspace, "workspaceFolders").get(() => [{ index: 0, name: "virtual", uri: vs.Uri.parse("vscode-vfs://github/owner/repo") }]);
+		const virtualOnlyResult = await runCommand(0, privateApi.workspaceContext.sdks.dart);
+		assert.equal(virtualOnlyResult?.path, undefined);
+		assert.equal(virtualOnlyResult?.error, undefined);
+
+		assert.ok(spawnSpy.notCalled);
 	});
 });
 
