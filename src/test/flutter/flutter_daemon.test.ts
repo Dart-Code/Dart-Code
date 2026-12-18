@@ -495,12 +495,51 @@ describe("flutter daemon", () => {
 
 	it("logs process spawn errors to the output channel and at error level", async () => {
 		ChildProcessSpawnStub.flutterDaemon({ error: new Error("spawn ENOENT") });
+		sb.stub(vs.window, "showWarningMessage").resolves(undefined);
 		const loggerErrorSpy = sb.spy(privateApi.logger, "error");
 		const { getAppendedDaemonLines } = createIsolatedDaemon();
 
 		await waitForResult(() => getAppendedDaemonLines().includes("[ERR] Process errored! Error: spawn ENOENT"));
 
 		assert.equal(loggerErrorSpy.calledWithExactly("Process errored! Error: spawn ENOENT", LogCategory.FlutterDaemon), true);
+	});
+
+	it("settles processExit and initialization callers on async spawn errors for local daemon", async () => {
+		ChildProcessSpawnStub.flutterDaemon({ error: Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" }) });
+		const showWarning = sb.stub(vs.window, "showWarningMessage").resolves(undefined);
+		const { daemon: localDaemon } = createIsolatedDaemon();
+
+		const localEmulatorsPromise = localDaemon.getEmulators();
+		const localPlatformsPromise = localDaemon.getSupportedPlatforms("/fake/project");
+
+		assert.deepStrictEqual(await localDaemon.processExit, { code: -2, signal: null });
+		assert.deepStrictEqual(await localEmulatorsPromise, []);
+		assert.deepStrictEqual(await localPlatformsPromise, { platforms: [], platformTypes: {} });
+		await waitForResult(() => showWarning.calledOnce);
+		assert.equal(
+			showWarning.firstCall.args[0],
+			"The Flutter Daemon failed to start. Please review the log and file an issue on GitHub.",
+		);
+	});
+
+	it("settles processExit and initialization callers and clears ping timer on async spawn errors for remote daemon", async () => {
+		const clock = sb.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+		defer("restore fake timers", () => clock.restore());
+		ChildProcessSpawnStub.nc({ error: Object.assign(new Error("spawn nc ENOENT"), { code: "ENOENT" }) });
+		const showWarning = sb.stub(vs.window, "showWarningMessage").resolves(undefined);
+		const showError = sb.stub(vs.window, "showErrorMessage").resolves(undefined);
+		const showInfo = sb.stub(vs.window, "showInformationMessage").resolves(undefined);
+
+		const { daemon: remoteDaemon } = createIsolatedDaemon({ portFromLocalExtension: 34051 });
+		const remoteEmulatorsPromise = remoteDaemon.getEmulators();
+
+		assert.deepStrictEqual(await remoteDaemon.processExit, { code: -2, signal: null });
+		assert.deepStrictEqual(await remoteEmulatorsPromise, []);
+		await waitForResult(() => showError.calledOnce && showWarning.calledOnce);
+		assert.ok((showError.firstCall.args[0] as string).includes("Remote daemon startup had an error"));
+
+		await clock.tickAsync(60 * 1000);
+		assert.equal(showInfo.called, false);
 	});
 
 	it("logs synchronous spawn errors to the output channel", () => {

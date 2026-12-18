@@ -9,7 +9,7 @@ import { WebClient } from "../fetch";
 import { SdkTypeString } from "../constants";
 import { CustomScript, DartWorkspaceContext, DevToolsPage, FlutterCreateSettingsDraft, FlutterProjectNamePromptResult, FlutterProjectTemplate, GetSDKCommandConfig, GetSDKCommandResult, IAmDisposable, IFlutterDaemon, Logger, SdkSearchResults, SpawnedProcess } from "../interfaces";
 import { EmittingLogger } from "../logging";
-import { RunProcessResult } from "../processes";
+import { ProcessExitCodes, RunProcessResult } from "../processes";
 import { PubDeps } from "../pub/deps";
 import { PackageMapLoader } from "../pub/package_map";
 import { PackageCacheData, PathPubPackage, PickablePackage } from "../pub/pub_add";
@@ -208,6 +208,7 @@ export interface InternalExtensionApi {
 	flutterDaemon: (IFlutterDaemon & {
 		handleMessage(message: string): Promise<void>;
 		hasShownStartupError: boolean;
+		processExit: Promise<ProcessExitCodes>;
 		startTime: Date | undefined;
 		startupReporter: Progress<{ message?: string; increment?: number }> | undefined;
 	}) | undefined;

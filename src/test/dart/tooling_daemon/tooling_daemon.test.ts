@@ -1,5 +1,6 @@
 import { strict as assert } from "assert";
 import * as net from "net";
+import * as path from "path";
 import * as sinon from "sinon";
 import * as vs from "vscode";
 import * as ws from "ws";
@@ -13,7 +14,7 @@ import { fsPath } from "../../../shared/utils/fs";
 import { waitFor } from "../../../shared/utils/promises";
 import { getActiveRealFileEditor } from "../../../shared/vscode/editors";
 import { startFakeDebugSession } from "../../debug_helpers";
-import { activate, closeAllOpenFiles, defer, delay, flutterHelloWorldMainFile, helloWorldFolder, helloWorldMainFile, openFile, privateApi, sb, setConfigForTest, waitForResult } from "../../helpers";
+import { activate, closeAllOpenFiles, defer, delay, flutterHelloWorldMainFile, getRandomTempFolder, helloWorldFolder, helloWorldMainFile, openFile, privateApi, sb, setConfigForTest, tryDelete, waitForResult } from "../../helpers";
 
 // These are basic tests for DTD. There are also some tests in `../dart_debug`.
 describe("dart tooling daemon", () => {
@@ -750,6 +751,34 @@ describe("dart tooling daemon", () => {
 		// `connected` must settle even if dispose runs before the socket opened,
 		// so continuations don't wait forever.
 		assert.equal(await daemon.connected, undefined);
+	});
+
+	it("settles dtdUri and connected and prompts to reload when process fails to spawn asynchronously", async () => {
+		const tempFolder = getRandomTempFolder();
+		defer("Delete temp folder", () => tryDelete(tempFolder));
+		const missingWorkingDirectory = path.join(tempFolder, "missing_folder");
+		const reloadPrompts: string[] = [];
+
+		const daemon = new DartToolingDaemon(
+			privateApi.logger,
+			privateApi.workspaceContext.sdks,
+			privateApi.dartCapabilities,
+			missingWorkingDirectory,
+			[],
+			1000,
+			() => ({}),
+			(_logger, options) => {
+				if (options.prompt)
+					reloadPrompts.push(options.prompt);
+				return Promise.resolve();
+			},
+		);
+		defer("Dispose daemon", () => daemon.dispose());
+
+		assert.equal(await daemon.dtdUri, undefined);
+		assert.equal(await daemon.connected, undefined);
+		await waitForResult(() => reloadPrompts.length === 1, "promptToReloadExtension was not called");
+		assert.deepStrictEqual(reloadPrompts, ["The Dart Tooling Daemon process failed to start."]);
 	});
 
 	it("getVmServices forwards includeOtherDtds and secret and handles errors/disposal", async () => {

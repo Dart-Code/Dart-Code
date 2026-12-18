@@ -1,8 +1,10 @@
 import { strict as assert } from "assert";
 import { EventEmitter } from "events";
+import * as os from "os";
+import * as path from "path";
 import { PassThrough } from "stream";
 import { SpawnedProcess } from "../../../shared/interfaces";
-import { logger, sb } from "../../helpers";
+import { defer, logger, sb } from "../../helpers";
 import { FakeProcessStdIOService } from "../../mocks/fake_stdio_service";
 
 function createFakeSpawnedProcess(options?: { pid?: number }): SpawnedProcess {
@@ -220,5 +222,55 @@ describe("stdio_service", () => {
 		const err = new Error("spawn ENOENT");
 		proc.emit("error", err);
 		assert.equal(errorSpy.calledWithExactly(`Process errored! ${String(err)}`), true);
+	});
+
+	it("triggers handleExit and settles processExit on async spawn error followed by close without exit", async () => {
+		const proc = createFakeSpawnedProcess({ pid: undefined });
+		const killSpy = sb.spy(proc, "kill");
+		service.attachFakeProcess(proc);
+
+		const inFlight = service.callSendRequest("test.inFlight");
+		proc.emit("error", Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" }));
+		proc.emit("close", -2, null);
+
+		await assert.rejects(inFlight, /^Error: Process closed unexpectedly \(-2, null\)$/);
+		assert.deepStrictEqual(await service.processExit, { code: -2, signal: null });
+		assert.equal(service.hasProcessExited, true);
+		assert.deepStrictEqual(service.exitEvents, [{ code: -2, signal: null }]);
+
+		await assert.rejects(
+			() => service.callSendRequest("test.afterAsyncError"),
+			/Tried to call "test\.afterAsyncError" but process has already exited/,
+		);
+		assert.equal(service.notifyRequestAfterExitCount, 1);
+
+		await service.dispose();
+		assert.equal(killSpy.called, false);
+	});
+
+	it("invokes handleExit only once when exit is followed by close", async () => {
+		const proc = createFakeSpawnedProcess();
+		service.attachFakeProcess(proc);
+
+		proc.emit("exit", 0, null);
+		proc.emit("close", 0, null);
+
+		assert.deepStrictEqual(await service.processExit, { code: 0, signal: null });
+		assert.deepStrictEqual(service.exitEvents, [{ code: 0, signal: null }]);
+	});
+
+	it("triggers handleExit when real child_process.spawn fails asynchronously with ENOENT", async () => {
+		const missingBinary = path.join(os.tmpdir(), `dart-code-nonexistent-${process.pid}-${Date.now()}`);
+		service.callCreateProcess(missingBinary);
+		defer("dispose service", () => service.dispose());
+
+		assert.equal(service.process?.pid, undefined);
+
+		const exit = await service.processExit;
+		assert.equal(service.hasProcessExited, true);
+		assert.equal(service.exitEvents.length, 1);
+		assert.equal(typeof exit.code, "number");
+		assert.notEqual(exit.code, 0);
+		assert.equal(exit.signal, null);
 	});
 });
