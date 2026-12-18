@@ -90,7 +90,11 @@ export class FlutterDeviceManager implements IAmDisposable {
 
 		// undefined is treated as true for backwards compatibility.
 		let canAutoSelectDevice = device.ephemeral !== false || this.isDevicePreferred(device);
-		const currentDeviceIsPreferred = this.isDevicePreferred(this.currentDevice);
+		// Ignore a stale currentDevice whose removal is still in flight so it does not
+		// block auto-selecting a reconnected or newly connected device.
+		const currentDeviceIsPreferred = !!this.currentDevice
+			&& this.devices.includes(this.currentDevice)
+			&& this.isDevicePreferred(this.currentDevice);
 
 		if (canAutoSelectDevice && this.rememberNextAddedDevice)
 			this.rememberDevice(device);
@@ -119,7 +123,7 @@ export class FlutterDeviceManager implements IAmDisposable {
 			// We need to re-check maySelectThisDevice() as the answer may have changed if
 			// another device was selected while we were awaiting (which would prevent us
 			// selecting a non-ephemeral device here).
-			if (maySelectThisDevice() && this.isSupported(supportedPlatforms, device)) {
+			if (this.currentDevice !== device && maySelectThisDevice() && this.isSupported(supportedPlatforms, device)) {
 				this.setCurrentDevice(device);
 			}
 		}
@@ -146,7 +150,7 @@ export class FlutterDeviceManager implements IAmDisposable {
 				const supportedPlatforms = await this.getSupportedPlatformsForWorkspace();
 				const supportedDevices = this.devices.filter((d) => this.isSupported(supportedPlatforms, d));
 				if (supportedDevices?.length)
-					nextDevice = supportedDevices[0];
+					nextDevice = supportedDevices.find((d) => d.id === dev.id) ?? supportedDevices[0];
 			}
 
 			// Re-check that the removed device is still selected in case another device
