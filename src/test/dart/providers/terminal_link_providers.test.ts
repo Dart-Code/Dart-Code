@@ -253,24 +253,30 @@ describe("DartPackageUriTerminalLinkProvider", () => {
 		const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
 		const goToLocations = executeCommand.withArgs("editor.action.goToLocations", sinon.match.any, sinon.match.any, sinon.match.any, "gotoAndPeek", sinon.match.any).resolves();
 
-		provider.handleTerminalLink(link);
+		const cases = [
+			{ line: link.line, col: link.col, expectedLine: 0, expectedChar: 1 },
+			{ line: 5, col: 8, expectedLine: 4, expectedChar: 7 },
+			{ line: 5, col: undefined, expectedLine: 4, expectedChar: 0 },
+			{ line: undefined, col: undefined, expectedLine: 0, expectedChar: 0 },
+			{ line: 0, col: 0, expectedLine: 0, expectedChar: 0 },
+		];
 
-		assert.equal(goToLocations.calledOnce, true);
-		const [, uri, position, locations,] = goToLocations.firstCall.args as [unknown, vs.Uri, vs.Position, vs.Location[], unknown];
-		assert.equal(fsPath(uri), file1);
-		assert.equal(position.line, 1);
-		assert.equal(position.character, 2);
-		assert.equal(locations.length, 2);
-		assert.equal(fsPath(locations[0].uri), file1);
-		assert.equal(fsPath(locations[1].uri), file2);
+		for (const { line, col, expectedLine, expectedChar } of cases) {
+			goToLocations.resetHistory();
+			provider.handleTerminalLink({ ...link, line, col });
 
-		// Also verify default 0,0 position when line and col are undefined.
-		goToLocations.resetHistory();
-		provider.handleTerminalLink({ ...link, line: undefined, col: undefined });
-		assert.equal(goToLocations.calledOnce, true);
-		const [, , defaultPosition] = goToLocations.firstCall.args as [unknown, vs.Uri, vs.Position];
-		assert.equal(defaultPosition.line, 0);
-		assert.equal(defaultPosition.character, 0);
+			assert.equal(goToLocations.calledOnce, true);
+			const [, uri, position, locations,] = goToLocations.firstCall.args as [unknown, vs.Uri, vs.Position, vs.Location[], unknown];
+			assert.equal(fsPath(uri), file1);
+			assert.equal(position.line, expectedLine);
+			assert.equal(position.character, expectedChar);
+			assert.equal(locations.length, 2);
+			for (const [index, expectedFile] of [file1, file2].entries()) {
+				assert.equal(fsPath(locations[index].uri), expectedFile);
+				assert.equal(locations[index].range.start.line, expectedLine);
+				assert.equal(locations[index].range.start.character, expectedChar);
+			}
+		}
 	});
 
 	describe("provideDocumentLinks", () => {

@@ -82,7 +82,12 @@ export class DartPackageUriLinkProvider implements vs.TerminalLinkProvider<DartP
 			void vs.commands.executeCommand("_dart.jumpToLineColInUri", vs.Uri.file(filePaths[0]), link.line, link.col);
 		} else {
 			// Multiple locations - go to the first one but show a Peek window.
-			const locations: vs.Location[] = filePaths.map((filePath) => new vs.Location(vs.Uri.file(filePath), new vs.Position(link.line ?? 0, link.col ?? 0)));
+			// Link line/col numbers are 1-based, whereas vs.Position is 0-based.
+			const position = new vs.Position(
+				Math.max(0, (link.line ?? 1) - 1),
+				Math.max(0, (link.col ?? 1) - 1),
+			);
+			const locations: vs.Location[] = filePaths.map((filePath) => new vs.Location(vs.Uri.file(filePath), position));
 			const first = locations[0];
 			void vs.commands.executeCommand("editor.action.goToLocations", first.uri, first.range.start, locations, "gotoAndPeek", "No locations found");
 		}
