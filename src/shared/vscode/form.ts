@@ -829,10 +829,24 @@ export class InteractiveFormsFeature implements StaticFeature {
 
 			let debounceTimeout: NodeJS.Timeout | undefined;
 			let isResolved = false;
+			let isDisposed = false;
+			let latestRequestId = 0;
+			const disposables: vscode.Disposable[] = [];
+
+			const clearDebounce = () => {
+				if (debounceTimeout) {
+					clearTimeout(debounceTimeout);
+					debounceTimeout = undefined;
+				}
+			};
 
 			// Call "interactive/listEnum" and render result as entries as quick
 			// pick items.
 			const search = async (query: string) => {
+				if (isDisposed || isResolved)
+					return;
+
+				const requestId = ++latestRequestId;
 				quickPick.busy = true;
 				try {
 					const params: InteractiveListEnumParams = {
@@ -841,6 +855,9 @@ export class InteractiveFormsFeature implements StaticFeature {
 						query: query
 					};
 					const response = await this.interactiveListEnum(params);
+
+					if (isDisposed || isResolved || requestId !== latestRequestId)
+						return;
 
 					if (!response) {
 						quickPick.items = [];
@@ -853,29 +870,49 @@ export class InteractiveFormsFeature implements StaticFeature {
 						value: entry.value
 					}));
 				} catch (e) {
+					if (isDisposed || isResolved || requestId !== latestRequestId)
+						return;
 					console.error('Error fetching enum options:', e);
 					quickPick.items = [];
 				} finally {
-					quickPick.busy = false;
+					if (!isDisposed && !isResolved && requestId === latestRequestId)
+						quickPick.busy = false;
 				}
 			};
 
-			quickPick.onDidChangeValue((value) => {
-				if (debounceTimeout) clearTimeout(debounceTimeout);
-				debounceTimeout = setTimeout(() => search(value), 400);
-			});
-
-			quickPick.onDidAccept(() => {
-				const selection = quickPick.selectedItems[0];
-				isResolved = true;
-				resolve(selection ? selection.value : undefined);
-				quickPick.hide();
-			});
-
-			quickPick.onDidHide(() => {
-				if (!isResolved) resolve(undefined);
-				quickPick.dispose();
-			});
+			disposables.push(
+				quickPick.onDidChangeValue((value) => {
+					if (isDisposed || isResolved)
+						return;
+					clearDebounce();
+					debounceTimeout = setTimeout(() => {
+						debounceTimeout = undefined;
+						void search(value);
+					}, 400);
+				}),
+				quickPick.onDidAccept(() => {
+					if (isDisposed || isResolved)
+						return;
+					clearDebounce();
+					const selection = quickPick.selectedItems[0];
+					isResolved = true;
+					resolve(selection ? selection.value : undefined);
+					quickPick.hide();
+				}),
+				quickPick.onDidHide(() => {
+					clearDebounce();
+					if (!isResolved) {
+						isResolved = true;
+						resolve(undefined);
+					}
+					if (!isDisposed) {
+						isDisposed = true;
+						for (const d of disposables)
+							d.dispose();
+						quickPick.dispose();
+					}
+				})
+			);
 
 			quickPick.show();
 			void search(''); // Initial Trigger
