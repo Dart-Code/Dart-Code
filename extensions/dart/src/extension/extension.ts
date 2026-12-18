@@ -111,7 +111,7 @@ let deviceManager: FlutterDeviceManager | undefined;
 const dartCapabilities = DartCapabilities.empty;
 const flutterCapabilities = FlutterCapabilities.empty;
 
-let analytics: Analytics | undefined;
+let maybeAnalytics: Analytics | undefined;
 const extensionTotalSessionStart = Date.now(); // Set for overall session.
 let extensionThisSessionStart = extensionTotalSessionStart; // Reset during every activation.
 
@@ -179,11 +179,11 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 			try {
 				reason ??= ExtensionRestartReason.Unknown;
 				logger.warn(`Performing extension reload (${reason}, ${data})...`);
-				analytics?.logExtensionRestart(reason, data);
+				maybeAnalytics?.logExtensionRestart(reason, data);
 				setAnalysisServerStartReason(reason);
 				await deactivate(true, reason);
 				await disposeAllAsync(context.subscriptions);
-				analytics = undefined;
+				maybeAnalytics = undefined;
 				await activate(context, true);
 				logger.info("Done reloading extension!");
 			} finally {
@@ -199,13 +199,13 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 	previousSettingsObject = getSettingsThatRequireRestart();
 
 	util.logTime();
-	const sessionAnalytics = new Analytics(logger);
-	analytics = sessionAnalytics;
+	const analytics = new Analytics(logger);
+	maybeAnalytics = analytics;
 	// Push after creating so disposeAllAsync(context.subscriptions) cleans up Analytics after deactivate() logs deactivation telemetry.
-	context.subscriptions.push(sessionAnalytics);
+	context.subscriptions.push(analytics);
 
 	// Helper to set the tool env using current analytics/env settings.
-	const setEnvHelper = () => setupToolEnv({ suppressAnalytics: sessionAnalytics.isSuppressed, envOverrides: config.env });
+	const setEnvHelper = () => setupToolEnv({ suppressAnalytics: analytics.isSuppressed, envOverrides: config.env });
 	setEnvHelper(); // Set initial values.
 
 	// Rebuild toolEnv when related config changes. This needs to be set up before the SDK search, since it
@@ -216,11 +216,11 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 			setEnvHelper();
 	}));
 
-	const sdkUtils = new SdkUtils(logger, context, sessionAnalytics);
+	const sdkUtils = new SdkUtils(logger, context, analytics);
 	const workspaceContextUnverified = await sdkUtils.scanWorkspace();
 	extensionApiModel.setSdks(workspaceContextUnverified.sdks);
-	sessionAnalytics.workspaceContext = workspaceContextUnverified;
-	setEnvHelper(); // sessionAnalytics.workspaceContext could affect suppression.
+	analytics.workspaceContext = workspaceContextUnverified;
+	setEnvHelper(); // analytics.workspaceContext could affect suppression.
 	util.logTime("initWorkspace");
 
 	// Set up log files.
@@ -275,13 +275,13 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 	// TODO: Move these capabilities into WorkspaceContext.
 	if (sdks.dartVersion) {
 		dartCapabilities.version = sdks.dartVersion;
-		sessionAnalytics.sdkVersion = sdks.dartVersion;
+		analytics.sdkVersion = sdks.dartVersion;
 		void checkForStandardDartSdkUpdates(logger, config, workspaceContext, webClient);
 	}
 
 	if (sdks.flutterVersion) {
 		flutterCapabilities.version = sdks.flutterVersion;
-		sessionAnalytics.flutterSdkVersion = sdks.flutterVersion;
+		analytics.flutterSdkVersion = sdks.flutterVersion;
 
 		// If we're going to pass the DevTools URL to Flutter, we need to eagerly start it
 		// so it's already running.
@@ -349,7 +349,7 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 			}
 		}
 
-		flutterDaemon = new FlutterDaemon(logger, sessionAnalytics, workspaceContext as FlutterWorkspaceContext, flutterCapabilities, runIfNoDevices, portFromLocalExtension);
+		flutterDaemon = new FlutterDaemon(logger, analytics, workspaceContext as FlutterWorkspaceContext, flutterCapabilities, runIfNoDevices, portFromLocalExtension);
 		deviceManager = new FlutterDeviceManager(logger, flutterDaemon, config, workspaceContext, extContext, runIfNoDevices, portFromLocalExtension, util.getExcludedFolders);
 		context.subscriptions.push(deviceManager);
 		context.subscriptions.push(flutterDaemon);
@@ -367,16 +367,16 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 		void vs.window.showInformationMessage(workspaceContext.config.localMacWarningMessage.toString());
 	}
 
-	const addSdkToPathCommands = new AddSdkToPathCommands(logger, context, workspaceContext, sessionAnalytics);
+	const addSdkToPathCommands = new AddSdkToPathCommands(logger, context, workspaceContext, analytics);
 	context.subscriptions.push(addSdkToPathCommands);
 	const projectFinder = new ProjectFinder(logger, util.getExcludedFolders);
 	const pubApi = new PubApi(webClient);
 	const pubGlobal = new PubGlobal(logger, extContext, sdks, pubApi);
 	const sdkCommands = new SdkCommands(logger, extContext, workspaceContext, dartCapabilities);
-	const dartCommands = new DartCommands(logger, extContext, workspaceContext, sdkUtils, dartCapabilities, sessionAnalytics);
-	const flutterCommands = new FlutterCommands(logger, extContext, workspaceContext, sdkUtils, dartCapabilities, flutterCapabilities, deviceManager, sessionAnalytics);
+	const dartCommands = new DartCommands(logger, extContext, workspaceContext, sdkUtils, dartCapabilities, analytics);
+	const flutterCommands = new FlutterCommands(logger, extContext, workspaceContext, sdkUtils, dartCapabilities, flutterCapabilities, deviceManager, analytics);
 	const packageCommands = new PackageCommands(logger, extContext, workspaceContext, dartCapabilities);
-	const addDependencyCommand = new AddDependencyCommand(logger, extContext, workspaceContext, dartCapabilities, pubApi, sessionAnalytics);
+	const addDependencyCommand = new AddDependencyCommand(logger, extContext, workspaceContext, dartCapabilities, pubApi, analytics);
 	context.subscriptions.push(sdkCommands);
 	context.subscriptions.push(dartCommands);
 	context.subscriptions.push(flutterCommands);
@@ -404,7 +404,7 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 	void dartToolingDaemon?.dtdUri.then((uri) => extensionApiModel.setDtdUri(uri));
 
 	// Fire up the analyzer process.
-	const analyzer = new LspAnalyzer(logger, sdks, dartCapabilities, workspaceContext, dartToolingDaemon, sessionAnalytics);
+	const analyzer = new LspAnalyzer(logger, sdks, dartCapabilities, workspaceContext, dartToolingDaemon, analytics);
 	maybeAnalyzer = analyzer;
 	context.subscriptions.push(analyzer);
 
@@ -457,9 +457,9 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 	context.subscriptions.push(loggingCommands);
 
 
-	const extensionRecommendations = new ExtensionRecommentations(logger, sessionAnalytics, extContext);
+	const extensionRecommendations = new ExtensionRecommentations(logger, analytics, extContext);
 
-	const devTools = new DevToolsManager(logger, extContext, sessionAnalytics, dartToolingDaemon, dartCapabilities, flutterCapabilities, extensionRecommendations);
+	const devTools = new DevToolsManager(logger, extContext, analytics, dartToolingDaemon, dartCapabilities, flutterCapabilities, extensionRecommendations);
 	context.subscriptions.push(devTools);
 
 	// Initialize Widget Preview if enabled+supported.
@@ -533,7 +533,7 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 	if (vsCodeTestController)
 		context.subscriptions.push(vsCodeTestController);
 
-	new AnalyzerCommands(context, logger, analyzer, sessionAnalytics);
+	new AnalyzerCommands(context, logger, analyzer, analytics);
 
 	// Set up debug stuff.
 	const debugProvider = new DebugConfigProvider(logger, workspaceContext, pubGlobal, testModel, flutterDaemon, deviceManager, devTools, flutterCapabilities);
@@ -564,7 +564,7 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 	context.subscriptions.push(vs.debug.registerDebugAdapterTrackerFactory("dart", debugLogger));
 	const trackerFactories = [globalEvaluationContext, hexFormatter, forcedDebugMode, forcedAnsiColors, forcedSingleThread, removeErrorShowUser, launchStatus, defaultExceptionPauseMode, testNameFilterHint, debugLogger];
 
-	const debugAdapterDescriptorFactory = new DartDebugAdapterDescriptorFactory(sessionAnalytics, sdks, logger, extContext, workspaceContext);
+	const debugAdapterDescriptorFactory = new DartDebugAdapterDescriptorFactory(analytics, sdks, logger, extContext, workspaceContext);
 	context.subscriptions.push(vs.debug.registerDebugAdapterDescriptorFactory("dart", debugAdapterDescriptorFactory));
 	// Also the providers for the initial configs.
 	const initialDebugProvider = new InitialLaunchJsonDebugConfigProvider(logger, workspaceContext);
@@ -686,7 +686,7 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 	}
 
 	// Prompt user for any special config we might want to set.
-	const showUserPrompts = () => showUserPromptsImpl(logger, extContext, webClient, sessionAnalytics, workspaceContext, dartCapabilities, extensionRecommendations);
+	const showUserPrompts = () => showUserPromptsImpl(logger, extContext, webClient, analytics, workspaceContext, dartCapabilities, extensionRecommendations);
 	if (!isRestart && !isDartCodeTestRun)
 		void showUserPrompts();
 
@@ -735,7 +735,7 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 	}
 
 	if (!isRestart)
-		sessionAnalytics.logExtensionActivated();
+		analytics.logExtensionActivated();
 
 	// Handle changes to the workspace.
 	// Set the roots, handling project changes that might affect SDKs.
@@ -779,7 +779,7 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 				? (options?: { isolateLogger?: boolean; portFromLocalExtension?: number }) => {
 					const subscriptions: IAmDisposable[] = [];
 					const daemonLogger = options?.isolateLogger ? new EmittingLogger() : logger;
-					const daemon = new FlutterDaemon(daemonLogger, sessionAnalytics, workspaceContext as FlutterWorkspaceContext, flutterCapabilities, undefined, options?.portFromLocalExtension);
+					const daemon = new FlutterDaemon(daemonLogger, analytics, workspaceContext as FlutterWorkspaceContext, flutterCapabilities, undefined, options?.portFromLocalExtension);
 					if (options?.isolateLogger)
 						setUpDaemonMessageHandler(daemonLogger, { subscriptions }, daemon);
 					daemon.start();
@@ -1052,8 +1052,7 @@ export async function deactivate(isRestart = false, reason: ExtensionRestartReas
 	const sessionEndTimestamp = Date.now();
 	const sessionDurationMs = sessionEndTimestamp - extensionThisSessionStart; // Always record _this_ duration.
 	const totalSessionDurationMs = isRestart ? undefined : sessionEndTimestamp - extensionTotalSessionStart; // Only record totals for non-restarts.
-	if (analytics)
-		analytics.logExtensionDeactivate({ sessionDurationMs, totalSessionDurationMs, reason });
+	maybeAnalytics?.logExtensionDeactivate({ sessionDurationMs, totalSessionDurationMs, reason });
 
 	extensionApiModel.clear();
 
@@ -1081,6 +1080,7 @@ export async function deactivate(isRestart = false, reason: ExtensionRestartReas
 		]);
 		extensionLog = undefined;
 		currentExtensionLogPath = undefined;
+		maybeAnalytics = undefined;
 		await new Promise((resolve) => setTimeout(resolve, 50));
 	} else {
 		logger.info(`Restarting...`);
