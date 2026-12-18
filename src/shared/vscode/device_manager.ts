@@ -235,38 +235,46 @@ export class FlutterDeviceManager implements IAmDisposable {
 		return false;
 	}
 
-	public async selectDevice(selection: PickableDevice) {
-		const emulatorTypeLabel = this.emulatorLabel(selection.device.platformType);
+	/**
+	 * Clears the current device, updates the status bar, runs an emulator create or launch action, and refreshes the status bar.
+	 */
+	private async runEmulatorAction(
+		statusPrefix: "Creating" | "Launching",
+		platformType: f.PlatformType | undefined | null,
+		action: () => Promise<boolean>,
+	): Promise<boolean> {
+		const emulatorTypeLabel = this.emulatorLabel(platformType);
+		// Clear the current device so we can wait for the new one
+		// to connect.
+		this.setCurrentDevice(undefined);
+		this.statusBarItem.text = `${statusPrefix} ${emulatorTypeLabel}...`;
+		this.rememberNextAddedDevice = true;
+		try {
+			const success = await action();
+			if (!success)
+				this.rememberNextAddedDevice = false;
+			return success;
+		} catch (e) {
+			this.rememberNextAddedDevice = false;
+			throw e;
+		} finally {
+			void this.updateStatusBar();
+		}
+	}
+
+	public async selectDevice(selection: PickableDevice): Promise<boolean> {
 		switch (selection.device.type) {
 			case "emulator-creator":
-				// Clear the current device so we can wait for the new one
-				// to connect.
-				this.setCurrentDevice(undefined);
-				this.statusBarItem.text = `Creating ${emulatorTypeLabel}...`;
-				this.rememberNextAddedDevice = true;
-				await this.createEmulator();
-				void this.updateStatusBar();
-				break;
+				return this.runEmulatorAction("Creating", selection.device.platformType, () => this.createEmulator());
 			case "emulator": {
-				// Clear the current device so we can wait for the new one
-				// to connect.
-				this.setCurrentDevice(undefined);
-				this.statusBarItem.text = `Launching ${emulatorTypeLabel}...`;
-				this.rememberNextAddedDevice = true;
+				const device = selection.device;
 				const coldBoot = selection.coldBoot ?? false;
-				await this.launchEmulator(selection.device, coldBoot);
-				void this.updateStatusBar();
-				break;
+				return this.runEmulatorAction("Launching", device.platformType, () => this.launchEmulator(device, coldBoot));
 			}
-			case "custom-emulator":
-				// Clear the current device so we can wait for the new one
-				// to connect.
-				this.setCurrentDevice(undefined);
-				this.statusBarItem.text = `Launching ${emulatorTypeLabel}...`;
-				this.rememberNextAddedDevice = true;
-				await this.launchCustomEmulator(selection.device);
-				void this.updateStatusBar();
-				break;
+			case "custom-emulator": {
+				const device = selection.device;
+				return this.runEmulatorAction("Launching", device.platformType, () => this.launchCustomEmulator(device));
+			}
 			case "platform-enabler": {
 				const platformType = selection.device.platformType;
 				const projectRoot = selection.device.projectRoot;
@@ -274,15 +282,13 @@ export class FlutterDeviceManager implements IAmDisposable {
 					return false;
 				// Attempt to select a device of this type that might now be valid.
 				await this.selectDeviceByPlatformType(platformType);
-				break;
+				return true;
 			}
 			case "device":
 				this.rememberDevice(selection.device);
 				this.setCurrentDevice(selection.device);
-				break;
+				return true;
 		}
-
-		return true;
 	}
 
 	/**
@@ -664,16 +670,10 @@ export class FlutterDeviceManager implements IAmDisposable {
 		waitingForRealDeviceSubscription.dispose();
 		cancellationTokenSource.dispose();
 
-		if (selectedEmulator?.device?.type === "emulator-creator") {
-			return this.createEmulator();
-		} else if (selectedEmulator?.device?.type === "emulator") {
-			const coldBoot = selectedEmulator.coldBoot ?? false;
-			return this.launchEmulator(selectedEmulator.device, coldBoot);
-		} else if (selectedEmulator?.device?.type === "custom-emulator") {
-			return this.launchCustomEmulator(selectedEmulator.device);
-		} else {
+		if (selectedEmulator)
+			return this.selectDevice(selectedEmulator);
+		else
 			return !!(this.currentDevice);
-		}
 	}
 
 	public async createEmulator(): Promise<boolean> {
@@ -784,6 +784,11 @@ export class FlutterDeviceManager implements IAmDisposable {
 	}
 
 	public async launchCustomEmulator(emulator: CustomEmulator): Promise<boolean> {
+		// Clear any previously selected device so we wait for the custom emulator
+		// to connect rather than returning immediately on the first poll.
+		if (this.currentDevice)
+			this.setCurrentDevice(undefined);
+
 		try {
 			await vs.window.withProgress({
 				location: vs.ProgressLocation.Notification,
