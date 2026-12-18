@@ -1,7 +1,7 @@
 import { strict as assert } from "assert";
 import * as vs from "vscode";
 import { PromiseCompleter } from "../../../shared/utils";
-import { activate, defer, privateApi, sb, waitForResult } from "../../helpers";
+import { activate, defer, fakeCancellationToken, privateApi, sb, waitForResult } from "../../helpers";
 import { ChildProcessSpawnStub, FakeProcess } from "../../mocks/child_process_spawn_stub";
 
 describe("Flutter Widget Preview manager", () => {
@@ -20,7 +20,7 @@ describe("Flutter Widget Preview manager", () => {
 				showPreviewCommand = callback;
 			return { dispose: () => undefined };
 		});
-		sb.stub(vs.window, "withProgress").resolves(undefined);
+		const withProgress = sb.stub(vs.window, "withProgress").resolves(undefined);
 
 		const manager = createWidgetPreviewManagerForTest({
 			behavior: options.behavior ?? "startLazily",
@@ -35,6 +35,76 @@ describe("Flutter Widget Preview manager", () => {
 		return {
 			manager,
 			triggerShowPreview: () => command(),
+			withProgress,
+		};
+	}
+
+	/**
+	 * Creates a minimal fake `WebviewView` that records rendered HTML and posted messages
+	 * and can emit messages back to the extension host.
+	 */
+	function createFakeSidebarView() {
+		const messageListeners: Array<(message: unknown) => unknown> = [];
+		const postedMessages: unknown[] = [];
+		let html = "";
+		let options: vs.WebviewOptions = {};
+		const webview: vs.Webview = {
+			asWebviewUri: (uri: vs.Uri) => uri,
+			cspSource: "vscode-webview://test",
+			get html() { return html; },
+			set html(v: string) { html = v; },
+			onDidReceiveMessage: (listener: (message: unknown) => unknown) => {
+				messageListeners.push(listener);
+				return {
+					dispose: () => {
+						const index = messageListeners.indexOf(listener);
+						if (index >= 0)
+							messageListeners.splice(index, 1);
+					},
+				};
+			},
+			get options() { return options; },
+			set options(v: vs.WebviewOptions) { options = v; },
+			postMessage: (message: unknown) => {
+				postedMessages.push(message);
+				return Promise.resolve(true);
+			},
+		};
+		const view: vs.WebviewView = {
+			badge: undefined,
+			description: undefined,
+			onDidChangeVisibility: new vs.EventEmitter<void>().event,
+			onDidDispose: new vs.EventEmitter<void>().event,
+			show: () => undefined,
+			title: undefined,
+			viewType: "sidebarWidgetPreview",
+			visible: true,
+			webview,
+		};
+		return {
+			fireReceiveMessage: async (message: unknown) => {
+				for (const listener of [...messageListeners])
+					await listener(message);
+			},
+			get html() { return html; },
+			postedMessages,
+			view,
+		};
+	}
+
+	/**
+	 * Stubs `vs.window.registerWebviewViewProvider` and captures the `sidebarWidgetPreview` provider.
+	 */
+	function captureSidebarProvider() {
+		let sidebarProvider: vs.WebviewViewProvider | undefined;
+		const registerProvider = sb.stub(vs.window, "registerWebviewViewProvider").callsFake((id: string, provider: vs.WebviewViewProvider) => {
+			if (id === "sidebarWidgetPreview")
+				sidebarProvider = provider;
+			return { dispose: () => undefined };
+		});
+		return {
+			get provider() { return sidebarProvider; },
+			registerProvider,
 		};
 	}
 
@@ -62,8 +132,8 @@ describe("Flutter Widget Preview manager", () => {
 		await firstShow;
 
 		assert.equal(createWebviewPanel.callCount, 1);
+		await waitForResult(() => findWidgetPreviewTabs().length === 1, "Expected Widget Preview tab to open");
 		const firstTabs = findWidgetPreviewTabs();
-		assert.equal(firstTabs.length, 1);
 		const firstPanel = createWebviewPanel.getCall(0).returnValue;
 		await waitForResult(() => firstPanel.webview.html.includes("http://127.0.0.1:9123/"), "Expected first panel HTML to be populated");
 
@@ -73,7 +143,7 @@ describe("Flutter Widget Preview manager", () => {
 		await triggerShowPreview();
 
 		assert.equal(createWebviewPanel.callCount, 2);
-		assert.equal(findWidgetPreviewTabs().length, 1);
+		await waitForResult(() => findWidgetPreviewTabs().length === 1, "Expected reopened Widget Preview tab to open");
 		assert.equal(spawn.calls.length, 1);
 		const secondPanel = createWebviewPanel.getCall(1).returnValue;
 		await waitForResult(() => secondPanel.webview.html.includes("http://127.0.0.1:9123/"), "Expected reopened panel HTML to be populated");
@@ -95,11 +165,11 @@ describe("Flutter Widget Preview manager", () => {
 		await triggerShowPreview();
 
 		assert.equal(createWebviewPanel.callCount, 1);
-		assert.equal(findWidgetPreviewTabs().length, 1);
+		await waitForResult(() => findWidgetPreviewTabs().length === 1, "Expected Widget Preview tab to remain open");
 		assert.equal(revealSpy.calledOnce, true);
 	});
 
-	it("reopens cleanly when the embedded tab is closed while the server is still starting", async () => {
+	it("does not create an embedded Flutter Widget Preview tab until startup succeeds", async () => {
 		const spawn = ChildProcessSpawnStub.flutterWidgetPreview({ manual: true });
 		const createWebviewPanel = sb.spy(vs.window, "createWebviewPanel");
 		const errorSpy = sb.spy(privateApi.logger, "error");
@@ -107,50 +177,100 @@ describe("Flutter Widget Preview manager", () => {
 
 		const firstShow = triggerShowPreview();
 		await waitForResult(() => spawn.processes.length === 1, "Expected Widget Preview server to spawn");
-		assert.equal(createWebviewPanel.callCount, 1);
-
-		await waitForResult(() => findWidgetPreviewTabs().length === 1, "Expected first Widget Preview tab to open");
-		const firstTabs = findWidgetPreviewTabs();
-		await vs.window.tabGroups.close(firstTabs[0]);
-		await waitForResult(() => findWidgetPreviewTabs().length === 0, "Expected first Widget Preview tab to close");
-
-		const secondShow = triggerShowPreview();
-		assert.equal(createWebviewPanel.callCount, 2);
-		await waitForResult(() => findWidgetPreviewTabs().length === 1, "Expected reopened Widget Preview tab to open");
-
-		emitWidgetPreviewStarted(spawn.processes[0]);
-		await Promise.all([firstShow, secondShow]);
-
-		const secondPanel = createWebviewPanel.getCall(1).returnValue;
-		await waitForResult(() => secondPanel.webview.html.includes("http://127.0.0.1:9123/"), "Expected reopened panel HTML to be populated");
-		assert.equal(spawn.calls.length, 1);
-		assert.equal(errorSpy.called, false);
-	});
-
-	it("handles closing an embedded tab before startup finishes and reopening afterwards", async () => {
-		const spawn = ChildProcessSpawnStub.flutterWidgetPreview({ manual: true });
-		const createWebviewPanel = sb.spy(vs.window, "createWebviewPanel");
-		const errorSpy = sb.spy(privateApi.logger, "error");
-		const { triggerShowPreview } = createManager({ location: "beside" });
-
-		const firstShow = triggerShowPreview();
-		await waitForResult(() => spawn.processes.length === 1, "Expected Widget Preview server to spawn");
-		await waitForResult(() => findWidgetPreviewTabs().length === 1, "Expected first Widget Preview tab to open");
-		const firstTabs = findWidgetPreviewTabs();
-
-		await vs.window.tabGroups.close(firstTabs[0]);
-		await waitForResult(() => findWidgetPreviewTabs().length === 0, "Expected Widget Preview tab to close");
+		assert.equal(createWebviewPanel.called, false);
+		assert.equal(findWidgetPreviewTabs().length, 0);
 
 		emitWidgetPreviewStarted(spawn.processes[0]);
 		await firstShow;
-		assert.equal(findWidgetPreviewTabs().length, 0);
-		assert.equal(errorSpy.called, false);
 
-		await triggerShowPreview();
-		assert.equal(createWebviewPanel.callCount, 2);
-		assert.equal(findWidgetPreviewTabs().length, 1);
-		const secondPanel = createWebviewPanel.getCall(1).returnValue;
-		await waitForResult(() => secondPanel.webview.html.includes("http://127.0.0.1:9123/"), "Expected reopened panel HTML to be populated");
+		assert.equal(createWebviewPanel.callCount, 1);
+		await waitForResult(() => findWidgetPreviewTabs().length === 1, "Expected Widget Preview tab to open");
+		const panel = createWebviewPanel.getCall(0).returnValue;
+		await waitForResult(() => panel.webview.html.includes("http://127.0.0.1:9123/"), "Expected panel HTML to be populated");
+		assert.equal(errorSpy.called, false);
+	});
+
+	it("does not open a blank embedded tab on startup failure, swallows withProgress rejections, and retries cleanly", async () => {
+		const spawn = ChildProcessSpawnStub.flutterWidgetPreview({ manual: true });
+		const createWebviewPanel = sb.spy(vs.window, "createWebviewPanel");
+		const showWarningMessage = sb.stub(vs.window, "showWarningMessage").resolves(undefined);
+		const { triggerShowPreview, withProgress } = createManager({ location: "beside" });
+
+		let taskResultPromise: Promise<unknown> | undefined;
+		withProgress.callsFake((_options, task) => {
+			taskResultPromise = Promise.resolve(task({ report: () => undefined }, fakeCancellationToken));
+			return Promise.reject(new Error("withProgress rejected"));
+		});
+
+		const firstShow = triggerShowPreview();
+		await waitForResult(() => spawn.processes.length === 1, "Expected Widget Preview server to spawn");
+		assert.equal(createWebviewPanel.called, false);
+
+		spawn.processes[0].emit("exit", 65, null);
+		spawn.processes[0].emit("close", 65, null);
+		await firstShow;
+
+		assert.ok(taskResultPromise);
+		assert.equal(await taskResultPromise, undefined);
+		assert.equal(createWebviewPanel.called, false);
+		assert.equal(findWidgetPreviewTabs().length, 0);
+		assert.equal(showWarningMessage.calledOnce, true);
+		assert.ok(String(showWarningMessage.firstCall.args[0]).includes("Widget Preview server process terminated"));
+
+		const secondShow = triggerShowPreview();
+		await waitForResult(() => spawn.processes.length === 2, "Expected Widget Preview server to respawn on retry");
+		assert.equal(createWebviewPanel.called, false);
+		emitWidgetPreviewStarted(spawn.processes[1]);
+		await secondShow;
+
+		assert.equal(createWebviewPanel.callCount, 1);
+		await waitForResult(() => findWidgetPreviewTabs().length === 1, "Expected Widget Preview tab to open");
+		const panel = createWebviewPanel.getCall(0).returnValue;
+		await waitForResult(() => panel.webview.html.includes("http://127.0.0.1:9123/"), "Expected retried panel HTML to be populated");
+	});
+
+	it("settles previewUrl cleanly when the server errors, closes without exit, or is disposed", async () => {
+		const spawn = ChildProcessSpawnStub.flutterWidgetPreview({ manual: true });
+		const createWebviewPanel = sb.spy(vs.window, "createWebviewPanel");
+		const showWarningMessage = sb.stub(vs.window, "showWarningMessage").resolves(undefined);
+		const errorSpy = sb.spy(privateApi.logger, "error");
+		const { manager, triggerShowPreview } = createManager({ location: "beside" });
+
+		// Async spawn error (without an exit event) rejects with the spawn error.
+		const errorShow = triggerShowPreview();
+		await waitForResult(() => spawn.processes.length === 1, "Expected first Widget Preview server to spawn");
+		spawn.processes[0].emit("error", new Error("spawn ENOENT"));
+		spawn.processes[0].emit("close", -2, null);
+		await errorShow;
+		assert.equal(createWebviewPanel.called, false);
+		assert.equal(showWarningMessage.callCount, 1);
+		assert.ok(String(showWarningMessage.firstCall.args[0]).includes("spawn ENOENT"));
+
+		// Close event without a prior exit event settles previewUrl as a startup failure.
+		const closeShow = triggerShowPreview();
+		await waitForResult(() => spawn.processes.length === 2, "Expected second Widget Preview server to spawn");
+		spawn.processes[1].emit("close", 1, null);
+		await closeShow;
+		assert.equal(createWebviewPanel.called, false);
+		assert.equal(showWarningMessage.callCount, 2);
+		assert.ok(String(showWarningMessage.secondCall.args[0]).includes("Widget Preview server process terminated"));
+
+		// Dispose while starting resolves previewUrl cleanly without manager warning or error.
+		// StdIOService still logs the emitted process error/exit events themselves.
+		const disposeShow = triggerShowPreview();
+		await waitForResult(() => spawn.processes.length === 3, "Expected third Widget Preview server to spawn");
+		showWarningMessage.resetHistory();
+		errorSpy.resetHistory();
+		manager.dispose();
+		spawn.processes[2].emit("error", new Error("post-dispose error"));
+		spawn.processes[2].emit("exit", 1, null);
+		await disposeShow;
+		assert.equal(createWebviewPanel.called, false);
+		assert.equal(showWarningMessage.called, false);
+		assert.equal(
+			errorSpy.getCalls().some((call) => String(call.args[0]).startsWith("Flutter Widget Preview:")),
+			false,
+		);
 	});
 
 	it("coalesces concurrent showPreview calls during startup into a single embedded tab", async () => {
@@ -166,7 +286,7 @@ describe("Flutter Widget Preview manager", () => {
 		await Promise.all([firstShow, secondShow]);
 
 		assert.equal(createWebviewPanel.callCount, 1);
-		assert.equal(findWidgetPreviewTabs().length, 1);
+		await waitForResult(() => findWidgetPreviewTabs().length === 1, "Expected single Widget Preview tab to open");
 	});
 
 	it("ignores resolved preview URLs if WidgetPreviewEmbeddedView is disposed before they resolve", async () => {
@@ -186,17 +306,12 @@ describe("Flutter Widget Preview manager", () => {
 	it("registers sidebar view once and focuses it on showPreview when location is sidebar", async () => {
 		const spawn = ChildProcessSpawnStub.flutterWidgetPreview({ manual: true });
 		const createWebviewPanel = sb.spy(vs.window, "createWebviewPanel");
-		let sidebarProvider: vs.WebviewViewProvider | undefined;
-		const registerProvider = sb.stub(vs.window, "registerWebviewViewProvider").callsFake((id: string, provider: vs.WebviewViewProvider) => {
-			if (id === "sidebarWidgetPreview")
-				sidebarProvider = provider;
-			return { dispose: () => undefined };
-		});
+		const captured = captureSidebarProvider();
 		const executeCommand = sb.stub(vs.commands, "executeCommand").resolves();
 		const { triggerShowPreview } = createManager({ location: "sidebar" });
 
-		assert.equal(registerProvider.calledOnce, true);
-		assert.ok(sidebarProvider);
+		assert.equal(captured.registerProvider.calledOnce, true);
+		assert.ok(captured.provider);
 		assert.equal(createWebviewPanel.called, false);
 
 		const firstShow = triggerShowPreview();
@@ -206,9 +321,103 @@ describe("Flutter Widget Preview manager", () => {
 
 		await triggerShowPreview();
 
-		assert.equal(registerProvider.calledOnce, true);
+		assert.equal(captured.registerProvider.calledOnce, true);
 		assert.equal(createWebviewPanel.called, false);
 		assert.equal(spawn.calls.length, 1);
 		assert.equal(executeCommand.calledWithExactly("sidebarWidgetPreview.focus"), true);
+	});
+
+	it("resolves sidebar view with unavailable/Retry UI on startup failure and recovers on Retry click", async () => {
+		const spawn = ChildProcessSpawnStub.flutterWidgetPreview({ manual: true });
+		const showWarningMessage = sb.stub(vs.window, "showWarningMessage").resolves(undefined);
+		const captured = captureSidebarProvider();
+		sb.stub(vs.commands, "executeCommand").resolves();
+		createManager({ location: "sidebar" });
+
+		const provider = captured.provider;
+		assert.ok(provider);
+		const sidebar = createFakeSidebarView();
+		const resolvePromise = provider.resolveWebviewView(sidebar.view, { state: undefined }, fakeCancellationToken);
+
+		await waitForResult(() => spawn.processes.length === 1, "Expected Widget Preview server to spawn");
+		spawn.processes[0].emit("exit", 65, null);
+		spawn.processes[0].emit("close", 65, null);
+		await resolvePromise;
+
+		assert.equal(showWarningMessage.calledOnce, true);
+		assert.ok(sidebar.html.includes("Flutter Widget Preview Unavailable"));
+		assert.ok(sidebar.html.includes("Widget Preview server process terminated"));
+		assert.ok(sidebar.html.includes('"showRetry":true'));
+
+		await sidebar.fireReceiveMessage({ command: "retry" });
+		await waitForResult(() => spawn.processes.length === 2, "Expected Retry click to spawn a new server");
+		const startingMessage = sidebar.postedMessages.find((m) =>
+			!!m && typeof m === "object" && "command" in m && m.command === "showMessage",
+		) as { message?: { title?: string; showRetry?: boolean } } | undefined;
+		assert.equal(startingMessage?.message?.title, "Starting Flutter Widget Preview…");
+		assert.equal(startingMessage?.message?.showRetry, false);
+
+		emitWidgetPreviewStarted(spawn.processes[1]);
+		await waitForResult(
+			() => sidebar.postedMessages.some((m) =>
+				!!m && typeof m === "object" && "command" in m && m.command === "setUrls"
+				&& "urls" in m && !!m.urls && typeof m.urls === "object" && "viewUrl" in m.urls
+				&& m.urls.viewUrl === "http://127.0.0.1:9123/",
+			),
+			"Expected sidebar to receive live setUrls update after Retry",
+		);
+	});
+
+	it("shows unavailable/Retry UI without auto-retrying when eager sidebar startup fails before reveal", async () => {
+		const spawn = ChildProcessSpawnStub.flutterWidgetPreview({ manual: true });
+		const showWarningMessage = sb.stub(vs.window, "showWarningMessage").resolves(undefined);
+		const captured = captureSidebarProvider();
+		sb.stub(vs.commands, "executeCommand").resolves();
+		const { triggerShowPreview, withProgress } = createManager({ behavior: "startEagerly", location: "sidebar" });
+
+		await waitForResult(() => spawn.processes.length === 1, "Expected eager Widget Preview server to spawn");
+		spawn.processes[0].emit("exit", 65, null);
+		spawn.processes[0].emit("close", 65, null);
+		await waitForResult(() => showWarningMessage.calledOnce, "Expected startup failure warning");
+
+		const provider = captured.provider;
+		assert.ok(provider);
+		const sidebar = createFakeSidebarView();
+		await provider.resolveWebviewView(sidebar.view, { state: undefined }, fakeCancellationToken);
+
+		assert.equal(spawn.calls.length, 1);
+		assert.equal(withProgress.called, false);
+		assert.ok(sidebar.html.includes("Flutter Widget Preview Unavailable"));
+		assert.ok(sidebar.html.includes('"showRetry":true'));
+
+		const retryShow = triggerShowPreview();
+		await waitForResult(() => spawn.processes.length === 2, "Expected showWidgetPreview to retry failed eager startup");
+		emitWidgetPreviewStarted(spawn.processes[1]);
+		await retryShow;
+
+		await waitForResult(
+			() => sidebar.postedMessages.some((m) =>
+				!!m && typeof m === "object" && "command" in m && m.command === "setUrls",
+			),
+			"Expected sidebar to receive live setUrls update after showWidgetPreview retry",
+		);
+	});
+
+	it("skips showing progress when revealing sidebar after eager startup has already succeeded", async () => {
+		const spawn = ChildProcessSpawnStub.flutterWidgetPreview({ manual: true });
+		const captured = captureSidebarProvider();
+		sb.stub(vs.commands, "executeCommand").resolves();
+		const { withProgress } = createManager({ behavior: "startEagerly", location: "sidebar" });
+
+		await waitForResult(() => spawn.processes.length === 1, "Expected eager Widget Preview server to spawn");
+		emitWidgetPreviewStarted(spawn.processes[0]);
+
+		const provider = captured.provider;
+		assert.ok(provider);
+		const sidebar = createFakeSidebarView();
+		await provider.resolveWebviewView(sidebar.view, { state: undefined }, fakeCancellationToken);
+
+		assert.equal(withProgress.called, false);
+		assert.ok(sidebar.html.includes("http://127.0.0.1:9123/"));
 	});
 });

@@ -1,10 +1,10 @@
 import * as vs from "vscode";
 import { FLUTTER_WIDGET_PREVIEW_SUPPORTED_CONTEXT } from "../../../../../../src/shared/constants.contexts";
 import { IAmDisposable, Logger } from "../../../../../../src/shared/interfaces";
-import { disposeAll, PromiseCompleter } from "../../../../../../src/shared/utils";
+import { disposeAll, errorMessage } from "../../../../../../src/shared/utils";
 import { FlutterWidgetPreviewServer } from "../../flutter/widget_preview_server";
 import { exposeWebViewUrls, WebViewUrls } from "../../views/shared";
-import { WidgetPreviewEmbeddedView, WidgetPreviewSidebarView, WidgetPreviewView } from "./webviews";
+import { WidgetPreviewEmbeddedView, WidgetPreviewSidebarView } from "./webviews";
 
 /**
  * Manages Flutter Widget Preview functionality.
@@ -12,10 +12,11 @@ import { WidgetPreviewEmbeddedView, WidgetPreviewSidebarView, WidgetPreviewView 
 export class FlutterWidgetPreviewManager implements IAmDisposable {
 	private readonly disposables: IAmDisposable[] = [];
 	private server: FlutterWidgetPreviewServer | undefined;
-	private serverCompleter = new PromiseCompleter<FlutterWidgetPreviewServer>();
-	private view?: WidgetPreviewView;
-	private setUpPreviewPromise: Promise<void> | undefined;
+	private previewUrlsPromise: Promise<WebViewUrls | undefined> | undefined;
+	private sidebarView: WidgetPreviewSidebarView | undefined;
+	private embeddedView: WidgetPreviewEmbeddedView | undefined;
 	private hasShownProgress = false;
+	private hasFailedStartup = false;
 	private isDisposed = false;
 
 	constructor(
@@ -34,73 +35,73 @@ export class FlutterWidgetPreviewManager implements IAmDisposable {
 		// the visibility of commands).
 		void vs.commands.executeCommand("setContext", FLUTTER_WIDGET_PREVIEW_SUPPORTED_CONTEXT, true);
 
-		// If using the sidebar, set up the view immediately so it can be visible before running any
-		// command.
-		if (this.location === "sidebar")
-			void this.setUpPreview();
+		// If using the sidebar, pre-register the view immediately so it can be visible before
+		// running any command and can surface startup failures with a Retry action.
+		if (this.location === "sidebar") {
+			const sidebarView = new WidgetPreviewSidebarView(() => this.showProgressIfRequired());
+			this.sidebarView = sidebarView;
+			this.disposables.push(sidebarView);
+			this.disposables.push(sidebarView.onDidResolve(() => {
+				// Avoid auto-retrying an eager startup failure when the user first reveals the
+				// sidebar; wait for an explicit Retry click or flutter.showWidgetPreview instead.
+				if (!this.hasFailedStartup)
+					this.startServer();
+			}));
+			this.disposables.push(sidebarView.onDidRetry(() => {
+				void this.retryStartup();
+			}));
+		}
 
 		if (this.behavior === "startEagerly")
 			this.startServer();
 	}
 
-	private startServer() {
+	private startServer(): void {
 		if (this.isDisposed || this.server)
 			return;
 
 		// Start the preview server.
-		this.server = new FlutterWidgetPreviewServer(
+		const server = new FlutterWidgetPreviewServer(
 			this.logger,
 			this.flutterSdkPath,
 			this.dtdUri,
 			this.devtoolsServerUri,
 			this.tempWorkingDirectory,
 		);
-		// Attach a no-op rejection handler so eager startup failures don't trigger unhandled
-		// rejections before setUpPreviewImpl() awaits server.previewUrl directly.
-		void this.server.previewUrl.catch(() => undefined);
-		this.disposables.push(this.server);
-		this.serverCompleter.resolve(this.server);
+		// Attach a no-op rejection handler so failures don't trigger unhandled rejections before
+		// resolvePreviewUrls() awaits server.previewUrl (for example while awaiting dtdUri).
+		void server.previewUrl.catch(() => undefined);
+		this.server = server;
+		this.hasFailedStartup = false;
+		const previewUrlsPromise = this.resolvePreviewUrls(server);
+		this.previewUrlsPromise = previewUrlsPromise;
+		this.sidebarView?.showMessage("Starting Flutter Widget Preview…", "Initializing the Flutter Widget Preview server…", false);
+		this.sidebarView?.setPendingUrls(previewUrlsPromise);
 	}
 
-	private async setUpPreview(): Promise<void> {
-		this.setUpPreviewPromise ??= this.setUpPreviewImpl();
+	private async retryStartup(): Promise<void> {
+		if (this.isDisposed)
+			return;
 
-		return this.setUpPreviewPromise;
+		this.startServer();
+		this.showProgressIfRequired();
+		await this.previewUrlsPromise;
 	}
 
-	private async setUpPreviewImpl(): Promise<void> {
-		let view: WidgetPreviewView | undefined;
+	/**
+	 * Resolves and exposes preview URLs for `server`, updating the sidebar and cleaning up state on failure.
+	 */
+	private async resolvePreviewUrls(server: FlutterWidgetPreviewServer): Promise<WebViewUrls | undefined> {
 		try {
-			const completer = new PromiseCompleter<WebViewUrls>();
-			const pageTitle = "Flutter Widget Preview";
-
-			view = this.view = this.location === "sidebar"
-				? new WidgetPreviewSidebarView(() => this.showProgressIfRequired(), completer.promise)
-				: new WidgetPreviewEmbeddedView(this.logger, completer.promise, pageTitle);
-			view.onDispose(() => {
-				if (this.view === view) {
-					this.view = undefined;
-					// Clear the cached setup promise so reopening a closed embedded panel
-					// creates a new view instead of awaiting the previous setup.
-					this.setUpPreviewPromise = undefined;
-				}
-			});
-
-			if (view instanceof WidgetPreviewSidebarView) {
-				view.onDidResolve(() => this.startServer());
-			}
-
-			const server = await this.serverCompleter.promise;
-			if (this.isDisposed || this.view !== view)
-				return;
-
 			const dtdUri = await this.dtdUri;
-			if (this.isDisposed || this.view !== view)
-				return;
+			if (this.isDisposed || this.server !== server)
+				return undefined;
 
 			const previewUrl = await server.previewUrl;
-			if (!previewUrl || this.isDisposed || this.view !== view)
-				return;
+			if (this.isDisposed || this.server !== server)
+				return undefined;
+			if (!previewUrl)
+				throw new Error("Widget Preview server stopped before providing a URL.");
 
 			const previewUrls: WebViewUrls = {
 				viewUrl: previewUrl,
@@ -108,26 +109,32 @@ export class FlutterWidgetPreviewManager implements IAmDisposable {
 			};
 
 			const exposedUrls = await exposeWebViewUrls(previewUrls, this.logger);
-			if (this.isDisposed || this.view !== view)
-				return;
+			if (this.isDisposed || this.server !== server)
+				return undefined;
 
-			completer.resolve(exposedUrls);
+			this.sidebarView?.setUrls(exposedUrls);
+			return exposedUrls;
 		} catch (e) {
-			if (this.isDisposed || (view && this.view !== view))
-				return;
+			if (this.isDisposed || this.server !== server)
+				return undefined;
 
-			if (!this.view)
-				this.setUpPreviewPromise = undefined;
+			this.hasFailedStartup = true;
+			this.hasShownProgress = false;
+			this.server = undefined;
+			this.previewUrlsPromise = undefined;
+			void server.dispose();
 
 			const message = `Flutter Widget Preview: ${String(e)}`;
 			this.logger.error(message);
-			vs.window.showWarningMessage(message);
+			void vs.window.showWarningMessage(message);
+			this.sidebarView?.showMessage("Flutter Widget Preview Unavailable", `Failed to start Flutter Widget Preview: ${errorMessage(e)}`, true);
+			return undefined;
 		}
 	}
 
-	public showProgressIfRequired() {
+	public showProgressIfRequired(): void {
 		const server = this.server;
-		if (this.isDisposed || this.hasShownProgress || !server)
+		if (this.isDisposed || this.hasShownProgress || !server || server.hasPreviewUrlCompleted)
 			return;
 
 		this.hasShownProgress = true;
@@ -138,7 +145,7 @@ export class FlutterWidgetPreviewManager implements IAmDisposable {
 				cancellable: false,
 			},
 			() => server.previewUrl.catch(() => undefined),
-		);
+		).then(undefined, () => undefined);
 	}
 
 	public async showPreview(): Promise<void> {
@@ -147,17 +154,45 @@ export class FlutterWidgetPreviewManager implements IAmDisposable {
 
 		this.startServer();
 		this.showProgressIfRequired();
-		await this.setUpPreview();
-		if (this.isDisposed)
+
+		if (this.location === "sidebar") {
+			this.sidebarView?.show();
+			await this.previewUrlsPromise;
+			return;
+		}
+
+		const previewUrlsPromise = this.previewUrlsPromise;
+		if (!previewUrlsPromise)
 			return;
 
-		this.view?.show();
+		const exposedUrls = await previewUrlsPromise;
+		if (this.isDisposed || !exposedUrls)
+			return;
+
+		// Defer creating the embedded tab until startup succeeds (matching DevTools) so failures
+		// never leave a blank panel open.
+		if (!this.embeddedView) {
+			const view = new WidgetPreviewEmbeddedView(this.logger, Promise.resolve(exposedUrls), "Flutter Widget Preview");
+			this.embeddedView = view;
+			view.onDispose(() => {
+				if (this.embeddedView === view)
+					this.embeddedView = undefined;
+			});
+		}
+
+		this.embeddedView.show();
 	}
 
 	public dispose(): void {
 		this.isDisposed = true;
-		this.view?.dispose();
-		this.view = undefined;
+		const server = this.server;
+		this.server = undefined;
+		this.previewUrlsPromise = undefined;
+		const embeddedView = this.embeddedView;
+		this.embeddedView = undefined;
+		this.sidebarView = undefined;
+		void server?.dispose();
+		embeddedView?.dispose();
 		disposeAll(this.disposables);
 	}
 }
