@@ -23,7 +23,7 @@ describe("test name filter hint", () => {
 		return (await factory.createDebugAdapterTracker(session)) ?? undefined;
 	}
 
-	function createOutputEvent(category: string, output: string): DebugProtocol.OutputEvent {
+	function createOutputEvent(category: string | undefined, output: string): DebugProtocol.OutputEvent {
 		return {
 			body: { category, output },
 			event: "output",
@@ -51,43 +51,43 @@ describe("test name filter hint", () => {
 		const selectionWithPos = [{ isGroup: false, name: "suite name works", position: { character: 6, line: 8 } }];
 		const selectionWithoutPos = [{ isGroup: false, name: "suite name works", position: undefined }];
 
-		it("sets hasGeneratedTestNameFilter when generating --name", () => {
+		it("sets hasComputedTestNameFilter when generating --name", () => {
 			const execInfo = getTestExecutionInfo(programPath, selectionWithPos, false);
-			assert.equal(execInfo.usesGeneratedTestNameFilter, true);
+			assert.equal(execInfo.hasComputedTestNameFilter, true);
 
 			const launchConfig = getLaunchConfig(true, false, false, programPath, selectionWithPos, false, true, undefined, testCapabilities);
-			assert.equal(launchConfig.hasGeneratedTestNameFilter, true);
+			assert.equal(launchConfig.hasComputedTestNameFilter, true);
 		});
 
-		it("sets hasGeneratedTestNameFilter when line mode falls back to --name due to missing position", () => {
+		it("sets hasComputedTestNameFilter when line mode falls back to --name due to missing position", () => {
 			const execInfo = getTestExecutionInfo(programPath, selectionWithoutPos, true);
-			assert.equal(execInfo.usesGeneratedTestNameFilter, true);
+			assert.equal(execInfo.hasComputedTestNameFilter, true);
 
 			const launchConfig = getLaunchConfig(true, false, false, programPath, selectionWithoutPos, true, true, undefined, testCapabilities);
-			assert.equal(launchConfig.hasGeneratedTestNameFilter, true);
+			assert.equal(launchConfig.hasComputedTestNameFilter, true);
 		});
 
-		it("leaves hasGeneratedTestNameFilter undefined when running by line", () => {
+		it("leaves hasComputedTestNameFilter undefined when running by line", () => {
 			const execInfo = getTestExecutionInfo(programPath, selectionWithPos, true);
-			assert.equal(execInfo.usesGeneratedTestNameFilter, false);
+			assert.equal(execInfo.hasComputedTestNameFilter, false);
 
-			const launchConfig = getLaunchConfig(true, false, false, programPath, selectionWithPos, true, true, { hasGeneratedTestNameFilter: true }, testCapabilities);
-			assert.equal(launchConfig.hasGeneratedTestNameFilter, undefined);
+			const launchConfig = getLaunchConfig(true, false, false, programPath, selectionWithPos, true, true, { hasComputedTestNameFilter: true }, testCapabilities);
+			assert.equal(launchConfig.hasComputedTestNameFilter, undefined);
 		});
 
-		it("leaves hasGeneratedTestNameFilter undefined for whole-suite runs and empty selections", () => {
+		it("leaves hasComputedTestNameFilter undefined for whole-suite runs and empty selections", () => {
 			const emptyExecInfo = getTestExecutionInfo(programPath, [], false);
-			assert.equal(emptyExecInfo.usesGeneratedTestNameFilter, false);
+			assert.equal(emptyExecInfo.hasComputedTestNameFilter, false);
 
-			const wholeSuiteConfig = getLaunchConfig(true, false, false, programPath, undefined, false, false, { hasGeneratedTestNameFilter: true }, testCapabilities);
-			assert.equal(wholeSuiteConfig.hasGeneratedTestNameFilter, undefined);
+			const wholeSuiteConfig = getLaunchConfig(true, false, false, programPath, undefined, false, false, { hasComputedTestNameFilter: true }, testCapabilities);
+			assert.equal(wholeSuiteConfig.hasComputedTestNameFilter, undefined);
 		});
 	});
 
 	describe("tracker", () => {
-		it("returns undefined when hasGeneratedTestNameFilter is absent or false", async () => {
+		it("returns undefined when hasComputedTestNameFilter is absent or false", async () => {
 			assert.equal(await createTracker({}), undefined);
-			assert.equal(await createTracker({ hasGeneratedTestNameFilter: false }), undefined);
+			assert.equal(await createTracker({ hasComputedTestNameFilter: false }), undefined);
 		});
 
 		it("appends hint to stderr and forwards to active TestRun", async () => {
@@ -101,35 +101,36 @@ describe("test name filter hint", () => {
 				run.end();
 			});
 
-			const tracker = await createTracker({ dartCodeDebugSessionID: sessionID, hasGeneratedTestNameFilter: true });
+			const tracker = await createTracker({ dartCodeDebugSessionID: sessionID, hasComputedTestNameFilter: true });
 			assert.ok(tracker);
 
 			const event = createOutputEvent("stderr", 'No tests match regular expression "^suite name works( \\(variant: .*\\))?$".\n');
 			tracker.onDidSendMessage?.(event);
 
-			assert.ok(event.body.output.includes('No tests match regular expression "^suite name works( \\(variant: .*\\))?$".\nHint: '));
-			assert.ok(event.body.output.includes('"dart.testInvocationMode": "line"'));
+			assert.ok(event.body.output.includes('No tests match regular expression "^suite name works( \\(variant: .*\\))?$".\n'));
+			assert.ok(event.body.output.includes("bare variable"));
+			assert.ok(event.body.output.includes("group('$name', ...)"));
 
 			assert.equal(appendOutputSpy.callCount, 1);
 			const forwardedOutput = String(appendOutputSpy.firstCall.args[0]);
 			assert.ok(forwardedOutput.includes('No tests match regular expression "^suite name works( \\(variant: .*\\))?$".'));
-			assert.ok(forwardedOutput.includes("Hint: "));
+			assert.ok(forwardedOutput.includes("group('$name', ...)"));
 			assert.equal(appendOutputSpy.firstCall.args[2], undefined);
 		});
 
 		it("still appends hint after synthetic loading testStart", async () => {
-			const tracker = await createTracker({ hasGeneratedTestNameFilter: true });
+			const tracker = await createTracker({ hasComputedTestNameFilter: true });
 			assert.ok(tracker);
 
 			tracker.onDidSendMessage?.(createTestStartEvent("loading test/foo_test.dart", []));
 			const event = createOutputEvent("stderr", 'No tests match regular expression "^foo$".\n');
 			tracker.onDidSendMessage?.(event);
 
-			assert.ok(event.body.output.includes("Hint: "));
+			assert.ok(event.body.output.includes("group('$name', ...)"));
 		});
 
 		it("suppresses hint after a non-loading testStart notification", async () => {
-			const tracker = await createTracker({ hasGeneratedTestNameFilter: true });
+			const tracker = await createTracker({ hasComputedTestNameFilter: true });
 			assert.ok(tracker);
 
 			tracker.onDidSendMessage?.(createTestStartEvent("real test", [2]));
@@ -141,7 +142,7 @@ describe("test name filter hint", () => {
 		});
 
 		it("handles error split across multiple stderr chunks", async () => {
-			const tracker = await createTracker({ hasGeneratedTestNameFilter: true });
+			const tracker = await createTracker({ hasComputedTestNameFilter: true });
 			assert.ok(tracker);
 
 			const chunk1 = createOutputEvent("stderr", "Warning before\nNo tests match ");
@@ -154,27 +155,28 @@ describe("test name filter hint", () => {
 
 			assert.equal(chunk1.body.output, "Warning before\nNo tests match ");
 			assert.equal(chunk2.body.output, 'regular expression "^suite ');
-			assert.ok(chunk3.body.output.startsWith('name works$".\nHint: '));
+			assert.ok(chunk3.body.output.startsWith('name works$".\nThis can happen'));
 			assert.ok(chunk3.body.output.endsWith("\n"));
 		});
 
-		it("handles stderr without trailing newline before console exit output", async () => {
-			const tracker = await createTracker({ hasGeneratedTestNameFilter: true });
+		it("ignores non-event messages, non-testStart notifications, and non-stderr output", async () => {
+			const tracker = await createTracker({ hasComputedTestNameFilter: true });
 			assert.ok(tracker);
 
-			const stderrEvent = createOutputEvent("stderr", 'No tests match regular expression "^suite name works$".');
-			const consoleEvent = createOutputEvent("console", "Exited (79).\n");
+			tracker.onDidSendMessage?.({ command: "launch", request_seq: 1, seq: 1, success: true, type: "response" }); // eslint-disable-line camelcase
+			tracker.onDidSendMessage?.({ body: { suite: { id: 0, path: "test/a_test.dart" }, time: 0, type: "suite" }, event: "dart.testNotification", seq: 2, type: "event" });
 
-			tracker.onDidSendMessage?.(stderrEvent);
+			const stdoutEvent = createOutputEvent("stdout", 'No tests match regular expression "^foo$".\n');
+			const consoleEvent = createOutputEvent(undefined, "Exited (79).\n");
+			tracker.onDidSendMessage?.(stdoutEvent);
 			tracker.onDidSendMessage?.(consoleEvent);
 
-			assert.equal(stderrEvent.body.output, 'No tests match regular expression "^suite name works$".');
-			assert.ok(consoleEvent.body.output.startsWith("Hint: "));
-			assert.ok(consoleEvent.body.output.endsWith("\nExited (79).\n"));
+			assert.equal(stdoutEvent.body.output, 'No tests match regular expression "^foo$".\n');
+			assert.equal(consoleEvent.body.output, "Exited (79).\n");
 		});
 
 		it("appends hint at most once and ignores unrelated stderr", async () => {
-			const tracker = await createTracker({ hasGeneratedTestNameFilter: true });
+			const tracker = await createTracker({ hasComputedTestNameFilter: true });
 			assert.ok(tracker);
 
 			const unrelated = createOutputEvent("stderr", "Some unrelated warning\n");
@@ -186,7 +188,7 @@ describe("test name filter hint", () => {
 			tracker.onDidSendMessage?.(firstMatch);
 			tracker.onDidSendMessage?.(secondMatch);
 
-			assert.ok(firstMatch.body.output.includes("Hint: "));
+			assert.ok(firstMatch.body.output.includes("group('$name', ...)"));
 			assert.equal(secondMatch.body.output, 'No tests match regular expression "^bar$".\n');
 		});
 	});

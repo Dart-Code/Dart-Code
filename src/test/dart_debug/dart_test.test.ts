@@ -632,7 +632,7 @@ void t() {
 		await checkRunSingleTestFromCodeLens(helloWorldTestEmptyFile, "tes^t1", "group2 test1"); // We won't build the full name because we can't see it.
 	});
 
-	it("shows a hint when a generated --name filter matches no tests", async () => {
+	it("shows a hint when a computed --name filter matches no tests", async () => {
 		// https://github.com/Dart-Code/Dart-Code/issues/6694
 		await setConfigForTest("dart", "testInvocationMode", "name");
 		const emptyTestPath = fsPath(helloWorldTestEmptyFile);
@@ -665,15 +665,14 @@ void main() {
 			helloWorldTestEmptyFile,
 			(test) => !test.isGroup && test.fullName === "suite name works",
 		);
-		assert.equal(rawConfig.hasGeneratedTestNameFilter, true);
+		assert.equal(rawConfig.hasComputedTestNameFilter, true);
 
 		const config = await getResolvedDebugConfiguration(rawConfig);
 		await dc.start();
 		await waitAllThrowIfTerminates(dc,
 			dc.configurationSequence(),
 			dc.assertOutputContains("stderr", "No tests match regular expression"),
-			dc.assertOutputContains("stderr", "Hint:"),
-			dc.assertOutputContains("stderr", "dart.testInvocationMode"),
+			dc.assertOutputContains("stderr", "group('$name', ...)"),
 			dc.waitForEvent("terminated"),
 			dc.launch(config),
 		);

@@ -9,17 +9,17 @@ import { escapeRegExp } from "../utils";
 import { fsPath, getRandomInt } from "./fs";
 import { TestOutlineInfo } from "./outline";
 
-export function getLaunchConfig(noDebug: boolean, includeCoverage: boolean, isFlutter: boolean, programPath: string, testSelection: TestSelection[] | undefined, shouldRunTestByLine: boolean, runSkippedTests: boolean | undefined, template: Record<string, unknown> | undefined, dartTestCapabilities: DartTestCapabilities | undefined, workspacePackageNames?: string[]): { program: string } & BasicDebugConfiguration & { hasGeneratedTestNameFilter?: boolean } {
+export function getLaunchConfig(noDebug: boolean, includeCoverage: boolean, isFlutter: boolean, programPath: string, testSelection: TestSelection[] | undefined, shouldRunTestByLine: boolean, runSkippedTests: boolean | undefined, template: Record<string, unknown> | undefined, dartTestCapabilities: DartTestCapabilities | undefined, workspacePackageNames?: string[]): { program: string } & BasicDebugConfiguration & { hasComputedTestNameFilter?: boolean } {
 	let programString = programPath;
 	let toolArgs: string[] = [];
-	let hasGeneratedTestNameFilter: boolean | undefined;
+	let hasComputedTestNameFilter: boolean | undefined;
 	if (template?.toolArgs)
 		toolArgs = toolArgs.concat(template?.toolArgs as []);
 	if (testSelection) {
 		const execInfo = getTestExecutionInfo(programString, testSelection, shouldRunTestByLine);
 		programString = getProgramString(execInfo.programUri);
 		toolArgs.push(...execInfo.args);
-		hasGeneratedTestNameFilter = execInfo.usesGeneratedTestNameFilter || undefined;
+		hasComputedTestNameFilter = execInfo.hasComputedTestNameFilter || undefined;
 	}
 	if (runSkippedTests)
 		toolArgs.push("--run-skipped");
@@ -56,7 +56,7 @@ export function getLaunchConfig(noDebug: boolean, includeCoverage: boolean, isFl
 		{
 			args: template?.args,
 			expectSingleTest: testSelection?.length === 1 && !testSelection[0].name.includes("$") && !testSelection[0].isGroup,
-			hasGeneratedTestNameFilter,
+			hasComputedTestNameFilter,
 			program: programString,
 			toolArgs,
 		},
@@ -120,19 +120,19 @@ export function makeRegexForTests(names: TestSelection[]) {
 	return regexSegments.join("|");
 }
 
-export function getTestExecutionInfo(programPath: string, tests: TestSelection[], shouldRunTestByLine: boolean): { programUri: URI, args: string[], usesGeneratedTestNameFilter: boolean } {
+export function getTestExecutionInfo(programPath: string, tests: TestSelection[], shouldRunTestByLine: boolean): { programUri: URI, args: string[], hasComputedTestNameFilter: boolean } {
 	if (shouldRunTestByLine && tests.length && tests.every((test) => test.position)) {
 		return {
 			// VS Code lines are 0-based, but Dart is 1-based.
 			args: tests.slice(1).map(((test) => `${programPath}?line=${test.position!.line + 1}`)),
+			hasComputedTestNameFilter: false,
 			programUri: URI.file(programPath).with({ query: `?line=${tests[0].position!.line + 1}` }),
-			usesGeneratedTestNameFilter: false,
 		};
 	}
 	return {
 		args: ["--name", makeRegexForTests(tests)],
+		hasComputedTestNameFilter: tests.length > 0,
 		programUri: URI.file(programPath),
-		usesGeneratedTestNameFilter: tests.length > 0,
 	};
 }
 

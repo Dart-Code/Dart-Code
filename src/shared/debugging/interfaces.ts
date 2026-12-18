@@ -57,11 +57,11 @@ export interface DartVsCodeLaunchArgs extends DartLaunchArgs {
 	 */
 	additionalTestPaths?: string[];
 	/**
-	 * Internal-only flag set by `getLaunchConfig()` when Dart-Code generated a `--name`
-	 * test filter, so `DartDebugTestNameFilterHintFactory` can append a hint if no tests match.
+	 * Internal-only flag set by `getLaunchConfig()` when Dart-Code computed a `--name`
+	 * test filter, so `DartDebugTestNameFilterHintFactory` can append a message if no tests match.
 	 * Preserved on `LastTestDebugSession` for reruns and ignored by debug adapters.
 	 */
-	hasGeneratedTestNameFilter?: boolean;
+	hasComputedTestNameFilter?: boolean;
 	projectRootPath?: string;
 	deviceId?: string;
 	deviceName?: string;
