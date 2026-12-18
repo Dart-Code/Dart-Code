@@ -1,4 +1,4 @@
-import { commands, env, ExtensionContext, TabInputText, TextEditor, Uri, window, workspace } from "vscode";
+import { commands, env, ExtensionContext, LanguageStatusItem, TabInputText, TextEditor, Uri, window, workspace } from "vscode";
 import { DartCapabilities } from "../../../../../src/shared/capabilities/dart";
 import { CommandSource, ExtensionRestartReason, restartReasonManual } from "../../../../../src/shared/constants";
 import { DTD_AVAILABLE } from "../../../../../src/shared/constants.contexts";
@@ -22,18 +22,19 @@ import { promptToReloadExtension } from "../utils";
 import { getToolEnv } from "../utils/processes";
 
 export class VsCodeDartToolingDaemon extends DartToolingDaemon {
-	private readonly statusBarItem = getLanguageStatusItem("dart.toolingDaemon", ANALYSIS_FILTERS);
+	private readonly statusBarItem: Omit<LanguageStatusItem, "dispose"> | undefined;
 	private readonly editorServices: EditorServices;
 	private sendActiveLocationDebounceTimer: NodeJS.Timeout | undefined;
 	public debugCommandsCompleter = new PromiseCompleter<DebugCommands>();
 
 	constructor(
-		context: ExtensionContext,
+		context: Pick<ExtensionContext, "subscriptions">,
 		logger: Logger,
 		sdks: DartSdks,
 		dartCapabilities: DartCapabilities,
 		workingDirectory: string | undefined,
 		deviceManager: FlutterDeviceManager | undefined,
+		private readonly registerGlobalUi = true,
 	) {
 		const additionalArgs = config.toolingDaemonAdditionalArgs;
 		super(
@@ -54,7 +55,10 @@ export class VsCodeDartToolingDaemon extends DartToolingDaemon {
 		this.editorServices = new EditorServices(this, deviceManager);
 		this.disposables.push(this.editorServices);
 
-		this.setUpStatusBarAndCommand();
+		if (this.registerGlobalUi) {
+			this.statusBarItem = getLanguageStatusItem("dart.toolingDaemon", ANALYSIS_FILTERS);
+			this.setUpStatusBarAndCommand(this.statusBarItem);
+		}
 
 		// Subscribe to event + send current/initial folders.
 		this.disposables.push(workspace.onDidChangeWorkspaceFolders(() => this.sendWorkspaceRootsToDaemon()));
@@ -74,13 +78,16 @@ export class VsCodeDartToolingDaemon extends DartToolingDaemon {
 		// Register services that we support. Failures during shutdown (when the
 		// connection is gone and pending requests are rejected) are expected and
 		// shouldn't produce error logging.
-		void this.connected.then(() => this.registerServices()).catch((e) => {
+		void this.connected.then((connectionInfo) => {
+			if (connectionInfo && !this.isShuttingDown)
+				return this.registerServices();
+		}).catch((e) => {
 			if (!this.isShuttingDown)
 				logger.error(e);
 		});
 	}
 
-	private setUpStatusBarAndCommand() {
+	private setUpStatusBarAndCommand(statusBarItem: Omit<LanguageStatusItem, "dispose">) {
 		const copyUriCommand = {
 			command: "dart.copyDtdUri",
 			title: "copy uri",
@@ -90,12 +97,10 @@ export class VsCodeDartToolingDaemon extends DartToolingDaemon {
 		this.disposables.push(commands.registerCommand("dart.copyDtdUri", async () => {
 			await env.clipboard.writeText((await this.dtdUri) ?? "<dtd not available>");
 
-			const statusBarItem = this.statusBarItem;
 			statusBarItem.command = { ...copyUriCommand, title: "copied!" };
 			setTimeout(() => statusBarItem.command = copyUriCommand, 1000);
 		}));
 
-		const statusBarItem = this.statusBarItem;
 		statusBarItem.name = "Dart Tooling Daemon";
 		statusBarItem.text = "Dart Tooling Daemon Starting…";
 		void this.connected.then((connectionInfo) => {
@@ -108,12 +113,20 @@ export class VsCodeDartToolingDaemon extends DartToolingDaemon {
 	}
 
 	private async registerServices() {
-		if (this.isShuttingDown)
+		if (!this.hasOpenSocket || this.isShuttingDown)
 			return;
 
 		await Promise.all([
 			this.editorServices.register(),
 		]);
+	}
+
+	/**
+	 * Registers `Editor` services with DTD. Exposed for test harnesses so tests
+	 * do not need to access private fields.
+	 */
+	public registerEditorServicesForTest(): Promise<void> {
+		return this.editorServices.register();
 	}
 
 	protected async handleOpen() {
@@ -140,7 +153,7 @@ export class VsCodeDartToolingDaemon extends DartToolingDaemon {
 		// before this code ever runs, but the sequence of setup in extension.ts means we don't
 		// have a reference for it when this class is constructed.
 		const debugCommands = await this.debugCommandsCompleter.promise;
-		if (this.isShuttingDown)
+		if (!this.hasOpenSocket || this.isShuttingDown)
 			return;
 
 		// Handle when VM Service URIs become available (this is not the same as a debug session starting
@@ -176,7 +189,7 @@ export class VsCodeDartToolingDaemon extends DartToolingDaemon {
 		// `await this.connected` resolves to the initial connection object even
 		// if the socket has since closed, so check the live connection instead.
 		await this.connected;
-		if (!this.connection || this.isShuttingDown)
+		if (!this.hasOpenSocket || !this.connection || this.isShuttingDown)
 			return;
 
 		const secret = this.connection.dtdSecret;
@@ -188,7 +201,7 @@ export class VsCodeDartToolingDaemon extends DartToolingDaemon {
 				this.logger.error(`Failed to expose VM Service URI ${vmServiceUri}: ${String(e)}`);
 			return;
 		}
-		if (this.isShuttingDown)
+		if (!this.hasOpenSocket || this.isShuttingDown)
 			return;
 		if (vmServiceUri === exposedUri)
 			exposedUri = undefined;
@@ -202,7 +215,7 @@ export class VsCodeDartToolingDaemon extends DartToolingDaemon {
 
 	protected async unregisterVmService(vmServiceUri: string): Promise<void> {
 		await this.connected;
-		if (!this.connection || this.isShuttingDown)
+		if (!this.hasOpenSocket || !this.connection || this.isShuttingDown)
 			return;
 
 		const secret = this.connection.dtdSecret;
@@ -212,15 +225,24 @@ export class VsCodeDartToolingDaemon extends DartToolingDaemon {
 		});
 	}
 
+	protected handleWebSocketClose() {
+		// Once the WebSocket closes, this daemon instance never reconnects, so
+		// tear down EditorServices immediately to avoid sending events on a dead socket.
+		this.clearSendActiveLocationDebounceTimer();
+		this.editorServices.dispose();
+		super.handleWebSocketClose();
+	}
+
 	protected handleProcessExit(codes: ProcessExitCodes) {
 		// If we failed to start up, overwrite the "Starting..." label and provide a restart option.
-		const statusBarItem = this.statusBarItem;
-		statusBarItem.text = "Dart Tooling Daemon Terminated";
-		statusBarItem.command = {
-			arguments: [ExtensionRestartReason.ToolingDaemonStatusBar],
-			command: "_dart.reloadExtension",
-			title: "restart",
-		};
+		if (this.statusBarItem) {
+			this.statusBarItem.text = "Dart Tooling Daemon Terminated";
+			this.statusBarItem.command = {
+				arguments: [ExtensionRestartReason.ToolingDaemonStatusBar],
+				command: "_dart.reloadExtension",
+				title: "restart",
+			};
+		}
 		super.handleProcessExit(codes);
 	}
 
@@ -296,12 +318,17 @@ export class VsCodeDartToolingDaemon extends DartToolingDaemon {
 		};
 	}
 
-	public dispose() {
+	private clearSendActiveLocationDebounceTimer() {
 		if (this.sendActiveLocationDebounceTimer) {
 			clearTimeout(this.sendActiveLocationDebounceTimer);
 			this.sendActiveLocationDebounceTimer = undefined;
 		}
-		void commands.executeCommand("setContext", DTD_AVAILABLE, false);
+	}
+
+	public dispose() {
+		this.clearSendActiveLocationDebounceTimer();
+		if (this.registerGlobalUi)
+			void commands.executeCommand("setContext", DTD_AVAILABLE, false);
 		super.dispose();
 	}
 }
@@ -323,39 +350,6 @@ class EditorServices implements IAmDisposable {
 	async register(): Promise<void> {
 		if (this.disposed)
 			return;
-
-		if (this.deviceManager) {
-			this.disposables.push(this.deviceManager.onDeviceAdded(async (device) => {
-				const supportedTypes = await this.deviceManager?.getSupportedPlatformsForWorkspace();
-				if (this.disposed)
-					return;
-				const isSupported = (d: Device) => this.deviceManager?.isSupported(supportedTypes, d) ?? true;
-				this.daemon.sendEvent(Stream.Editor, { kind: EventKind.deviceAdded, device: this.asDtdEditorDevice(device, isSupported(device)) });
-			}, this));
-			this.disposables.push(this.deviceManager.onDeviceRemoved((deviceId) => {
-				this.daemon.sendEvent(Stream.Editor, { kind: EventKind.deviceRemoved, deviceId });
-			}, this));
-			this.disposables.push(this.deviceManager.onDeviceChanged(async (device) => {
-				const supportedTypes = await this.deviceManager?.getSupportedPlatformsForWorkspace();
-				if (this.disposed)
-					return;
-				const isSupported = (d: Device) => this.deviceManager?.isSupported(supportedTypes, d) ?? true;
-				this.daemon.sendEvent(Stream.Editor, { kind: EventKind.deviceChanged, device: this.asDtdEditorDevice(device, isSupported(device)) });
-			}, this));
-			this.disposables.push(this.deviceManager.onCurrentDeviceChanged((device) => {
-				this.daemon.sendEvent(Stream.Editor, { kind: EventKind.deviceSelected, deviceId: device?.id });
-			}, this));
-		}
-
-		this.disposables.push(debugSessionStarted((session) => {
-			this.daemon.sendEvent(Stream.Editor, { kind: EventKind.debugSessionStarted, debugSession: this.asDtdEditorDebugSession(session) });
-		}, this));
-		this.disposables.push(debugSessionStopped((session) => {
-			this.daemon.sendEvent(Stream.Editor, { kind: EventKind.debugSessionStopped, debugSessionId: session.session.id });
-		}, this));
-		this.disposables.push(debugSessionChanged((session) => {
-			this.daemon.sendEvent(Stream.Editor, { kind: EventKind.debugSessionChanged, debugSession: this.asDtdEditorDebugSession(session) });
-		}, this));
 
 		await Promise.all([
 			this.deviceManager
@@ -394,6 +388,44 @@ class EditorServices implements IAmDisposable {
 				(params: unknown) => this.openDevToolsPage(params),
 			),
 		]);
+
+		// Re-check after awaiting registration because the daemon or services may have
+		// been disposed (or the WebSocket closed) while requests were in flight.
+		if (this.disposed)
+			return;
+
+		if (this.deviceManager) {
+			this.disposables.push(this.deviceManager.onDeviceAdded(async (device) => {
+				const supportedTypes = await this.deviceManager?.getSupportedPlatformsForWorkspace();
+				if (this.disposed)
+					return;
+				const isSupported = (d: Device) => this.deviceManager?.isSupported(supportedTypes, d) ?? true;
+				this.daemon.sendEvent(Stream.Editor, { kind: EventKind.deviceAdded, device: this.asDtdEditorDevice(device, isSupported(device)) });
+			}, this));
+			this.disposables.push(this.deviceManager.onDeviceRemoved((deviceId) => {
+				this.daemon.sendEvent(Stream.Editor, { kind: EventKind.deviceRemoved, deviceId });
+			}, this));
+			this.disposables.push(this.deviceManager.onDeviceChanged(async (device) => {
+				const supportedTypes = await this.deviceManager?.getSupportedPlatformsForWorkspace();
+				if (this.disposed)
+					return;
+				const isSupported = (d: Device) => this.deviceManager?.isSupported(supportedTypes, d) ?? true;
+				this.daemon.sendEvent(Stream.Editor, { kind: EventKind.deviceChanged, device: this.asDtdEditorDevice(device, isSupported(device)) });
+			}, this));
+			this.disposables.push(this.deviceManager.onCurrentDeviceChanged((device) => {
+				this.daemon.sendEvent(Stream.Editor, { kind: EventKind.deviceSelected, deviceId: device?.id });
+			}, this));
+		}
+
+		this.disposables.push(debugSessionStarted((session) => {
+			this.daemon.sendEvent(Stream.Editor, { kind: EventKind.debugSessionStarted, debugSession: this.asDtdEditorDebugSession(session) });
+		}, this));
+		this.disposables.push(debugSessionStopped((session) => {
+			this.daemon.sendEvent(Stream.Editor, { kind: EventKind.debugSessionStopped, debugSessionId: session.session.id });
+		}, this));
+		this.disposables.push(debugSessionChanged((session) => {
+			this.daemon.sendEvent(Stream.Editor, { kind: EventKind.debugSessionChanged, debugSession: this.asDtdEditorDebugSession(session) });
+		}, this));
 	}
 
 	public dispose(): void {

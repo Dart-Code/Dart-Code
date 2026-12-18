@@ -320,6 +320,11 @@ export interface InternalExtensionApi {
 	}) => IAmDisposable & {
 		showPreview(): Promise<void>;
 	};
+	createToolingDaemonForTest?: (options?: { withDeviceManager?: boolean }) => {
+		daemon: DartToolingDaemon;
+		registerEditorServices(): Promise<void>;
+		dispose(): void;
+	};
 	ensureFlutterInitialized?: (flutterScript: string) => Promise<void>;
 	extensionApiModel?: {
 		readonly analyzer: unknown;
