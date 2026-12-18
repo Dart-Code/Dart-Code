@@ -32,6 +32,8 @@ export function refreshTempCoverageFilePath(config: { coverageFilePath?: string;
 
 	for (let i = 0; i < config.toolArgs.length; i++) {
 		const arg = config.toolArgs[i];
+		if (arg === "--")
+			break;
 		// Skip the next token when this option forwards arbitrary flags to the app or browser.
 		if (arg === "--dart-entrypoint-args" || arg === "-a" || arg === "--web-browser-flag") {
 			i++;

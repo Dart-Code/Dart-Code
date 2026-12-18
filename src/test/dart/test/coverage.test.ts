@@ -6,7 +6,7 @@ import { CoverageParser } from "../../../shared/test/coverage";
 import { fsPath } from "../../../shared/utils/fs";
 import { getLaunchConfig, refreshTempCoverageFilePath } from "../../../shared/utils/test";
 import { DartFileCoverage } from "../../../shared/vscode/coverage";
-import { activate, clearTestTree, defer, getRandomTempFolder, helloWorldFolder, helloWorldMainLibFile, helloWorldTestMainFile, privateApi, sb } from "../../helpers";
+import { activate, clearTestTree, defer, fakeCancellationToken, getRandomTempFolder, helloWorldFolder, helloWorldMainLibFile, helloWorldTestMainFile, privateApi, sb } from "../../helpers";
 
 describe("coverage", () => {
 	beforeEach("activate", () => activate());
@@ -208,6 +208,9 @@ end_of_record
 					"--coverage-path",
 					oldPath,
 					`--coverage-path=${oldPath}`,
+					"--",
+					"--coverage-path",
+					oldPath,
 				],
 			};
 
@@ -228,6 +231,9 @@ end_of_record
 				"--coverage-path",
 				newPath,
 				`--coverage-path=${newPath}`,
+				"--",
+				"--coverage-path",
+				oldPath,
 			]);
 		});
 
@@ -325,7 +331,7 @@ end_of_record
 			assert.equal(capturedCoverage.statementCoverage.total, 2);
 
 			assert.ok(capturedRun && controller.coverageProfile.loadDetailedCoverage);
-			const details = await controller.coverageProfile.loadDetailedCoverage(capturedRun, capturedCoverage, new vs.CancellationTokenSource().token);
+			const details = await controller.coverageProfile.loadDetailedCoverage(capturedRun, capturedCoverage, fakeCancellationToken);
 			assert.equal(details.length, 2);
 		});
 
