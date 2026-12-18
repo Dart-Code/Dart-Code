@@ -82,9 +82,22 @@ export class TestDiscoverer implements IAmDisposable {
 		if (isInHiddenFolder(fileOrFolderPath))
 			return true;
 
-		return this.excludedFolders
-			? [...this.excludedFolders].some((f) => isWithinPathOrEqual(fileOrFolderPath, f))
-			: false;
+		return this.isInExcludedFolders(fileOrFolderPath);
+	}
+
+	/**
+	 * Checks whether `fileOrFolderPath` matches or lies within any folder in `excludedFolders`,
+	 * using `isWithinPathOrEqual` so trailing separators and Windows path formatting differences match.
+	 */
+	private isInExcludedFolders(fileOrFolderPath: string): boolean {
+		if (!this.excludedFolders)
+			return false;
+
+		for (const folder of this.excludedFolders) {
+			if (isWithinPathOrEqual(fileOrFolderPath, folder))
+				return true;
+		}
+		return false;
 	}
 
 	/// Immediately performs suite discovery. Use [ensureSuitesDiscovered] if you want
@@ -121,7 +134,7 @@ export class TestDiscoverer implements IAmDisposable {
 					.map((item) => ({ name: item[0], type: item[1] }))
 					.filter((item) => !item.name.startsWith("."))
 					.map((item) => ({ name: item.name, type: item.type, path: path.join(fileOrDirectory, item.name) }))
-					.filter((item) => !(this.excludedFolders?.has(item.path) ?? false))
+					.filter((item) => !this.isInExcludedFolders(item.path))
 					.map((item) => this.discoverTestSuites(item.path, item.type === vs.FileType.Directory, level + 1));
 
 				await Promise.all(childPromises);

@@ -194,6 +194,26 @@ describe("isWithinPathOrEqual", () => {
 		assert.equal(isWithinPathOrEqual(fsPath(flutterEmptyFile), fsPath(flutterEmptyFile)), true);
 		assert.equal(isWithinPathOrEqual(fsPath(flutterHelloWorldMainFile), fsPath(flutterHelloWorldMainFile)), true);
 	});
+
+	it("should ignore trailing separators and differing casing", () => {
+		assert.equal(isWithinPathOrEqual("/proj/test/ignored", "/proj/test/ignored/", path.posix), true);
+		assert.equal(isWithinPathOrEqual("/proj/test/ignored", "/proj/test/ignored///", path.posix), true);
+		assert.equal(isWithinPathOrEqual("/proj/test/ignored/my_test.dart", "/proj/test/ignored/", path.posix), true);
+		assert.equal(isWithinPathOrEqual("/proj/test/ignored", "/proj/test/IGNORED/", path.posix), true);
+		assert.equal(isWithinPathOrEqual("/proj/test/ignored2", "/proj/test/ignored/", path.posix), false);
+		assert.equal(isWithinPathOrEqual("/proj/test/a", "/", path.posix), true);
+	});
+
+	it("should handle Windows separators and drive letter casing", () => {
+		assert.equal(isWithinPathOrEqual("C:\\proj\\test\\ignored", "C:/proj/test/ignored", path.win32), true);
+		assert.equal(isWithinPathOrEqual("C:\\proj\\test\\ignored", "c:\\proj\\test\\ignored", path.win32), true);
+		assert.equal(isWithinPathOrEqual("C:\\proj\\test\\ignored", "C:\\proj\\test\\ignored\\", path.win32), true);
+		assert.equal(isWithinPathOrEqual("C:\\proj\\test\\ignored", "C:\\PROJ\\Test\\Ignored", path.win32), true);
+		assert.equal(isWithinPathOrEqual("C:\\proj\\test\\ignored\\my_test.dart", "c:/proj/test/ignored/", path.win32), true);
+		assert.equal(isWithinPathOrEqual("C:\\proj\\test\\ignored2", "C:\\proj\\test\\ignored\\", path.win32), false);
+		assert.equal(isWithinPathOrEqual("C:\\proj\\test\\a", "C:\\", path.win32), true);
+		assert.equal(isWithinPathOrEqual("D:\\proj\\test\\ignored", "C:\\proj\\test\\ignored", path.win32), false);
+	});
 });
 
 describe("arrayContainsArray", () => {
