@@ -133,7 +133,12 @@ describe(`flutter run debugger`, () => {
 				assert.equal(resolvedConfig.toolArgs!.filter((a) => a === "--target-platform").length, toolArgs.includes("--target-platform") ? 1 : 0);
 			}
 
-			for (const toolArgs of [["--host-vmservice-port", "54321"], ["--host-vmservice-port=54321"]]) {
+			for (const toolArgs of [
+				["--host-vmservice-port", "54321"],
+				["--host-vmservice-port=54321"],
+				["--vm-service-port", "54321"],
+				["--vm-service-port=54321"],
+			]) {
 				const resolvedConfig = await getResolvedDebugConfiguration({
 					deviceId: flutterTestDeviceId,
 					program: fsPath(flutterHelloWorldMainFile),
@@ -175,6 +180,42 @@ describe(`flutter run debugger`, () => {
 			});
 			assert.equal(releaseModeOverrideConfig.toolArgs!.includes("--host-vmservice-port"), false);
 			assert.equal(releaseModeOverrideConfig.toolArgs!.includes("12345"), false);
+
+			const profileToolArgsConfig = await getResolvedDebugConfiguration({
+				deviceId: flutterTestDeviceId,
+				program: fsPath(flutterHelloWorldMainFile),
+				toolArgs: ["--profile"],
+				vmServicePort: 12345,
+			});
+			ensureArrayContainsArray(profileToolArgsConfig.toolArgs!, ["--host-vmservice-port", "12345"]);
+
+			const profileModeConfig = await getResolvedDebugConfiguration({
+				deviceId: flutterTestDeviceId,
+				flutterMode: "profile",
+				program: fsPath(flutterHelloWorldMainFile),
+				vmServicePort: 12345,
+			});
+			assert.ok(profileModeConfig.toolArgs!.includes("--profile"));
+			ensureArrayContainsArray(profileModeConfig.toolArgs!, ["--host-vmservice-port", "12345"]);
+
+			const releaseModeConfig = await getResolvedDebugConfiguration({
+				deviceId: flutterTestDeviceId,
+				flutterMode: "release",
+				program: fsPath(flutterHelloWorldMainFile),
+				vmServicePort: 12345,
+			});
+			assert.ok(releaseModeConfig.toolArgs!.includes("--release"));
+			assert.equal(releaseModeConfig.toolArgs!.includes("--host-vmservice-port"), false);
+			assert.equal(releaseModeConfig.toolArgs!.includes("12345"), false);
+
+			const jitReleaseModeConfig = await getResolvedDebugConfiguration({
+				deviceId: flutterTestDeviceId,
+				program: fsPath(flutterHelloWorldMainFile),
+				toolArgs: ["--jit-release"],
+				vmServicePort: 12345,
+			});
+			assert.equal(jitReleaseModeConfig.toolArgs!.includes("--host-vmservice-port"), false);
+			assert.equal(jitReleaseModeConfig.toolArgs!.includes("12345"), false);
 
 			const profileStartupConfig = await getResolvedDebugConfiguration({
 				deviceId: flutterTestDeviceId,

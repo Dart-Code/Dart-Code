@@ -784,9 +784,9 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 			if (!hasExplicitMode && (debugConfig.flutterMode === "profile" || debugConfig.flutterMode === "release"))
 				args.push(`--${debugConfig.flutterMode}`);
 
-			const isDebugMode = !this.hasArg(args, "--profile") && !this.hasArg(args, "--release") && !this.hasArg(args, "--jit-release");
-			if (isDebugMode && debugConfig.vmServicePort && isDebug)
-				this.addArgIfNotExist(args, ["--host-vmservice-port", debugConfig.vmServicePort.toString()]);
+			const isReleaseMode = this.hasArg(args, "--release") || this.hasArg(args, "--jit-release");
+			if (!isReleaseMode && debugConfig.vmServicePort && isDebug)
+				this.addArgIfNotExist(args, ["--host-vmservice-port", debugConfig.vmServicePort.toString()], ["--vm-service-port"]);
 
 			if (debugConfig.flutterPlatform && debugConfig.flutterPlatform !== "default")
 				this.addArgIfNotExist(args, ["--target-platform", debugConfig.flutterPlatform]);
