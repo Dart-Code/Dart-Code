@@ -7,7 +7,7 @@ import { ExtensionRestartReason } from "../../../shared/constants";
 import { PackageCacheData } from "../../../shared/pub/pub_add";
 import { PromiseCompleter } from "../../../shared/utils";
 import { fsPath } from "../../../shared/utils/fs";
-import { activate, createTempPubPackage, currentDoc, defer, getCodeActions, getRandomTempFolder, helloWorldExampleSubFolder, helloWorldFolder, helloWorldPubspec, privateApi, rangeOf, sb, setTestContent, tryDelete, waitForNextAnalysis, waitForResult } from "../../helpers";
+import { activate, createTempPubPackage, currentDoc, defer, getCodeActions, getRandomTempFolder, helloWorldExampleSubFolder, helloWorldFolder, helloWorldPubspec, privateApi, rangeOf, sb, setTestContent, tryDelete, waitForNextAnalysis } from "../../helpers";
 import { ChildProcessSpawnStub } from "../../mocks/child_process_spawn_stub";
 
 describe("pub add", () => {
@@ -572,7 +572,7 @@ describe("pub add", () => {
 			assert.equal(cmd.hasPendingPackageNameFetchTimeout, true);
 
 			await clock.tickAsync(0);
-			await waitForResult(() => fetchStub.calledOnce);
+			assert.equal(fetchStub.calledOnce, true);
 			assert.ok(cmd.currentFetchPromise);
 
 			cmd.dispose();
@@ -595,7 +595,7 @@ describe("pub add", () => {
 			await cmd.initialLoadPromise;
 
 			await clock.tickAsync(0);
-			await waitForResult(() => fetchStub.calledOnce);
+			assert.equal(fetchStub.calledOnce, true);
 			assert.ok(cmd.currentFetchPromise);
 
 			cmd.dispose();
@@ -635,7 +635,7 @@ describe("pub add", () => {
 			await cmd.initialLoadPromise;
 
 			await clock.tickAsync(0);
-			await waitForResult(() => writeStarted);
+			assert.equal(writeStarted, true);
 			assert.ok(cmd.currentFetchPromise);
 
 			cmd.dispose();
