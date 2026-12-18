@@ -288,7 +288,6 @@ export class TestCommands implements IAmDisposable {
 		const subs: IAmDisposable[] = [];
 		try {
 			const launchConfiguration = {
-				suppressPrompts,
 				...getLaunchConfig(
 					!debug,
 					!!includeCoverage,
@@ -301,6 +300,7 @@ export class TestCommands implements IAmDisposable {
 					dartTestCapabilities,
 					workspacePackageNames,
 				),
+				...(suppressPrompts ? { suppressPromptsForBatch: true } : undefined),
 				name: (launchTemplate?.name as string | undefined) ?? `${path.basename(programPath)} tests`,
 			};
 

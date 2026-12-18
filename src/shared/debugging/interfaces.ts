@@ -63,6 +63,17 @@ export interface DartVsCodeLaunchArgs extends DartLaunchArgs {
 	enableAsserts?: boolean;
 	flutterMode?: "debug" | "profile" | "release";
 	flutterPlatform?: "default" | "android-arm" | "android-arm64" | "android-x86" | "android-x64";
+	suppressPrompts?: boolean;
+	/**
+	 * Internal-only flag set for multi-suite Test Explorer launches so device and
+	 * error prompts are suppressed during the batch run without disabling prompts
+	 * on subsequent manual reruns (while still letting an explicit `suppressPrompts`
+	 * value take precedence).
+	 *
+	 * Stripped from both the rerun snapshot and the resolved debug configuration
+	 * before launching the debug adapter.
+	 */
+	suppressPromptsForBatch?: boolean;
 }
 
 export interface BasicDebugConfiguration {

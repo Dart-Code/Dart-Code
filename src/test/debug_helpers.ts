@@ -2,7 +2,7 @@ import { DebugProtocol } from "@vscode/debugprotocol";
 import { strict as assert } from "assert";
 import * as fs from "fs";
 import * as path from "path";
-import { CancellationToken, commands, debug, DebugAdapterExecutable, DebugAdapterTrackerFactory, DebugConfiguration, DebugSession, TestItem, TestRunRequest, Uri, window, workspace } from "vscode";
+import { CancellationToken, commands, debug, DebugAdapterExecutable, DebugAdapterTrackerFactory, DebugConfiguration, DebugSession, TestItem, TestRunRequest, Uri, window, workspace, WorkspaceFolder } from "vscode";
 import { vmServiceListeningBannerPattern } from "../../extensions/dart/src/debug/constants";
 import { dartVMPath, flutterPath, isWin } from "../shared/constants";
 import { DartVsCodeLaunchArgs } from "../shared/debugging/interfaces";
@@ -214,6 +214,34 @@ export function startFakeDebugSession(options?: {
 	defer("Remove fake debug session", () => privateApi.debugCommands.handleDebugSessionEnd(session));
 
 	return session;
+}
+
+export type ResolvedDartDebugConfig = DebugConfiguration & DartVsCodeLaunchArgs & { dartCodeDebugSessionID?: string; debuggerType?: DebuggerType };
+
+/**
+ * Runs a launch configuration through both `resolveDebugConfiguration` and
+ * `resolveDebugConfigurationWithSubstitutedVariables` on `DebugConfigProvider`.
+ */
+export async function resolveWithProvider(folder: WorkspaceFolder | undefined, config: DebugConfiguration): Promise<ResolvedDartDebugConfig | undefined | null> {
+	const preResolved = await privateApi.debugProvider.resolveDebugConfiguration?.(folder, Object.assign({}, config));
+	if (!preResolved)
+		return preResolved;
+	return await privateApi.debugProvider.resolveDebugConfigurationWithSubstitutedVariables?.(folder, preResolved) as ResolvedDartDebugConfig | undefined | null;
+}
+
+/**
+ * Stubs `debug.startDebugging` to run each config through {@link resolveWithProvider}
+ * and append any resolved config to {@link resolvedConfigs}.
+ */
+export function stubStartDebuggingWithResolution(resolvedConfigs: ResolvedDartDebugConfig[]) {
+	return sb.stub(debug, "startDebugging").callsFake(async (folder, nameOrConfig) => {
+		if (typeof nameOrConfig === "string")
+			return false;
+		const resolved = await resolveWithProvider(folder, nameOrConfig);
+		if (resolved)
+			resolvedConfigs.push(resolved);
+		return !!resolved;
+	});
 }
 
 /*

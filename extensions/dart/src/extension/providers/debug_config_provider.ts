@@ -61,6 +61,14 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 	}
 
 	public async resolveDebugConfigurationWithSubstitutedVariables(folder: WorkspaceFolder | undefined, debugConfig: DebugConfiguration & DartVsCodeLaunchArgs, token?: CancellationToken): Promise<DebugConfiguration | undefined | null> {
+		// Capture a pre-setup snapshot for "Rerun Last Debug/Test Session" before mutating
+		// `debugConfig` so reruns re-resolve cleanly (fresh session ID, active device, and
+		// non-duplicated name suffixes and toolArgs).
+		const rerunDebugConfig = structuredClone(debugConfig);
+		delete rerunDebugConfig.dartCodeDebugSessionID;
+		delete rerunDebugConfig.programQuery;
+		delete rerunDebugConfig.suppressPromptsForBatch;
+
 		ensureDebugLaunchUniqueId(debugConfig);
 		const isAttachRequest = debugConfig.request === "attach";
 		const logger = this.logger;
@@ -176,6 +184,7 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 		if (token?.isCancellationRequested)
 			return;
 
+		const suppressPrompts = debugConfig.suppressPrompts ?? debugConfig.suppressPromptsForBatch;
 		const requiresDevice = !isAttachRequest
 			&& (debuggerType === DebuggerType.Flutter || (debuggerType === DebuggerType.FlutterTest && isIntegrationTest));
 		// Flutter attaches don't require a device (so we skip platform validation/prompting),
@@ -191,7 +200,7 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 					? (await this.deviceManager.tryGetSupportedPlatformTypes(debugConfig.cwd))
 					: undefined;
 
-				if (!debugConfig.suppressPrompts) {
+				if (!suppressPrompts) {
 					// If the current device is not valid, prompt the user.
 					if (!this.deviceManager.isSupported(supportedPlatforms, deviceToLaunchOn))
 						deviceToLaunchOn = await this.deviceManager.showDevicePicker(supportedPlatforms, projectRoot);
@@ -205,7 +214,7 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 
 				// If we still don't have a valid device, show an error.
 				if (!this.deviceManager.isSupported(supportedPlatforms, deviceToLaunchOn)) {
-					if (!debugConfig.suppressPrompts) {
+					if (!suppressPrompts) {
 						if (deviceToLaunchOn) {
 							logger.warn(`Unable to launch because ${deviceToLaunchOn.id} is not valid for this project (${deviceToLaunchOn.platformType} is not allowed according to [${supportedPlatforms?.join(", ")}])`);
 							void window.showInformationMessage("Cannot launch without a valid device for this project");
@@ -237,7 +246,7 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 		debugConfig.cwd = forceWindowsDriveLetterToUppercase(debugConfig.cwd);
 
 		// If we're launching (not attaching) then check there are no errors before we launch.
-		if (!isAttachRequest && debugConfig.cwd && config.promptToRunIfErrors && !debugConfig.suppressPrompts) {
+		if (!isAttachRequest && debugConfig.cwd && config.promptToRunIfErrors && !suppressPrompts) {
 			if (await this.checkIfProjectHasErrors(debugConfig))
 				return undefined; // undefined means silent (don't open launch.json).
 		}
@@ -291,20 +300,29 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 			delete debugConfig.programQuery;
 		}
 
-		// Stash configs (preserving internal additionalTestPaths so reruns still flag extra suites)
-		// before stripping internal-only properties not understood by the debug adapter.
+		// Preserve resolved `program` (including any reattached `programQuery`) and `cwd`
+		// on the pre-setup snapshot: when omitted, `configureProgramAndCwd` infers them from
+		// the active editor, so leaving them unset would rerun whatever file/project is open
+		// later instead of the original session. Internal `additionalTestPaths` is also kept
+		// on the snapshot for suite flagging before being stripped from the launched config.
+		if (debugConfig.program)
+			rerunDebugConfig.program = debugConfig.program;
+		if (debugConfig.cwd)
+			rerunDebugConfig.cwd = debugConfig.cwd;
+
 		LastDebugSession.workspaceFolder = folder;
-		LastDebugSession.debugConfig = Object.assign({}, debugConfig);
+		LastDebugSession.debugConfig = rerunDebugConfig;
 		void vs.commands.executeCommand("setContext", HAS_LAST_DEBUG_CONFIG, true);
 
 		// Stash the config to support the "rerun last test(s)" command.
 		if (isTest) {
 			LastTestDebugSession.workspaceFolder = folder;
-			LastTestDebugSession.debugConfig = Object.assign({}, debugConfig);
+			LastTestDebugSession.debugConfig = structuredClone(rerunDebugConfig);
 			void vs.commands.executeCommand("setContext", HAS_LAST_TEST_DEBUG_CONFIG, true);
 		}
 
 		delete debugConfig.additionalTestPaths;
+		delete debugConfig.suppressPromptsForBatch;
 
 		logger.info(`Debug session starting...\n    ${JSON.stringify(debugConfig, undefined, 4).replace(/\n/g, "\n    ")}`);
 
