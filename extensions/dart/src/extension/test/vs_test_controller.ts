@@ -22,7 +22,7 @@ export class VsCodeTestController implements TestEventListener, IAmDisposable {
 	public readonly coverageParser: CoverageParser;
 	private itemForNode = new WeakMap<TreeNode, vs.TestItem>();
 	private nodeForItem = new WeakMap<vs.TestItem, TreeNode>();
-	private testRuns: Record<string, { run: vs.TestRun, wasStartedByTestRunner: boolean } | undefined> = {};
+	private testRuns: Record<string, { run: vs.TestRun, wasStartedByTestRunner: boolean, startedItems: Map<TreeNode, vs.TestItem> } | undefined> = {};
 
 	constructor(private readonly logger: Logger, private readonly model: TestModel, public readonly discoverer: TestDiscoverer | undefined) {
 		const controllerLabel = model.workspaceContext.hasAnyFlutterProjects ? "Dart & Flutter" : "Dart";
@@ -74,7 +74,7 @@ export class VsCodeTestController implements TestEventListener, IAmDisposable {
 	}
 
 	public registerTestRun(dartCodeDebugSessionID: string, run: vs.TestRun, { wasStartedByTestRunner }: { wasStartedByTestRunner: boolean }): void {
-		this.testRuns[dartCodeDebugSessionID] = { run, wasStartedByTestRunner };
+		this.testRuns[dartCodeDebugSessionID] = { run, startedItems: new Map(), wasStartedByTestRunner };
 	}
 
 	/**
@@ -318,9 +318,10 @@ export class VsCodeTestController implements TestEventListener, IAmDisposable {
 	 * Recursively creates/updates children if the item was newly created or `updateChildren` is `true`.
 	 *
 	 * If `shouldShowNode(node)` is `false` (for example, a hidden `(loading)` node or a skipped test when
-	 * `dart.showSkippedTests` is `false`), any existing item is removed from its parent collection and `undefined`
-	 * is returned. Also returns `undefined` if the parent collection cannot be found or if `node` is a
-	 * `WorkspaceFolderNode` in a single-root workspace.
+	 * `dart.showSkippedTests` is `false`), any existing item and its item-node mappings are removed and
+	 * `undefined` is returned. If a visible node's parent collection is missing because an ancestor was
+	 * previously hidden, missing visible ancestors are restored first. Also returns `undefined` if the
+	 * parent collection still cannot be found or if `node` is a `WorkspaceFolderNode` in a single-root workspace.
 	 */
 	private createOrUpdateNode(node: TreeNode, updateChildren: boolean): vs.TestItem | undefined {
 		// If we're not showing workspace folder nodes and this is a workspace folder, skip over it to
@@ -333,8 +334,18 @@ export class VsCodeTestController implements TestEventListener, IAmDisposable {
 			return undefined;
 		}
 
-		const shouldShowNode = this.shouldShowNode(node);
-		const collection = this.getParentCollection(node);
+		if (!this.shouldShowNode(node)) {
+			this.removeNode(node);
+			return;
+		}
+
+		let collection = this.getParentCollection(node);
+		// If a hidden ancestor (such as an all-skipped group or dynamic parent test) now has a visible
+		// descendant, restore the missing visible ancestor chain before attaching this node.
+		if (!collection && node.parent) {
+			this.createOrUpdateNode(node.parent, false);
+			collection = this.getParentCollection(node);
+		}
 
 		if (!collection) {
 			this.logger.error(`Failed to find parent (${node.parent?.label}) of node (${node.label})`);
@@ -343,12 +354,6 @@ export class VsCodeTestController implements TestEventListener, IAmDisposable {
 		const nodeId = this.idForNode(node);
 		let existingItem = collection.get(nodeId);
 		const didCreate = !existingItem;
-
-		if (!shouldShowNode) {
-			if (existingItem)
-				collection.delete(nodeId);
-			return;
-		}
 
 		// Create new item if required.
 		if (!existingItem) {
@@ -556,8 +561,10 @@ export class VsCodeTestController implements TestEventListener, IAmDisposable {
 			return;
 
 		const item = this.itemForNode.get(node);
-		if (run && item)
+		if (run && item) {
+			this.testRuns[sessionID]?.startedItems.set(node, item);
 			run.started(item);
+		}
 	}
 
 	public testOutput(sessionID: string, node: TestNode, message: string): void {
@@ -592,10 +599,13 @@ export class VsCodeTestController implements TestEventListener, IAmDisposable {
 
 	public testDone(sessionID: string, node: TestNode, result: "skipped" | "success" | "failure" | "error" | undefined): void {
 		const run = this.getOrCreateTestRun(sessionID);
+		const testRun = this.testRuns[sessionID];
+		const startedItem = testRun?.startedItems.get(node);
+		testRun?.startedItems.delete(node);
 		if (node.hidden)
 			return;
 
-		const item = this.itemForNode.get(node);
+		const item = startedItem ?? this.itemForNode.get(node);
 		if (run && item) {
 			switch (result) {
 				case "skipped":
