@@ -367,7 +367,7 @@ describe("flutter daemon", () => {
 		assert.equal(internals.hasLoggedDaemonTimeout, false);
 	});
 
-	function createIsolatedDaemon(options?: { isolateLogger?: boolean }) {
+	function createIsolatedDaemon(options?: { isolateLogger?: boolean; portFromLocalExtension?: number }) {
 		assert.ok(privateApi.createFlutterDaemonForTest, "Expected createFlutterDaemonForTest to be defined");
 		const channel = privateApi.getOutputChannel("flutter daemon");
 		const appendLine = sb.spy(channel, "appendLine");
@@ -382,7 +382,30 @@ describe("flutter daemon", () => {
 			return dividerIndex >= 0 ? lines.slice(dividerIndex + 2) : lines;
 		};
 
-		return { getAppendedDaemonLines };
+		return { daemon: testDaemon.daemon, dispose: () => testDaemon.dispose(), getAppendedDaemonLines };
+	}
+
+	/**
+	 * Simulates a daemon connection handshake (`daemon.connected` with `pid`, followed by a
+	 * `device.enable` response), disposes the daemon, and returns spies for `process.kill`
+	 * and the spawned child process's `kill()`.
+	 */
+	async function connectAndDisposeDaemon(spawn: ChildProcessSpawnStub, pid: number, options?: { portFromLocalExtension?: number }) {
+		sb.stub(vs.commands, "executeCommand").resolves();
+		const processKillStub = sb.stub(process, "kill").returns(true);
+		const { daemon: testDaemon, dispose } = createIsolatedDaemon(options);
+		const proc = spawn.processes[0];
+		assert.ok(proc, "Expected daemon process to have been spawned");
+		const procKillSpy = sb.spy(proc, "kill");
+
+		proc.stdout.emit("data", Buffer.from(`${JSON.stringify([{ event: "daemon.connected", params: { version: "0.6.1", pid } }])}\n`));
+		await waitForResult(() => testDaemon.capabilities.version === "0.6.1");
+
+		// Acknowledge device.enable so its startup timeout timers clear cleanly.
+		proc.stdout.emit("data", Buffer.from(`${JSON.stringify([{ id: "1" }])}\n`));
+		await dispose();
+
+		return { procKillSpy, processKillStub };
 	}
 
 	function stubPromptAndShowLog() {
@@ -488,5 +511,37 @@ describe("flutter daemon", () => {
 		const lines = getAppendedDaemonLines();
 		assert.equal(lines.includes(`[ERR] Failed to spawn process! ${String(syncError)}`), true);
 		assert.equal(lines.includes(`[ERR] Process errored! ${String(syncError)}`), true);
+	});
+
+	it("does not track or kill remote daemon PID locally when connected via portFromLocalExtension", async () => {
+		const spawn = ChildProcessSpawnStub.nc({ manual: true });
+
+		const { procKillSpy, processKillStub } = await connectAndDisposeDaemon(spawn, 91123, { portFromLocalExtension: 34051 });
+
+		spawn.assertCalls([{ cwd: undefined, bin: "nc", args: ["localhost", "34051"] }]);
+		assert.equal(processKillStub.called, false);
+		assert.equal(procKillSpy.calledOnce, true);
+	});
+
+	it("does not track or kill remote daemon PID locally when connected via forceFlutterWorkspace and dart.daemonPort", async () => {
+		sb.stub(privateApi.workspaceContext, "config").value({ ...privateApi.workspaceContext.config, forceFlutterWorkspace: true });
+		sb.stub(privateApi.config, "daemonPort").get(() => 42945);
+		const spawn = ChildProcessSpawnStub.nc({ manual: true });
+
+		const { procKillSpy, processKillStub } = await connectAndDisposeDaemon(spawn, 91179);
+
+		spawn.assertCalls([{ cwd: undefined, bin: "nc", args: ["localhost", "42945"] }]);
+		assert.equal(processKillStub.called, false);
+		assert.equal(procKillSpy.calledOnce, true);
+	});
+
+	it("tracks and kills local daemon PID on dispose", async () => {
+		const spawn = ChildProcessSpawnStub.flutterDaemon({ manual: true });
+
+		const { procKillSpy, processKillStub } = await connectAndDisposeDaemon(spawn, 91123);
+
+		assert.equal(spawn.calls.length, 1);
+		assert.equal(processKillStub.calledOnceWithExactly(91123), true);
+		assert.equal(procKillSpy.calledOnce, true);
 	});
 });

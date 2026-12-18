@@ -769,10 +769,10 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 			config,
 			context: extContext,
 			createFlutterDaemonForTest: workspaceContext.hasAnyFlutterProjects && sdks.flutter
-				? (options?: { isolateLogger?: boolean }) => {
+				? (options?: { isolateLogger?: boolean; portFromLocalExtension?: number }) => {
 					const subscriptions: IAmDisposable[] = [];
 					const daemonLogger = options?.isolateLogger ? new EmittingLogger() : logger;
-					const daemon = new FlutterDaemon(daemonLogger, analytics, workspaceContext as FlutterWorkspaceContext, flutterCapabilities);
+					const daemon = new FlutterDaemon(daemonLogger, analytics, workspaceContext as FlutterWorkspaceContext, flutterCapabilities, undefined, options?.portFromLocalExtension);
 					if (options?.isolateLogger)
 						setUpDaemonMessageHandler(daemonLogger, { subscriptions }, daemon);
 					daemon.start();

@@ -138,6 +138,7 @@ export interface InternalExtensionApi {
 		analyzerAdditionalArgs: string[];
 		analyzerVmAdditionalArgs: string[];
 		configChangeDebounceDelayMs: number;
+		daemonPort: number | undefined;
 		flutterHotReloadOnSave: "never" | "manual" | "manualIfDirty" | "all" | "allIfDirty";
 		hasExplicitShowTodosSetting: boolean;
 		hotReloadOnSave: "never" | "manual" | "manualIfDirty" | "all" | "allIfDirty";
@@ -248,7 +249,7 @@ export interface InternalExtensionApi {
 	webClient: WebClient;
 	workspaceContext: DartWorkspaceContext;
 	// Only available in test runs.
-	createFlutterDaemonForTest?: (options?: { isolateLogger?: boolean }) => {
+	createFlutterDaemonForTest?: (options?: { isolateLogger?: boolean; portFromLocalExtension?: number }) => {
 		daemon: NonNullable<InternalExtensionApi["flutterDaemon"]>;
 		dispose(): Promise<void>;
 	};

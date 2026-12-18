@@ -34,12 +34,17 @@ export class FlutterDaemon extends StdIOService<UnknownNotification> implements 
 	private pingIntervalId?: NodeJS.Timeout;
 	public capabilities: DaemonCapabilities = DaemonCapabilities.empty;
 	private didSpawnWithAdditionalArgs = false;
+	private isRemoteDaemon = false;
 
 	constructor(logger: Logger, private readonly analytics: Analytics, private readonly workspaceContext: FlutterWorkspaceContext, flutterCapabilities: FlutterCapabilities, private readonly runIfNoDevices?: () => void, private readonly portFromLocalExtension?: number) {
 		super(new CategoryLogger(logger, LogCategory.FlutterDaemon), config.maxLogLineLength, true, true);
 
 		this.registerForDaemonConnected((e) => {
-			this.additionalPidsToTerminate.push(e.pid);
+			// Only record the daemon PID when we spawned it locally; for forwarded
+			// remote daemons (`nc`), `e.pid` belongs to the remote machine and calling
+			// `process.kill(e.pid)` locally could terminate an unrelated process.
+			if (!this.isRemoteDaemon)
+				this.additionalPidsToTerminate.push(e.pid);
 			if (this.isShuttingDown || this.isDisposed)
 				return;
 
@@ -128,6 +133,7 @@ export class FlutterDaemon extends StdIOService<UnknownNotification> implements 
 	// has forwarded this port to the remote machine where the Dart extension is running. Netcat is used to access the local devices,
 	// instead of starting another daemon process on the remote machine.
 	protected createNcProcess(port: number) {
+		this.isRemoteDaemon = true;
 		this.description = "nc";
 		this.process = child_process.spawn("nc", ["localhost", port.toString()]) satisfies SpawnedProcess;
 
