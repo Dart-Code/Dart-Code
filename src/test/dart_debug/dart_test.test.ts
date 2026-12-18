@@ -326,9 +326,13 @@ describe("dart test debugger", () => {
 		// Simulate VS Code delivering dart.testNotification before onDidStartDebugSession fires.
 		sb.stub(privateApi.testCoordinator, "handleDebugSessionStart");
 
-		const customEvents = await captureDebugSessionCustomEvents(() =>
-			privateApi.testController!.runTests(false, false, new vs.TestRunRequest([basicSuite, shortSuite]), fakeCancellationToken),
-		);
+		// Capture custom events directly rather than via captureDebugSessionCustomEvents, which drops
+		// events that arrive before onDidStartDebugSession.
+		const customEvents: vs.DebugSessionCustomEvent[] = [];
+		const eventSub = vs.debug.onDidReceiveDebugSessionCustomEvent((e) => customEvents.push(e));
+		defer("Dispose custom event listener", () => eventSub.dispose());
+
+		await privateApi.testController!.runTests(false, false, new vs.TestRunRequest([basicSuite, shortSuite]), fakeCancellationToken);
 		const suiteNotifications = customEvents
 			.filter((e) => e.event === "dart.testNotification")
 			.map((e) => e.body as { type?: string; suite?: { path?: string } })

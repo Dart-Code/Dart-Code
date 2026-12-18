@@ -613,13 +613,17 @@ hello_world
 		const winCoordinator = new TestSessionCoordinator(nullLogger, model, { getOutlineFor: () => undefined });
 		defer("Dispose test coordinator", () => winCoordinator.dispose());
 
-		// Non-test custom events arriving before start should not affect session lookups.
+		// Non-test custom events arriving before start should not populate session lookups.
 		winCoordinator.handleDebugSessionCustomEvent("d1", "s1", "dart.log", { message: "early log" }, "d:/workspace/proj");
-		winCoordinator.handleDebugSessionCustomEvent("d1", "s1", "dart.testNotification", {
+		const beforeTestEventSuite: SuiteNotification = {
 			suite: { id: 0, path: "test/my_test.dart", platform: "vm" },
 			time: 0,
 			type: "suite",
-		}, "d:/workspace/proj");
+		};
+		const afterNonTestEvent = winCoordinator.normalizeNotification("s1", beforeTestEventSuite) as SuiteNotification;
+		assert.equal(afterNonTestEvent.suite.path, "test\\my_test.dart");
+
+		winCoordinator.handleDebugSessionCustomEvent("d1", "s1", "dart.testNotification", beforeTestEventSuite, "d:/workspace/proj");
 		assert.ok(model.suites.getForPath("D:\\workspace\\proj\\test\\my_test.dart"));
 		assert.equal(model.suites.size, 1);
 
