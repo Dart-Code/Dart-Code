@@ -91,6 +91,49 @@ describe("debug commands", () => {
 		assert.equal(reResolved.toolArgs.filter((a) => a === "--user-flag").length, 1);
 	});
 
+	it("refreshes temporary coverage paths on rerun while preserving explicit coverageFilePath", async () => {
+		const tempCoveragePath = path.join(os.tmpdir(), "coverage-initial.lcov");
+		const initialResolved = await getLaunchConfiguration(helloWorldTestMainFile, {
+			coverageFileIsTemporary: true,
+			coverageFilePath: tempCoveragePath,
+			toolArgs: ["--branch-coverage", "--coverage-path", tempCoveragePath],
+		});
+		assert.ok(initialResolved);
+		assert.equal(initialResolved.coverageFilePath, tempCoveragePath);
+		assert.equal("coverageFileIsTemporary" in initialResolved, false);
+
+		const startDebugging = sb.stub(vs.debug, "startDebugging").resolves(true);
+		await vs.commands.executeCommand("dart.rerunLastTestDebugSession");
+		await vs.commands.executeCommand("dart.rerunLastDebugSession");
+
+		assert.equal(startDebugging.callCount, 2);
+		const firstRerun = startDebugging.firstCall.args[1] as ResolvedDartDebugConfig;
+		const secondRerun = startDebugging.secondCall.args[1] as ResolvedDartDebugConfig;
+		assert.ok(firstRerun.coverageFilePath);
+		assert.ok(secondRerun.coverageFilePath);
+		assert.notEqual(firstRerun.coverageFilePath, tempCoveragePath);
+		assert.notEqual(secondRerun.coverageFilePath, tempCoveragePath);
+		assert.notEqual(firstRerun.coverageFilePath, secondRerun.coverageFilePath);
+		assert.equal(firstRerun.coverageFileIsTemporary, true);
+		assert.equal(secondRerun.coverageFileIsTemporary, true);
+		assert.deepStrictEqual(firstRerun.toolArgs, ["--branch-coverage", "--coverage-path", firstRerun.coverageFilePath]);
+		assert.deepStrictEqual(secondRerun.toolArgs, ["--branch-coverage", "--coverage-path", secondRerun.coverageFilePath]);
+
+		// Explicit user-supplied coverageFilePath (without coverageFileIsTemporary) must be left unchanged.
+		const explicitCoveragePath = path.join(os.tmpdir(), "user-explicit.lcov");
+		const explicitResolved = await getLaunchConfiguration(helloWorldTestMainFile, {
+			coverageFilePath: explicitCoveragePath,
+			toolArgs: ["--branch-coverage", "--coverage-path", explicitCoveragePath],
+		});
+		assert.ok(explicitResolved);
+		startDebugging.resetHistory();
+		await vs.commands.executeCommand("dart.rerunLastTestDebugSession");
+		assert.ok(startDebugging.calledOnce);
+		const explicitRerun = startDebugging.firstCall.args[1] as ResolvedDartDebugConfig;
+		assert.equal(explicitRerun.coverageFilePath, explicitCoveragePath);
+		assert.deepStrictEqual(explicitRerun.toolArgs, ["--branch-coverage", "--coverage-path", explicitCoveragePath]);
+	});
+
 	describe("dart.promptForVmService", () => {
 		function ensureToolingDaemon(): Pick<DartToolingDaemon, "getVmServices"> {
 			if (privateApi.toolingDaemon)

@@ -515,16 +515,6 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 		}
 	);
 	const testCoordinator = new TestSessionCoordinator(logger, testModel, analyzer.fileTracker);
-	context.subscriptions.push(
-		testCoordinator,
-		vs.debug.onDidStartDebugSession((session) => testCoordinator.handleDebugSessionStart(session.id, session.configuration.dartCodeDebugSessionID as string | undefined, session.configuration.cwd as string | undefined)),
-		vs.debug.onDidReceiveDebugSessionCustomEvent((e) => testCoordinator.handleDebugSessionCustomEvent(e.session.id, e.session.configuration.dartCodeDebugSessionID as string | undefined, e.event, e.body, e.session.configuration.cwd as string | undefined)),
-		vs.debug.onDidTerminateDebugSession((session) => testCoordinator.handleDebugSessionEnd(session.id, session.configuration.dartCodeDebugSessionID as string | undefined)),
-		vs.workspace.onDidChangeConfiguration((e) => {
-			if (e.affectsConfiguration("dart.showSkippedTests"))
-				testModel.handleSkippedTestsConfigChange();
-		}),
-	);
 	const testDiscoverer = new TestDiscoverer(logger, analyzer.fileTracker, testModel);
 	context.subscriptions.push(testDiscoverer);
 	const vsCodeTestController = vs.tests?.createTestController !== undefined // Feature-detect for Theia
@@ -532,6 +522,28 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 		: undefined;
 	if (vsCodeTestController)
 		context.subscriptions.push(vsCodeTestController);
+	context.subscriptions.push(
+		testCoordinator,
+		vs.debug.onDidStartDebugSession((session) => {
+			vsCodeTestController?.handleDebugSessionStart(session);
+			testCoordinator.handleDebugSessionStart(session.id, session.configuration.dartCodeDebugSessionID as string | undefined, session.configuration.cwd as string | undefined);
+		}),
+		vs.debug.onDidReceiveDebugSessionCustomEvent((e) => {
+			// Record coverage before forwarding test notifications in case custom events arrive
+			// ahead of onDidStartDebugSession (https://github.com/microsoft/vscode/issues/71651).
+			if (e.event === "dart.testNotification")
+				vsCodeTestController?.handleDebugSessionStart(e.session);
+			testCoordinator.handleDebugSessionCustomEvent(e.session.id, e.session.configuration.dartCodeDebugSessionID as string | undefined, e.event, e.body, e.session.configuration.cwd as string | undefined);
+		}),
+		vs.debug.onDidTerminateDebugSession((session) => {
+			testCoordinator.handleDebugSessionEnd(session.id, session.configuration.dartCodeDebugSessionID as string | undefined);
+			vsCodeTestController?.handleDebugSessionEnd(session);
+		}),
+		vs.workspace.onDidChangeConfiguration((e) => {
+			if (e.affectsConfiguration("dart.showSkippedTests"))
+				testModel.handleSkippedTestsConfigChange();
+		}),
+	);
 
 	new AnalyzerCommands(context, logger, analyzer, analytics);
 
