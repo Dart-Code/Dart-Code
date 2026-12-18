@@ -45,6 +45,7 @@ Test Explorer for both Dart and Flutter lives in `extensions/dart/` and `src/sha
 
 - **On-demand discovery and expansion**: Suite discovery initializes lazily when VS Code first expands the Testing view or runs all tests, then watches file/folder additions and deletions. Suites without visible children advertise lazy expansion, opening the file and requesting LSP analysis to trigger Outline delivery. The first Outline applies immediately; subsequent edits are debounced.
 - **Scoped to top-level `main()`**: Static discovery traverses only top-level `main()` and skips helper functions and other top-level functions. (By contrast, editor CodeLens in [`src/shared/utils/outline.ts`](../src/shared/utils/outline.ts) scans the whole file and flags non-`main()` entries so run-by-name omits `^` anchoring and `"auto"` mode prefers running saved files by line.)
+- **Unnamed group elision**: Both static Outline visitors and `TestSessionCoordinator` skip unnamed `group('', ...)` wrappers (attaching descendants to the nearest enclosing named group or suite root) while retaining the empty prefix segment in full names so static nodes, `--name` filters, and runtime results align.
 - **Dynamic-name heuristic and stopping recursion**: Because analyzer Outlines preserve Dart string quotes for interpolated descriptions rather than evaluating them, [`src/shared/utils/test.ts`](../src/shared/utils/test.ts) detects quote-wrapped names containing `$ident` or `${...}` as dynamic while keeping literal `$` constants (`'price \$5'`, `r'price $5'`) static, and `TestDiscoverer` stops recursing inside dynamically-named groups. *(A constant string whose evaluated text itself starts/ends with quotes and contains `$foo` is indistinguishable in Outline and intentionally treated as dynamic rather than parsing Dart in TypeScript.)*
 
 > **Why static discovery stops at `main()` and dynamically-named groups:** Helper-function tests depend on call-site context for hierarchy and interpolated names—registering them at the suite root would create phantom nodes distorting `X/Y passed` counts. Static children inside dynamically-named groups would carry unresolved prefixes and duplicate runtime items. Both populate dynamically when run.
@@ -52,7 +53,7 @@ Test Explorer for both Dart and Flutter lives in `extensions/dart/` and `src/sha
 ### Dynamic Results (`package:test` via DAP)
 
 - Handles `suite`, `group`, `testStart`, `testDone`, `print`, and `error` notifications via `dart.testNotification`, resolving relative suite paths against `cwd` and normalizing Windows slashes/drive casing.
-- Omits phantom unnamed wrapper groups emitted by `package:test`, remapping IDs to the real parent or suite root.
+- Omits phantom unnamed wrapper groups (both root and nested `group('', ...)`) emitted by `package:test`, walking the phantom parent chain to remap IDs to the nearest enclosing named group or suite root.
 - Snapshots the suite's latest LSP Outline at suite start so runtime nodes inherit full source ranges for "Run Test at Cursor" (falling back to single-line ranges), and filters solo-skip prints (`Skip: does not have "solo"`) plus Flutter's boilerplate wrapper error (`Test failed. See exception logs above...`) so Test Error Peek shows the underlying failure.
 
 ### Merging, Re-Parenting, and Live Range Tracking
