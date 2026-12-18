@@ -37,7 +37,7 @@ export class PubDeps {
 		// For the new format, we use:
 		//   directDependencies: `rootPackage.directDependencies`
 		//   devDependencies: `rootPackage.devDependencies`
-		//   transitiveDependencies: walk down `directDependencies` + `devDependencies` collecting from child `dependencies` where not already seen
+		//   transitiveDependencies: walk down `directDependencies` + `devDependencies` collecting from child `directDependencies` (falling back to `dependencies`) where not already seen
 		//
 		// Otherwise, we use:
 		//   directDependencies: `rootPackage.dependencies.filter((dep) => dep?.kind === "direct")`
