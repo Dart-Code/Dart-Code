@@ -2,7 +2,7 @@ import { strict as assert } from "assert";
 import { mock } from "node:test";
 import * as vscode from "vscode";
 import { ClientCapabilities, LanguageClient, LanguageClientOptions, ServerCapabilities } from "vscode-languageclient/node";
-import { FileExistence, FileType, FormField, InteractiveFormsFeature, StringValidator, ValidationSeverity } from "../../../shared/vscode/form";
+import { FileExistence, FileType, FormEnumEntry, FormField, InteractiveFormsFeature, StringValidator, ValidationSeverity } from "../../../shared/vscode/form";
 
 describe("interactive forms", () => {
 	afterEach("reset mocks", () => mock.reset());
@@ -288,17 +288,42 @@ describe("interactive forms", () => {
 		});
 
 		describe("lazy enum", () => {
-			it("handles using createQuickPick", async () => {
+			function createQuickPickMock({ deferHide = false }: { deferHide?: boolean } = {}) {
 				const onDidChangeValueCallbacks: Array<(v: string) => void> = [];
 				const onDidAcceptCallbacks: Array<() => void> = [];
 				const onDidHideCallbacks: Array<() => void> = [];
+				let busy = false;
+				let items: Array<vscode.QuickPickItem & { value: string }> = [];
+				let shownResolve: (() => void) | undefined;
+				const shownPromise = new Promise<void>((resolve) => {
+					shownResolve = resolve;
+				});
 
 				const quickPickMock = {
 					title: "",
 					placeholder: "",
 					matchOnDescription: false,
-					busy: false,
-					items: [] as Array<vscode.QuickPickItem & { value: string }>,
+					value: "",
+					disposed: false,
+					disposeCount: 0,
+					busyAssignmentsAfterDispose: 0,
+					itemsAssignmentsAfterDispose: 0,
+					get busy() {
+						return busy;
+					},
+					set busy(v: boolean) {
+						if (quickPickMock.disposed)
+							quickPickMock.busyAssignmentsAfterDispose++;
+						busy = v;
+					},
+					get items() {
+						return items;
+					},
+					set items(v: Array<vscode.QuickPickItem & { value: string }>) {
+						if (quickPickMock.disposed)
+							quickPickMock.itemsAssignmentsAfterDispose++;
+						items = v;
+					},
 					onDidChangeValue: (cb: (v: string) => void) => {
 						onDidChangeValueCallbacks.push(cb);
 						return { dispose: () => { } };
@@ -311,47 +336,334 @@ describe("interactive forms", () => {
 						onDidHideCallbacks.push(cb);
 						return { dispose: () => { } };
 					},
-					show: () => { },
+					show: () => {
+						shownResolve?.();
+					},
 					hide: () => {
+						if (!deferHide)
+							onDidHideCallbacks.forEach((cb) => cb());
+					},
+					fireHide: () => {
 						onDidHideCallbacks.forEach((cb) => cb());
 					},
-					dispose: () => { },
-					selectedItems: [] as Array<vscode.QuickPickItem & { value: string }>
+					dispose: () => {
+						quickPickMock.disposed = true;
+						quickPickMock.disposeCount++;
+					},
+					selectedItems: [] as Array<vscode.QuickPickItem & { value: string }>,
+					waitUntilShown: () => shownPromise,
+					fireChangeValue: (value: string) => {
+						quickPickMock.value = value;
+						onDidChangeValueCallbacks.forEach((cb) => cb(value));
+					},
+					fireAccept: () => {
+						onDidAcceptCallbacks.forEach((cb) => cb());
+					},
 				};
 
-				const createQuickPickMock = mock.method(vscode.window, "createQuickPick", () => quickPickMock);
+				return quickPickMock;
+			}
+
+			async function flushMicrotasks() {
+				for (let i = 0; i < 10; i++)
+					await Promise.resolve();
+			}
+
+			const lazyEnumFormFields: FormField[] = [
+				{
+					id: "lazy",
+					description: "Search things",
+					type: {
+						kind: "lazyEnum",
+						source: "workspace/symbols"
+					},
+					required: true
+				}
+			];
+
+			it("handles using createQuickPick", async () => {
+				const quickPickMock = createQuickPickMock();
+				const createQuickPickMockFn = mock.method(vscode.window, "createQuickPick", () => quickPickMock);
+				let interactionPromise: Promise<void> | undefined;
 
 				const flow = await runInteractiveFormTest({
-					formFields: [
-						{
-							id: "lazy",
-							description: "Search things",
-							type: {
-								kind: "lazyEnum",
-								source: "workspace/symbols"
-							},
-							required: true
-						}
-					],
+					formFields: lazyEnumFormFields,
 					lazyEnumEntries: [
 						{ value: "custom-lazy-val", description: "Custom Lazy Value" }
 					],
-					async mockUserInteraction() {
-						// Wait until the form implementation has registered the callbacks.
-						let attempts = 100;
-						while (!onDidAcceptCallbacks.length && attempts-- > 0) {
-							await new Promise((resolve) => setTimeout(resolve, 10));
-						}
-
-						quickPickMock.selectedItems = [{ label: "Custom Lazy Value", value: "custom-lazy-val" }];
-						onDidAcceptCallbacks.forEach((cb) => cb());
+					mockUserInteraction() {
+						interactionPromise = (async () => {
+							try {
+								await quickPickMock.waitUntilShown();
+								quickPickMock.selectedItems = [{ label: "Custom Lazy Value", value: "custom-lazy-val" }];
+								quickPickMock.fireAccept();
+							} finally {
+								if (!quickPickMock.disposed)
+									quickPickMock.hide();
+							}
+						})();
 					}
 				});
+				await interactionPromise;
 
-				assert.equal(createQuickPickMock.mock.callCount(), 1);
+				assert.equal(createQuickPickMockFn.mock.callCount(), 1);
 				assert.deepEqual(flow.executeCallRequestParams.formAnswers, [
 					{ id: "lazy", value: "custom-lazy-val" }
 				]);
+			});
+
+			it("cancels pending debounce timer when accepted within debounce window", async () => {
+				mock.timers.enable({ apis: ["setTimeout"] });
+				try {
+					const quickPickMock = createQuickPickMock({ deferHide: true });
+					mock.method(vscode.window, "createQuickPick", () => quickPickMock);
+					const queries: string[] = [];
+					let interactionPromise: Promise<void> | undefined;
+
+					const flow = await runInteractiveFormTest({
+						formFields: lazyEnumFormFields,
+						onListEnum: (query) => {
+							queries.push(query);
+							return Promise.resolve([{ value: "initial-val", description: "Initial Value" }]);
+						},
+						mockUserInteraction() {
+							interactionPromise = (async () => {
+								try {
+									await quickPickMock.waitUntilShown();
+									await flushMicrotasks();
+									assert.deepEqual(queries, [""]);
+									assert.equal(quickPickMock.busy, false);
+
+									quickPickMock.fireChangeValue("Main");
+									mock.timers.tick(200);
+									quickPickMock.selectedItems = [{ label: "Initial Value", value: "initial-val" }];
+									quickPickMock.fireAccept();
+
+									// Advance past debounce window before hide completes (simulating async VS Code hide).
+									mock.timers.tick(500);
+									await flushMicrotasks();
+									assert.deepEqual(queries, [""]);
+									assert.equal(quickPickMock.items.length, 1);
+									assert.equal(quickPickMock.busy, false);
+
+									quickPickMock.fireHide();
+								} finally {
+									if (!quickPickMock.disposed)
+										quickPickMock.fireHide();
+								}
+							})();
+						}
+					});
+					await interactionPromise;
+
+					assert.equal(quickPickMock.disposeCount, 1);
+					assert.equal(quickPickMock.busyAssignmentsAfterDispose, 0);
+					assert.equal(quickPickMock.itemsAssignmentsAfterDispose, 0);
+					assert.deepEqual(flow.executeCallRequestParams.formAnswers, [
+						{ id: "lazy", value: "initial-val" }
+					]);
+				} finally {
+					mock.timers.reset();
+				}
+			});
+
+			it("cancels pending debounce timer when hidden within debounce window", async () => {
+				mock.timers.enable({ apis: ["setTimeout"] });
+				try {
+					const quickPickMock = createQuickPickMock();
+					mock.method(vscode.window, "createQuickPick", () => quickPickMock);
+					const queries: string[] = [];
+					let interactionPromise: Promise<void> | undefined;
+
+					const flow = await runInteractiveFormTest({
+						formFields: lazyEnumFormFields,
+						onListEnum: (query) => {
+							queries.push(query);
+							return Promise.resolve([{ value: "initial-val", description: "Initial Value" }]);
+						},
+						mockUserInteraction() {
+							interactionPromise = (async () => {
+								try {
+									await quickPickMock.waitUntilShown();
+									await flushMicrotasks();
+									assert.deepEqual(queries, [""]);
+
+									quickPickMock.fireChangeValue("esc_within_400ms");
+									mock.timers.tick(200);
+									quickPickMock.hide();
+
+									mock.timers.tick(500);
+									await flushMicrotasks();
+									assert.deepEqual(queries, [""]);
+								} finally {
+									if (!quickPickMock.disposed)
+										quickPickMock.hide();
+								}
+							})();
+						}
+					});
+					await interactionPromise;
+
+					assert.equal(quickPickMock.disposeCount, 1);
+					assert.equal(quickPickMock.busyAssignmentsAfterDispose, 0);
+					assert.equal(quickPickMock.itemsAssignmentsAfterDispose, 0);
+					assert.equal(flow.executeCallRequestParams, null);
+					assert.equal(flow.result, undefined);
+				} finally {
+					mock.timers.reset();
+				}
+			});
+
+			it("ignores in-flight response and error arriving after dismissal", async () => {
+				mock.timers.enable({ apis: ["setTimeout"] });
+				try {
+					const quickPickMock = createQuickPickMock();
+					mock.method(vscode.window, "createQuickPick", () => quickPickMock);
+					let resolveInitial!: (entries: FormEnumEntry[]) => void;
+					let rejectSecond!: (err: Error) => void;
+					let callIndex = 0;
+					let interactionPromise: Promise<void> | undefined;
+
+					const flow = await runInteractiveFormTest({
+						formFields: lazyEnumFormFields,
+						onListEnum: () => {
+							callIndex++;
+							if (callIndex === 1) {
+								return new Promise<FormEnumEntry[]>((resolve) => {
+									resolveInitial = resolve;
+								});
+							}
+							return new Promise<FormEnumEntry[]>((_, reject) => {
+								rejectSecond = reject;
+							});
+						},
+						mockUserInteraction() {
+							interactionPromise = (async () => {
+								try {
+									await quickPickMock.waitUntilShown();
+									assert.equal(quickPickMock.busy, true);
+
+									// Trigger a second search so two requests are pending, then dismiss before either finishes.
+									quickPickMock.fireChangeValue("abc");
+									mock.timers.tick(400);
+									assert.equal(callIndex, 2);
+
+									quickPickMock.hide();
+									assert.equal(quickPickMock.disposed, true);
+
+									resolveInitial([{ value: "late-val", description: "Late Value" }]);
+									rejectSecond(new Error("late failure"));
+									await flushMicrotasks();
+								} finally {
+									if (!quickPickMock.disposed)
+										quickPickMock.hide();
+								}
+							})();
+						}
+					});
+					await interactionPromise;
+
+					assert.equal(quickPickMock.items.length, 0);
+					assert.equal(quickPickMock.busyAssignmentsAfterDispose, 0);
+					assert.equal(quickPickMock.itemsAssignmentsAfterDispose, 0);
+					assert.equal(flow.executeCallRequestParams, null);
+				} finally {
+					mock.timers.reset();
+				}
+			});
+
+			it("ignores stale responses and keeps busy until latest request completes", async () => {
+				mock.timers.enable({ apis: ["setTimeout"] });
+				try {
+					const quickPickMock = createQuickPickMock();
+					mock.method(vscode.window, "createQuickPick", () => quickPickMock);
+					const deferred = new Map<string, { resolve: (entries: FormEnumEntry[] | undefined) => void; reject: (err: Error) => void }>();
+					const getDeferred = (query: string) => {
+						const entry = deferred.get(query);
+						assert.ok(entry, `Expected deferred request for "${query}"`);
+						return entry;
+					};
+					let interactionPromise: Promise<void> | undefined;
+
+					const flow = await runInteractiveFormTest({
+						formFields: lazyEnumFormFields,
+						onListEnum: (query) => {
+							if (query === "")
+								return Promise.resolve([]);
+							return new Promise<FormEnumEntry[] | undefined>((resolve, reject) => {
+								deferred.set(query, { resolve, reject });
+							});
+						},
+						mockUserInteraction() {
+							interactionPromise = (async () => {
+								try {
+									await quickPickMock.waitUntilShown();
+									await flushMicrotasks();
+									assert.equal(quickPickMock.busy, false);
+
+									// Start slow query "p", then newer slower query "pq".
+									quickPickMock.fireChangeValue("p");
+									mock.timers.tick(400);
+									assert.equal(quickPickMock.busy, true);
+
+									quickPickMock.fireChangeValue("pq");
+									mock.timers.tick(400);
+									assert.equal(quickPickMock.busy, true);
+
+									// Older "p" finishes first while "pq" is still pending -> must not overwrite items or clear busy.
+									getDeferred("p").resolve([{ value: "stale-p", description: "Stale P" }]);
+									await flushMicrotasks();
+									assert.equal(quickPickMock.busy, true);
+									assert.equal(quickPickMock.items.length, 0);
+
+									// Start "a" and "ab", where "ab" finishes before "a" (and "a" later resolves and another older query rejects).
+									quickPickMock.fireChangeValue("a");
+									mock.timers.tick(400);
+									quickPickMock.fireChangeValue("ab");
+									mock.timers.tick(400);
+
+									// Newer "ab" finishes first.
+									getDeferred("ab").resolve([{ value: "fresh-ab", description: "Fresh AB" }]);
+									await flushMicrotasks();
+									assert.equal(quickPickMock.busy, false);
+									assert.deepEqual(quickPickMock.items.map((i) => i.value), ["fresh-ab"]);
+
+									// Late "pq" resolves to undefined and late "a" rejects -> neither must overwrite or clear "fresh-ab" items.
+									getDeferred("pq").resolve(undefined);
+									getDeferred("a").reject(new Error("stale failure"));
+									await flushMicrotasks();
+									assert.equal(quickPickMock.busy, false);
+									assert.deepEqual(quickPickMock.items.map((i) => i.value), ["fresh-ab"]);
+
+									// Start "x" and "xy" where late "x" resolves with non-empty entries after "xy" finishes.
+									quickPickMock.fireChangeValue("x");
+									mock.timers.tick(400);
+									quickPickMock.fireChangeValue("xy");
+									mock.timers.tick(400);
+									getDeferred("xy").resolve([{ value: "fresh-xy", description: "Fresh XY" }]);
+									await flushMicrotasks();
+									getDeferred("x").resolve([{ value: "stale-x", description: "Stale X" }]);
+									await flushMicrotasks();
+									assert.equal(quickPickMock.busy, false);
+									assert.deepEqual(quickPickMock.items.map((i) => i.value), ["fresh-xy"]);
+
+									quickPickMock.selectedItems = [quickPickMock.items[0]];
+									quickPickMock.fireAccept();
+								} finally {
+									if (!quickPickMock.disposed)
+										quickPickMock.hide();
+								}
+							})();
+						}
+					});
+					await interactionPromise;
+
+					assert.deepEqual(flow.executeCallRequestParams.formAnswers, [
+						{ id: "lazy", value: "fresh-xy" }
+					]);
+				} finally {
+					mock.timers.reset();
+				}
 			});
 		});
 
@@ -729,6 +1041,8 @@ async function runInteractiveFormTest(params: {
 	command?: string;
 	// The arguments to pass to the command.
 	commandArguments?: string[];
+	// Optional custom handler for `interactive/listEnum` queries.
+	onListEnum?: (query: string) => FormEnumEntry[] | Promise<FormEnumEntry[] | undefined> | undefined;
 }) {
 	// Options passed to the client. Our middleware gets installed here.
 	const clientOptions: LanguageClientOptions = {};
@@ -753,7 +1067,6 @@ async function runInteractiveFormTest(params: {
 		initializeResult: {
 			capabilities: serverCapabilities
 		},
-		// eslint-disable-next-line @typescript-eslint/require-await -- Keep exceptions async.
 		sendRequest: async (method: string, requestParams: Record<string, unknown>) => {
 			if (method === "command/resolve") {
 				resolveCallCount++;
@@ -775,6 +1088,8 @@ async function runInteractiveFormTest(params: {
 			if (method === "interactive/listEnum") {
 				assert.ok(requestParams.source);
 				assert.notEqual(requestParams.query, undefined); // Will be empty string for initial request.
+				if (params.onListEnum && typeof requestParams.query === "string")
+					return params.onListEnum(requestParams.query);
 				return params.lazyEnumEntries;
 			}
 			if (method === "workspace/executeCommand") {
