@@ -149,6 +149,8 @@ describe("extension", () => {
 		assert.equal(privateApi.analyzer, undefined);
 		assert.equal(privateApi.flutterDaemon, undefined);
 		assert.equal(privateApi.deviceManager, undefined);
+		assert.equal(privateApi.toolingDaemon, undefined);
+		assert.equal(privateApi.getToolEnv().FLUTTER_ROOT, undefined);
 		assert.equal(extApi.sdks.dart, undefined);
 		assert.equal(extApi.sdks.flutter, undefined);
 
