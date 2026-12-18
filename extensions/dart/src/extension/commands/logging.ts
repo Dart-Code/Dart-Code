@@ -1,3 +1,4 @@
+import * as fs from "fs";
 import * as path from "path";
 import * as vs from "vscode";
 import { captureLogsMaxLineLength } from "../../../../../src/shared/constants";
@@ -16,6 +17,7 @@ export let isLogging = false;
 export class LoggingCommands implements IAmDisposable {
 	private disposables: IAmDisposable[] = [];
 	private readonly activeLogCompleters = new Set<PromiseCompleter<void>>();
+	private readonly activeLogFilenames = new Set<string>();
 	private onCaptureLogsEmitter = new vs.EventEmitter<boolean>();
 	public readonly onCaptureLogs = this.onCaptureLogsEmitter.event;
 	private isDisposed = false;
@@ -77,7 +79,8 @@ export class LoggingCommands implements IAmDisposable {
 		if (this.isDisposed)
 			return undefined;
 
-		const logFilename = path.join(forceWindowsDriveLetterToUppercase(this.extensionLogPath), this.generateFilename());
+		const logFolder = forceWindowsDriveLetterToUppercase(this.extensionLogPath);
+		const logFilename = this.generateUniqueFilename(logFolder);
 		const logUri = vs.Uri.file(logFilename);
 		createFolderForFile(logFilename);
 
@@ -87,6 +90,7 @@ export class LoggingCommands implements IAmDisposable {
 		this.disposables.push(logger);
 		const completer = new PromiseCompleter<void>();
 		this.activeLogCompleters.add(completer);
+		this.activeLogFilenames.add(logFilename);
 
 		const isFlutter = this.workspaceContext.hasAnyFlutterProjects || hasFlutterExtension;
 		try {
@@ -113,6 +117,7 @@ export class LoggingCommands implements IAmDisposable {
 			if (index !== -1)
 				this.disposables.splice(index, 1);
 			await logger.dispose();
+			this.activeLogFilenames.delete(logFilename);
 		}
 
 		if (this.isDisposed)
@@ -144,11 +149,22 @@ export class LoggingCommands implements IAmDisposable {
 		void vs.commands.executeCommand("setContext", DART_IS_CAPTURING_LOGS_CONTEXT, isCapturing);
 	}
 
-	private generateFilename(): string {
+	/**
+	 * Generates a unique log filename in `logFolder`, appending a numeric suffix (`-2`, `-3`, ...)
+	 * if the timestamped file already exists or is actively being captured.
+	 */
+	private generateUniqueFilename(logFolder: string): string {
 		const pad = (s: string | number) => `0${s.toString()}`.slice(-2);
 		const now = new Date();
 		const formattedDate = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}`;
-		return `Dart-Code-Log-${formattedDate}.txt`;
+		let suffix = 1;
+		while (true) {
+			const filename = `Dart-Code-Log-${formattedDate}${suffix === 1 ? "" : `-${suffix}`}.txt`;
+			const fullPath = path.join(logFolder, filename);
+			if (!this.activeLogFilenames.has(fullPath) && !fs.existsSync(fullPath))
+				return fullPath;
+			suffix++;
+		}
 	}
 
 	/**
