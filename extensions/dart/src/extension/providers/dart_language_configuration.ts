@@ -52,19 +52,19 @@ export class DartLanguageConfiguration implements LanguageConfiguration {
 			// Double-slash with space when there's already an existing space after
 			// so we don't need to insert one.
 			action: { indentAction: IndentAction.None, appendText: "//" },
-			afterText: / .*$/,
+			afterText: /^ .*$/,
 			beforeText: /^\s*\/\//,
 		},
 		{
 			// Double-slash with space when there's not already an existing space after.
 			action: { indentAction: IndentAction.None, appendText: "// " },
-			afterText: /[^ ]+$/,
+			afterText: /^[^ ].*$/,
 			beforeText: /^\s*\/\/ /,
 		},
 		{
 			// Double-slash without space.
 			action: { indentAction: IndentAction.None, appendText: "//" },
-			afterText: /.+$/,
+			afterText: /^.+$/,
 			beforeText: /^\s*\/\//,
 		},
 	];
