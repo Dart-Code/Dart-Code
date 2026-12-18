@@ -963,6 +963,90 @@ describe("flutter test debugger", () => {
 			assert.equal(rerunIntegration.toolArgs?.includes(emulatedAndroidMobile.id), false);
 			assert.ok((rerunIntegration.toolArgs?.filter((a) => a === "--timeout").length ?? 0) <= 1);
 		});
+
+		it("prompts on rerun after batch-suppressed integration tests when switching to an unsupported device, while preserving explicit suppressPrompts", async () => {
+			const workspaceFolder = vs.workspace.workspaceFolders?.[0];
+			assert.ok(workspaceFolder);
+
+			const dm = privateApi.deviceManager!;
+			const originalDevice = dm.currentDevice;
+			defer("Restore currentDevice", () => { dm.currentDevice = originalDevice; });
+			sb.stub(dm, "updateStatusBar").resolves();
+			sb.stub(privateApi.flutterDaemon!.capabilities, "providesPlatformTypes").get(() => true);
+			sb.stub(dm, "tryGetSupportedPlatformTypes").resolves(["android"]);
+			const showDevicePicker = sb.stub(dm, "showDevicePicker");
+			const showInformationMessage = sb.stub(vs.window, "showInformationMessage").resolves(undefined);
+
+			// 1. Batch-suppressed launch strips suppressPromptsForBatch so manual reruns prompt normally.
+			dm.currentDevice = emulatedAndroidMobile;
+			const initialBatch = await resolveWithProvider(workspaceFolder, {
+				name: "Integration Tests",
+				program: fsPath(flutterIntegrationTestFile),
+				request: "launch",
+				suppressPromptsForBatch: true,
+				type: "dart",
+			});
+			assert.ok(initialBatch);
+			assert.equal(initialBatch.deviceId, emulatedAndroidMobile.id);
+			assert.equal("suppressPromptsForBatch" in initialBatch, false);
+
+			// Switch to a device unsupported by this project; rerun should prompt and surface errors if still invalid.
+			dm.currentDevice = emulatediOSMobile;
+			const rerunConfigs: ResolvedDartDebugConfig[] = [];
+			stubStartDebuggingWithResolution(rerunConfigs);
+			showDevicePicker.resolves(emulatediOSMobile);
+			await vs.commands.executeCommand("dart.rerunLastTestDebugSession");
+			assert.equal(rerunConfigs.length, 0);
+			assert.ok(showDevicePicker.calledOnce);
+			assert.ok(showInformationMessage.calledOnceWithExactly("Cannot launch without a valid device for this project"));
+
+			// Selecting a supported device in the picker lets the rerun succeed.
+			showDevicePicker.resetHistory();
+			showInformationMessage.resetHistory();
+			showDevicePicker.resolves(emulatedAndroidMobile);
+			await vs.commands.executeCommand("dart.rerunLastTestDebugSession");
+			assert.equal(rerunConfigs.length, 1);
+			assert.ok(showDevicePicker.calledOnce);
+			assert.ok(showInformationMessage.notCalled);
+			assert.equal(rerunConfigs[0].deviceId, emulatedAndroidMobile.id);
+			assert.equal(rerunConfigs[0].name, `Integration Tests (${emulatedAndroidMobile.name})`);
+			assert.equal("suppressPromptsForBatch" in rerunConfigs[0], false);
+
+			// 2. Explicit suppressPrompts: true in config is preserved across reruns.
+			showDevicePicker.resetHistory();
+			showInformationMessage.resetHistory();
+			dm.currentDevice = emulatedAndroidMobile;
+			const initialExplicitTrue = await resolveWithProvider(workspaceFolder, {
+				name: "Integration Tests",
+				program: fsPath(flutterIntegrationTestFile),
+				request: "launch",
+				suppressPrompts: true,
+				type: "dart",
+			});
+			assert.ok(initialExplicitTrue);
+
+			dm.currentDevice = emulatediOSMobile;
+			await vs.commands.executeCommand("dart.rerunLastTestDebugSession");
+			assert.equal(rerunConfigs.length, 1);
+			assert.ok(showDevicePicker.notCalled);
+			assert.ok(showInformationMessage.notCalled);
+
+			// 3. Explicit suppressPrompts: false takes precedence over suppressPromptsForBatch: true.
+			showDevicePicker.resetHistory();
+			showDevicePicker.resolves(emulatedAndroidMobile);
+			const explicitFalseWithBatch = await resolveWithProvider(workspaceFolder, {
+				name: "Integration Tests",
+				program: fsPath(flutterIntegrationTestFile),
+				request: "launch",
+				suppressPrompts: false,
+				suppressPromptsForBatch: true,
+				type: "dart",
+			});
+			assert.ok(explicitFalseWithBatch);
+			assert.ok(showDevicePicker.calledOnce);
+			assert.equal(explicitFalseWithBatch.deviceId, emulatedAndroidMobile.id);
+			assert.equal("suppressPromptsForBatch" in explicitFalseWithBatch, false);
+		});
 	});
 
 	describe("flags test suite starts", () => {

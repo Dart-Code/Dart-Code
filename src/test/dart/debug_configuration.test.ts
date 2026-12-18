@@ -563,10 +563,13 @@ describe("dart test debugger", () => {
 			assert.equal(capturedConfig.program, fsPath(helloWorldTestSelective1File));
 			assert.deepStrictEqual(capturedConfig.args, [path.join("test", "selective2_test.dart")]);
 			assert.deepStrictEqual(capturedConfig.additionalTestPaths, [fsPath(helloWorldTestSelective2File)]);
+			assert.equal(capturedConfig.suppressPromptsForBatch, true);
+			assert.equal(capturedConfig.suppressPrompts, undefined);
 
 			const resolvedConfig = await privateApi.debugProvider.resolveDebugConfigurationWithSubstitutedVariables!(capturedFolder, capturedConfig);
 			assert.ok(resolvedConfig);
 			assert.equal("additionalTestPaths" in resolvedConfig, false);
+			assert.equal("suppressPromptsForBatch" in resolvedConfig, false);
 			for (const entry of [selective1, selective2]) {
 				assert.equal(entry.suite.isRunningWholeSuite, true);
 				assert.equal(entry.resultTest.isStale, true);
