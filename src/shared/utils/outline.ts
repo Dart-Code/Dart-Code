@@ -189,30 +189,37 @@ export class TestOutlineVisitor extends OutlineVisitor {
 
 	private addTest(outline: Outline, base: (outline: Outline) => void) {
 		const parsedName = parseTestNameFromOutline(outline.element.name);
-		if (!parsedName?.name || !outline.element.range)
+		if (!parsedName || !outline.element.range)
 			return;
-		this.segments.push(parsedName);
-		const segments = this.segments.slice();
-		const fullName = segments.map((segment) => segment.name).join(" ");
-		const isDynamic = segments.some((segment) => segment.isDynamic);
 		const isGroup = outline.element.kind === "UNIT_TEST_GROUP";
-		const range = outline.codeRange || outline.range || (outline.element ? outline.element.range : undefined);
-		const info = {
-			isDynamic,
-			segments,
-			isOutlineNodeNotFromMainFunction: !this.isInsideTopLevelMain,
-			file: this.file,
-			fullName,
-			isGroup,
-			range,
-		};
-		this.tests.push(info);
-		if (range) {
-			if (!this.testsByLine[range.start.line])
-				this.testsByLine[range.start.line] = [];
-			this.testsByLine[range.start.line].push(info);
-		}
+		if (!parsedName.name && !isGroup)
+			return;
+
+		this.segments.push(parsedName);
 		try {
+			// Skip recording unnamed `group('', ...)` wrappers while keeping their empty segment
+			// so child full names still match `package:test` runtime names and `--name` filters.
+			if (parsedName.name) {
+				const segments = this.segments.slice();
+				const fullName = segments.map((segment) => segment.name).join(" ");
+				const isDynamic = segments.some((segment) => segment.isDynamic);
+				const range = outline.codeRange || outline.range || (outline.element ? outline.element.range : undefined);
+				const info = {
+					isDynamic,
+					segments,
+					isOutlineNodeNotFromMainFunction: !this.isInsideTopLevelMain,
+					file: this.file,
+					fullName,
+					isGroup,
+					range,
+				};
+				this.tests.push(info);
+				if (range) {
+					if (!this.testsByLine[range.start.line])
+						this.testsByLine[range.start.line] = [];
+					this.testsByLine[range.start.line].push(info);
+				}
+			}
 			base.bind(this)(outline);
 		} finally {
 			this.segments.pop();

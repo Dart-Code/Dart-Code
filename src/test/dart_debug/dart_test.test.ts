@@ -1046,6 +1046,81 @@ hello_world
 		assert.ok(ranges.includes("calculates total: 36:4-38:6"), `Expected full range for calculates total in:\n${ranges}`);
 	});
 
+	it("discovers, runs, and filters tests and subgroups inside unnamed group('') end-to-end", async () => {
+		// https://github.com/Dart-Code/Dart-Code/issues/6671
+		defer("Restore empty_test.dart", async () => {
+			writeFileSync(fsPath(helloWorldTestEmptyFile), "");
+			await vs.commands.executeCommand("workbench.action.files.revert");
+		});
+		writeFileSync(fsPath(helloWorldTestEmptyFile), "");
+		await openFile(helloWorldTestEmptyFile);
+		await setTestContent(`
+import 'package:test/test.dart';
+
+void main() {
+  test('top level test', () {});
+  group('', () {
+    test('failing test in unnamed group', () {
+      expect(1, equals(2));
+    });
+    group('', () {
+      test('nested unnamed test', () {});
+    });
+    group('nested group', () {
+      test('nested test', () {});
+    });
+  });
+  group('named outer', () {
+    group('', () {
+      test('inner test', () {});
+    });
+  });
+}
+		`.trim());
+		await currentEditor().document.save();
+		await getExpectedOutline();
+		privateApi.testDiscoverer?.forceUpdate(helloWorldTestEmptyFile);
+
+		checkTreeNodeResults(makeTestTextTree({ uriFilter: helloWorldTestEmptyFile }).join("\n"), `
+hello_world
+    test/empty_test.dart [0/5 passed] Unknown
+        top level test Unknown
+        failing test in unnamed group Unknown
+        nested unnamed test Unknown
+        nested group [0/1 passed] Unknown
+            nested test Unknown
+        named outer [0/1 passed] Unknown
+            inner test Unknown
+		`);
+
+		const controller = privateApi.testController!;
+		const suiteItem = findSuiteNode(fsPath(helloWorldTestEmptyFile));
+		await controller.runTests(false, false, new vs.TestRunRequest([suiteItem]), fakeCancellationToken);
+
+		checkTreeNodeResults(makeTestTextTree({ uriFilter: helloWorldTestEmptyFile }).join("\n"), `
+hello_world
+    test/empty_test.dart [4/5 passed] Failed
+        top level test Passed
+        failing test in unnamed group Failed
+        nested unnamed test Passed
+        nested group [1/1 passed] Passed
+            nested test Passed
+        named outer [1/1 passed] Passed
+            inner test Passed
+		`);
+
+		const ranges = getTestRanges(helloWorldTestEmptyFile);
+		assert.ok(ranges.includes("failing test in unnamed group: 5:4-7:6"), `Expected full range for failing test in:\n${ranges}`);
+		assert.ok(ranges.includes("nested group: 11:4-13:6"), `Expected full range for nested group in:\n${ranges}`);
+		assert.ok(ranges.includes("nested test: 12:6-12:32"), `Expected full range for nested test in:\n${ranges}`);
+		assert.ok(ranges.includes("named outer: 15:2-19:4"), `Expected full range for named outer in:\n${ranges}`);
+		assert.ok(ranges.includes("inner test: 17:6-17:31"), `Expected full range for inner test in:\n${ranges}`);
+
+		// Running an individual test inside group('') by name must match and pass.
+		await setConfigForTest("dart", "testInvocationMode", "name");
+		await checkRunSingleTestFromCodeLens(helloWorldTestEmptyFile, `test^('inner test'`, "named outer  inner test");
+	});
+
 	it("reports errors thrown in main() before setUp() in TestController and clears them when fixed", async () => {
 		// https://github.com/Dart-Code/Dart-Code/issues/6437
 		const emptyTestPath = fsPath(helloWorldTestEmptyFile);
