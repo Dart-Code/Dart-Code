@@ -13,6 +13,10 @@ export class FlutterWidgetPreviewServer extends StdIOService<UnknownNotification
 	private readonly previewUrlCompleter = new PromiseCompleter<string | undefined>();
 	public readonly previewUrl = this.previewUrlCompleter.promise;
 
+	public get hasPreviewUrlCompleted(): boolean {
+		return this.previewUrlCompleter.isComplete;
+	}
+
 	constructor(
 		logger: Logger,
 		readonly flutterSdkPath: string,
@@ -22,9 +26,9 @@ export class FlutterWidgetPreviewServer extends StdIOService<UnknownNotification
 	) {
 		super(new CategoryLogger(logger, LogCategory.FlutterWidgetPreview), config.maxLogLineLength, true, true);
 
-		void Promise.all([
-			dtdUri ?? Promise.resolve(),
-			devToolsServerUri ?? Promise.resolve(),
+		void Promise.allSettled([
+			dtdUri ?? Promise.resolve(undefined),
+			devToolsServerUri ?? Promise.resolve(undefined),
 		]).then(() => {
 			if (this.isDisposed)
 				return;
@@ -57,6 +61,12 @@ export class FlutterWidgetPreviewServer extends StdIOService<UnknownNotification
 			this.createProcess(this.tempWorkingDirectory, flutterExecutable, args, { toolEnv: getToolEnv() });
 		} catch (e) {
 			this.logger.error(`Failed to start Widget Preview server: ${String(e)}`);
+			if (!this.previewUrlCompleter.isComplete) {
+				if (this.isDisposed || this.isShuttingDown)
+					this.previewUrlCompleter.resolve(undefined);
+				else
+					this.previewUrlCompleter.reject(e instanceof Error ? e : new Error(String(e)));
+			}
 		}
 	}
 
@@ -88,7 +98,12 @@ export class FlutterWidgetPreviewServer extends StdIOService<UnknownNotification
 	protected handleExit(code: number | null, signal: NodeJS.Signals | null) {
 		super.handleExit(code, signal);
 		// If it never started up, we'll need to signal it's broken to anyone
-		// waiting on this url.
-		this.previewUrlCompleter.reject(new Error(`Widget Preview server process terminated`));
+		// waiting on this url (or resolve undefined if shutting down/disposed).
+		if (!this.previewUrlCompleter.isComplete) {
+			if (this.isDisposed || this.isShuttingDown)
+				this.previewUrlCompleter.resolve(undefined);
+			else
+				this.previewUrlCompleter.reject(new Error(`Widget Preview server process terminated`));
+		}
 	}
 }

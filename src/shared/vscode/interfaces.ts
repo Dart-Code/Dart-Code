@@ -1,4 +1,4 @@
-import { BreakpointsChangeEvent, CancellationToken, DebugAdapterDescriptor, DebugAdapterTrackerFactory, DebugConfiguration, DebugConfigurationProvider, DebugSession, DebugSessionCustomEvent, DecorationOptions, McpServerDefinitionProvider, OutputChannel, Progress, QuickPickItem, StatusBarItem, TestController, TestItem, TestRun, TestRunRequest, TextDocument, TextEditor, ThemeColor, TreeDataProvider, TreeItem, Uri } from "vscode";
+import { BreakpointsChangeEvent, CancellationToken, DebugAdapterDescriptor, DebugAdapterTrackerFactory, DebugConfiguration, DebugConfigurationProvider, DebugSession, DebugSessionCustomEvent, DecorationOptions, Event, McpServerDefinitionProvider, OutputChannel, Progress, QuickPickItem, StatusBarItem, TestController, TestItem, TestRun, TestRunRequest, TextDocument, TextEditor, ThemeColor, TreeDataProvider, TreeItem, Uri } from "vscode";
 import * as lsp from "../analysis/lsp/custom_protocol";
 import { Analyzer } from "../analyzer";
 import { DartCapabilities } from "../capabilities/dart";
@@ -266,6 +266,15 @@ export interface InternalExtensionApi {
 		dispose(): Promise<void>;
 	};
 	createHotReloadOnSaveHandler?: () => IAmDisposable & { readonly hasFileSystemWatcher: boolean };
+	createWidgetPreviewManagerForTest?: (options: {
+		location: "sidebar" | "beside";
+		behavior: "startEagerly" | "startLazily";
+		dtdUri?: Promise<string | undefined>;
+		devtoolsServerUri?: Promise<string | undefined>;
+		tempWorkingDirectory?: string;
+	}) => IAmDisposable & {
+		showPreview(): Promise<void>;
+	};
 	getExperiments?: (logger: Logger, workspaceContext: WorkspaceContext, context: Context) => unknown;
 	hotReloadOnSaveHandler?: {
 		readonly hasFileSystemWatcher: boolean;
@@ -297,8 +306,13 @@ export interface InternalExtensionApi {
 			unload(): void;
 			reload(): void;
 		};
-		createWidgetPreviewEmbeddedView(previewUrls: Promise<{ viewUrl: string; authUrls: string[] | undefined }>, pageTitle: string): IAmDisposable & { show(): void };
-		createWidgetPreviewSidebarView(previewUrls: Promise<{ viewUrl: string; authUrls: string[] | undefined }>): IAmDisposable & { show(): void };
+		createWidgetPreviewEmbeddedView(previewUrls: Promise<{ viewUrl: string; authUrls: string[] | undefined } | undefined>, pageTitle: string): IAmDisposable & { show(): void };
+		createWidgetPreviewSidebarView(previewUrls?: Promise<{ viewUrl: string; authUrls: string[] | undefined } | undefined>): IAmDisposable & {
+			show(): void;
+			setUrls(urls: { viewUrl: string; authUrls: string[] | undefined }): void;
+			showMessage(title: string, body: string, showRetry?: boolean): void;
+			readonly onDidRetry: Event<void>;
+		};
 	};
 }
 

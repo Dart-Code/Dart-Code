@@ -246,6 +246,15 @@ export class ChildProcessSpawnStub {
 		return new ChildProcessSpawnStub((bin, args) => ChildProcessSpawnStub.isExecutable(bin, executableNames.flutter) && ChildProcessSpawnStub.includesArg(args, "pub"), options);
 	}
 
+	/** Fakes `flutter widget-preview` invocations. */
+	static flutterWidgetPreview(options?: FakeSpawnResult | (() => FakeSpawnResult)) {
+		return new ChildProcessSpawnStub((bin, args) => {
+			if (!ChildProcessSpawnStub.isExecutable(bin, executableNames.flutter) || !ChildProcessSpawnStub.includesArg(args, "widget-preview"))
+				return undefined;
+			return typeof options === "function" ? options() : (options ?? {});
+		});
+	}
+
 	/** Fakes invocations of the Android Studio launcher executable (`studio`, `studio.sh`, `studio64.exe`). */
 	static androidStudio(options?: FakeSpawnResult) {
 		return new ChildProcessSpawnStub((bin) => {
