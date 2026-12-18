@@ -3,8 +3,8 @@ import * as lsp from "../../../../../src/shared/analysis/lsp/custom_protocol";
 import { IAmDisposable } from "../../../../../src/shared/interfaces";
 import { disposeAll, flatMap } from "../../../../../src/shared/utils";
 import { fsPath } from "../../../../../src/shared/utils/fs";
+import { positionsEqual } from "../../../../../src/shared/utils/positions";
 import { SingleDocumentPositionTracker } from "../../../../../src/shared/vscode/trackers";
-import { lspToPosition } from "../../../../../src/shared/vscode/utils";
 import { LspAnalyzer } from "../analysis/analyzer";
 import { config } from "../config";
 
@@ -164,10 +164,12 @@ export class FlutterUiGuideDecorations implements IAmDisposable {
 			return;
 
 		// Check that the outline we got looks like it still matches the document.
-		// If the lengths are different, just bail without doing anything since
+		// If the end positions are different, just bail without doing anything since
 		// there have probably been new edits and we'll get a new outline soon.
-		const outlineLength = editor.document.offsetAt(lspToPosition(outline.range.end));
-		if (editor.document.getText().length !== outlineLength)
+		// Compare against `document.positionAt(length)` rather than `document.offsetAt(...)`
+		// because `offsetAt` clamps out-of-bounds positions past EOF to `document.getText().length`.
+		const expectedEnd = editor.document.positionAt(editor.document.getText().length);
+		if (!positionsEqual(outline.range.end, expectedEnd))
 			return;
 
 		const guides = this.extractGuides(editor.document, outline);
