@@ -2,6 +2,7 @@ import { DebugProtocol } from "@vscode/debugprotocol";
 import { strict as assert } from "assert";
 import * as path from "path";
 import * as vs from "vscode";
+import { IS_INSPECTING_WIDGET_CONTEXT } from "../../shared/constants.contexts";
 import { DebuggerType, VmServiceExtension } from "../../shared/enums";
 import { versionIsAtLeast } from "../../shared/utils";
 import { fsPath } from "../../shared/utils/fs";
@@ -538,5 +539,32 @@ describe(`flutter run debugger (only test device)`, () => {
 		const buttons = args[1] as string[];
 		assert.ok(message.includes("A RenderFlex overflowed by"));
 		assert.ok(buttons[0], "Inspect Widget");
+	});
+
+	it("resets inspect widget state when debug session terminates", async () => {
+		const config = await startDebugger(dc, flutterHelloWorldMainFile);
+		await waitAllThrowIfTerminates(dc,
+			dc.flutterAppStarted(),
+			dc.configurationSequence(),
+			dc.launch(config),
+		);
+
+		await waitForResult(() => privateApi.debugCommands.vmServices.serviceExtensionIsLoaded(VmServiceExtension.InspectorSelectMode), "Inspector select mode loaded");
+
+		const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
+		await vs.commands.executeCommand("flutter.inspectWidget.autoCancel");
+		await waitForResult(() => privateApi.debugCommands.isInspectingWidget === true, "isInspectingWidget became true");
+		assert.equal(privateApi.debugCommands.autoCancelNextInspectWidgetMode, true);
+		await ensureServiceExtensionValue(VmServiceExtension.InspectorSelectMode, true, dc);
+
+		executeCommand.resetHistory();
+		await waitAllThrowIfTerminates(dc,
+			dc.waitForEvent("terminated"),
+			dc.terminateRequest(),
+		);
+
+		await waitForResult(() => privateApi.debugCommands.isInspectingWidget === false, "isInspectingWidget reset to false");
+		assert.equal(privateApi.debugCommands.autoCancelNextInspectWidgetMode, false);
+		assert.ok(executeCommand.calledWithExactly("setContext", IS_INSPECTING_WIDGET_CONTEXT, false));
 	});
 });

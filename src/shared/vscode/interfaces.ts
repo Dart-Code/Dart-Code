@@ -86,11 +86,13 @@ export interface AddSdkToPathCommandHandler {
 
 export interface DebugCommandHandler {
 	applyNewDebugOption(): void;
+	autoCancelNextInspectWidgetMode: boolean;
 	currentDebugOption: DebugOption;
 	debugOptions: StatusBarItem;
 	getDebugSession(): Promise<{ session: DebugSession } | undefined>;
 	handleBreakpointChange(e: BreakpointsChangeEvent): void;
 	hasPromptedAboutDebugSettings: boolean;
+	isInspectingWidget: boolean;
 	setSendLogsToClient(enabled: boolean): void;
 	suppressFlutterWidgetErrors: boolean;
 	toolingDaemon: Pick<DartToolingDaemon, "getVmServices"> | undefined;

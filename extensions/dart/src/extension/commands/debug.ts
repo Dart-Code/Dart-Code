@@ -73,7 +73,8 @@ export class DebugCommands implements IAmDisposable {
 	public suppressFlutterWidgetErrors = false;
 
 	public isInspectingWidget = false;
-	private autoCancelNextInspectWidgetMode = false;
+	public autoCancelNextInspectWidgetMode = false;
+	private autoCancelInspectWidgetTimer: NodeJS.Timeout | undefined;
 
 	public hasPromptedAboutDebugSettings = false;
 
@@ -124,18 +125,9 @@ export class DebugCommands implements IAmDisposable {
 		this.disposables.push(vs.commands.registerCommand("flutter.toggleDebugModeBanner", () => this.vmServices.toggle(VmServiceExtension.DebugBanner)));
 		this.disposables.push(vs.commands.registerCommand("flutter.togglePaintBaselines", () => this.vmServices.toggle(VmServiceExtension.PaintBaselines)));
 		this.disposables.push(vs.commands.registerCommand("flutter.toggleSlowAnimations", () => this.vmServices.toggle(VmServiceExtension.SlowAnimations, timeDilationNormal, timeDilationSlow)));
-		this.disposables.push(vs.commands.registerCommand("flutter.inspectWidget", () => {
-			this.autoCancelNextInspectWidgetMode = false;
-			void this.vmServices.toggle(VmServiceExtension.InspectorSelectMode, true, true);
-		}));
-		this.disposables.push(vs.commands.registerCommand("flutter.inspectWidget.autoCancel", () => {
-			this.autoCancelNextInspectWidgetMode = true;
-			void this.vmServices.toggle(VmServiceExtension.InspectorSelectMode, true, true);
-		}));
-		this.disposables.push(vs.commands.registerCommand("flutter.cancelInspectWidget", () => {
-			this.autoCancelNextInspectWidgetMode = false;
-			void this.vmServices.toggle(VmServiceExtension.InspectorSelectMode, false, false);
-		}));
+		this.disposables.push(vs.commands.registerCommand("flutter.inspectWidget", () => this.setInspectWidgetMode(true, false)));
+		this.disposables.push(vs.commands.registerCommand("flutter.inspectWidget.autoCancel", () => this.setInspectWidgetMode(true, true)));
+		this.disposables.push(vs.commands.registerCommand("flutter.cancelInspectWidget", () => this.setInspectWidgetMode(false, false)));
 
 		this.disposables.push(vs.commands.registerCommand("dart.openObservatory", async () => {
 			const session = await this.getDebugSession();
@@ -676,6 +668,7 @@ export class DebugCommands implements IAmDisposable {
 		if (debugSessions.length === 0) {
 			this.vmServices.markAllServicesUnloaded();
 			this.vmServices.markAllServiceExtensionsUnloaded();
+			this.vmServices.resetToDefaults();
 			this.debugOptions.hide();
 			this.debugMetrics.hide();
 			isInFlutterDebugModeDebugSession = false;
@@ -732,10 +725,8 @@ export class DebugCommands implements IAmDisposable {
 						const navigate = !isFlutterInspectorNavigation || this.devTools.getDevToolsLocation(widgetInspectorPage.id) !== "active";
 						if (navigate)
 							void vs.commands.executeCommand("_dart.jumpToLineColInUri", vs.Uri.parse(uri), line, col, true);
-						if (isFlutterInspectorNavigation && this.isInspectingWidget && this.autoCancelNextInspectWidgetMode) {
-							// Add a short delay because this will remove the visible selection.
-							setTimeout(() => vs.commands.executeCommand("flutter.cancelInspectWidget"), 1000);
-						}
+						if (isFlutterInspectorNavigation)
+							this.scheduleAutoCancelInspectWidget();
 					}
 					break;
 				}
@@ -749,10 +740,7 @@ export class DebugCommands implements IAmDisposable {
 				const navigate = !body.fromInspector || this.devTools.getDevToolsLocation(widgetInspectorPage.id) !== "active";
 				if (navigate)
 					void vs.commands.executeCommand("_dart.jumpToLineColInUri", vs.Uri.parse(body.file as string), body.line, body.column, body.inOtherEditorColumn);
-				if (this.isInspectingWidget && this.autoCancelNextInspectWidgetMode) {
-					// Add a short delay because this will remove the visible selection.
-					setTimeout(() => vs.commands.executeCommand("flutter.cancelInspectWidget"), 1000);
-				}
+				this.scheduleAutoCancelInspectWidget();
 			}
 		} else {
 			// Not handled, will fall through in the caller.
@@ -1122,7 +1110,42 @@ export class DebugCommands implements IAmDisposable {
 		void vs.commands.executeCommand("setContext", CURRENT_FILE_RUNNABLE, isRunnable);
 	}
 
+	private setInspectWidgetMode(enable: boolean, autoCancel = false): void {
+		this.clearAutoCancelInspectWidgetTimer();
+		this.autoCancelNextInspectWidgetMode = autoCancel;
+		void this.vmServices.toggle(VmServiceExtension.InspectorSelectMode, enable, enable);
+	}
+
+	/**
+	 * Resets Widget Inspector selection state and cancels any pending auto-cancel timer.
+	 */
+	public resetInspectWidgetState(): void {
+		this.isInspectingWidget = false;
+		this.autoCancelNextInspectWidgetMode = false;
+		this.clearAutoCancelInspectWidgetTimer();
+	}
+
+	private clearAutoCancelInspectWidgetTimer(): void {
+		if (this.autoCancelInspectWidgetTimer) {
+			clearTimeout(this.autoCancelInspectWidgetTimer);
+			this.autoCancelInspectWidgetTimer = undefined;
+		}
+	}
+
+	private scheduleAutoCancelInspectWidget(): void {
+		if (!this.isInspectingWidget || !this.autoCancelNextInspectWidgetMode)
+			return;
+
+		this.clearAutoCancelInspectWidgetTimer();
+		// Add a short delay because this will remove the visible selection.
+		this.autoCancelInspectWidgetTimer = setTimeout(() => {
+			this.autoCancelInspectWidgetTimer = undefined;
+			void vs.commands.executeCommand("flutter.cancelInspectWidget");
+		}, 1000);
+	}
+
 	public dispose(): void {
+		this.clearAutoCancelInspectWidgetTimer();
 		disposeAll(this.disposables);
 	}
 }

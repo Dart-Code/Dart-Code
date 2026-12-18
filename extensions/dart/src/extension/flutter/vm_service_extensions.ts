@@ -1,7 +1,7 @@
 import * as vs from "vscode";
 import { FlutterCapabilities } from "../../../../../src/shared/capabilities/flutter";
 import { isDartCodeTestRun, isWin } from "../../../../../src/shared/constants";
-import { SERVICE_CONTEXT_PREFIX, SERVICE_EXTENSION_CONTEXT_PREFIX } from "../../../../../src/shared/constants.contexts";
+import { IS_INSPECTING_WIDGET_CONTEXT, SERVICE_CONTEXT_PREFIX, SERVICE_EXTENSION_CONTEXT_PREFIX } from "../../../../../src/shared/constants.contexts";
 import { VmService, VmServiceExtension } from "../../../../../src/shared/enums";
 import { Logger } from "../../../../../src/shared/interfaces";
 import { fsPath } from "../../../../../src/shared/utils/fs";
@@ -9,8 +9,6 @@ import { DartDebugSessionInformation } from "../../../../../src/shared/vscode/in
 import { getDartWorkspaceFolders } from "../../../../../src/shared/vscode/utils";
 import { WorkspaceContext } from "../../../../../src/shared/workspace";
 import { DebugCommands, debugSessions } from "../commands/debug";
-
-const IS_INSPECTING_WIDGET_CONTEXT = "dart-code:flutter.isInspectingWidget";
 
 const keyTimeDilation = "timeDilation";
 const keyEnabled = "enabled";
@@ -167,21 +165,24 @@ export class VmServiceExtensions {
 	private syncContextStates(id: string, value: unknown) {
 		// eslint-disable-next-line @typescript-eslint/no-unsafe-enum-comparison
 		if (id === VmServiceExtension.InspectorSelectMode) {
+			const isInspecting = !!value;
 			/// Keep the context in sync so that the "Cancel Inspect Widget" command is enabled/disabled.
-			void vs.commands.executeCommand("setContext", IS_INSPECTING_WIDGET_CONTEXT, !!value);
-			this.debugCommands.isInspectingWidget = !!value;
+			void vs.commands.executeCommand("setContext", IS_INSPECTING_WIDGET_CONTEXT, isInspecting);
+			if (isInspecting)
+				this.debugCommands.isInspectingWidget = true;
+			else
+				this.debugCommands.resetInspectWidgetState();
 		}
 	}
 
 	/// Handles updates that come from the VM (eg. were updated by another tool).
 	private handleRemoteValueUpdate(id: string, value: unknown) {
+		value = this.extractServiceValue(value);
 		this.syncContextStates(id, value);
 
 		// Don't try to process service extension we don't know about.
 		if (this.currentExtensionValues[id] === undefined)
 			return;
-
-		value = this.extractServiceValue(value);
 
 		// If someone else updated it to something different to the value we're
 		// overriding, then remove our override.
@@ -201,10 +202,13 @@ export class VmServiceExtensions {
 		return value;
 	}
 
-	/// Resets all local state to defaults - used when terminating the last debug session (or
-	// starting the first) to ensure debug toggles don't "persist" across sessions.
+	/**
+	 * Resets all local state to defaults - used when terminating the last debug session (or
+	 * starting the first) to ensure debug toggles don't "persist" across sessions.
+	 */
 	public resetToDefaults() {
 		this.currentExtensionValues = {};
+		this.syncContextStates(VmServiceExtension.InspectorSelectMode, false);
 	}
 
 	/// Tracks registered services and updates contexts to enable VS Code commands.
@@ -252,6 +256,8 @@ export class VmServiceExtensions {
 		}
 		this.loadedServiceExtensions.length = 0;
 		this.loadedServiceExtensionIsolateIds.clear();
+		if (!this.currentExtensionValues[VmServiceExtension.InspectorSelectMode])
+			this.syncContextStates(VmServiceExtension.InspectorSelectMode, false);
 	}
 
 	// TODO: These services should be per-session!

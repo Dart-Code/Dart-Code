@@ -5,7 +5,8 @@ import * as path from "path";
 import * as sinon from "sinon";
 import * as vs from "vscode";
 import { debugLaunchProgressId, debugTerminatingProgressId, doNotAskAgainAction, doNotShowAgainAction, moreInfoAction, widgetInspectorPage } from "../../../shared/constants";
-import { DebugOption, DebuggerType, debugOptionNames, LogCategory, LogSeverity } from "../../../shared/enums";
+import { IS_INSPECTING_WIDGET_CONTEXT } from "../../../shared/constants.contexts";
+import { DebugOption, DebuggerType, debugOptionNames, LogCategory, LogSeverity, VmServiceExtension } from "../../../shared/enums";
 import { DartToolingDaemon } from "../../../shared/services/tooling_daemon";
 import { VmServiceInfo } from "../../../shared/services/tooling_daemon_services";
 import { PromiseCompleter } from "../../../shared/utils";
@@ -1452,6 +1453,193 @@ describe("debug commands", () => {
 				assert.deepStrictEqual(passedConfig, expectedConfig);
 				assert.equal("cwd" in passedConfig, false);
 			}
+		});
+	});
+
+	describe("flutter.inspectWidget state lifecycle", () => {
+		function emitExtensionAdded(session: vs.DebugSession, extensionRPC: VmServiceExtension, isolateId = "isolate-1") {
+			privateApi.debugCommands.handleDebugSessionCustomEvent({
+				body: { extensionRPC, isolateId },
+				event: "dart.serviceExtensionAdded",
+				session,
+			});
+		}
+
+		function emitExtensionStateChanged(session: vs.DebugSession, extension: VmServiceExtension, value: unknown) {
+			privateApi.debugCommands.handleDebugSessionCustomEvent({
+				body: { extension, value },
+				event: "flutter.serviceExtensionStateChanged",
+				session,
+			});
+		}
+
+		it("resets inspect widget state and override when the last debug session ends", async () => {
+			const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
+
+			for (const command of ["flutter.inspectWidget", "flutter.inspectWidget.autoCancel"] as const) {
+				const expectAutoCancel = command === "flutter.inspectWidget.autoCancel";
+				const session1 = startFakeDebugSession({ debuggerType: DebuggerType.Flutter, id: `inspect-1-${command}` });
+				emitExtensionAdded(session1, VmServiceExtension.InspectorSelectMode);
+
+				executeCommand.resetHistory();
+				await vs.commands.executeCommand(command);
+				assert.equal(privateApi.debugCommands.autoCancelNextInspectWidgetMode, expectAutoCancel);
+
+				emitExtensionStateChanged(session1, VmServiceExtension.InspectorSelectMode, true);
+				assert.equal(privateApi.debugCommands.isInspectingWidget, true);
+				assert.ok(executeCommand.calledWithExactly("setContext", IS_INSPECTING_WIDGET_CONTEXT, true));
+
+				executeCommand.resetHistory();
+				privateApi.debugCommands.handleDebugSessionEnd(session1);
+
+				assert.equal(privateApi.debugCommands.isInspectingWidget, false);
+				assert.equal(privateApi.debugCommands.autoCancelNextInspectWidgetMode, false);
+				assert.ok(executeCommand.calledWithExactly("setContext", IS_INSPECTING_WIDGET_CONTEXT, false));
+
+				// Starting a fresh session must not re-apply InspectorSelectMode from the ended session.
+				const session2 = startFakeDebugSession({ debuggerType: DebuggerType.Flutter, id: `inspect-2-${command}` });
+				const customRequest = sb.spy(session2, "customRequest");
+				emitExtensionAdded(session2, VmServiceExtension.InspectorSelectMode);
+				await Promise.resolve();
+
+				assert.ok(customRequest.notCalled);
+				assert.equal(privateApi.debugCommands.isInspectingWidget, false);
+				assert.equal(privateApi.debugCommands.autoCancelNextInspectWidgetMode, false);
+
+				privateApi.debugCommands.handleDebugSessionEnd(session2);
+			}
+		});
+
+		it("keeps inspect widget state until the last active debug session ends", async () => {
+			const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
+			const session1 = startFakeDebugSession({ debuggerType: DebuggerType.Flutter, id: "inspect-multi-1" });
+			const session2 = startFakeDebugSession({ debuggerType: DebuggerType.Flutter, id: "inspect-multi-2" });
+
+			await vs.commands.executeCommand("flutter.inspectWidget.autoCancel");
+			emitExtensionStateChanged(session1, VmServiceExtension.InspectorSelectMode, true);
+			assert.equal(privateApi.debugCommands.isInspectingWidget, true);
+			assert.equal(privateApi.debugCommands.autoCancelNextInspectWidgetMode, true);
+
+			// Ending the first session while another remains active must not reset inspect state.
+			executeCommand.resetHistory();
+			privateApi.debugCommands.handleDebugSessionEnd(session1);
+			assert.equal(privateApi.debugCommands.isInspectingWidget, true);
+			assert.equal(privateApi.debugCommands.autoCancelNextInspectWidgetMode, true);
+			assert.equal(executeCommand.calledWithExactly("setContext", IS_INSPECTING_WIDGET_CONTEXT, false), false);
+
+			// Ending the last session resets everything.
+			executeCommand.resetHistory();
+			privateApi.debugCommands.handleDebugSessionEnd(session2);
+			assert.equal(privateApi.debugCommands.isInspectingWidget, false);
+			assert.equal(privateApi.debugCommands.autoCancelNextInspectWidgetMode, false);
+			assert.ok(executeCommand.calledWithExactly("setContext", IS_INSPECTING_WIDGET_CONTEXT, false));
+		});
+
+		it("cancels pending auto-cancel timer when the debug session ends before it fires", async () => {
+			const clock = sb.useFakeTimers({ shouldClearNativeTimers: true, toFake: ["setTimeout", "clearTimeout"] });
+			defer("Restore fake timers", () => clock.restore());
+
+			const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
+			executeCommand.withArgs("_dart.jumpToLineColInUri", sinon.match.any).resolves();
+
+			const session1 = startFakeDebugSession({ debuggerType: DebuggerType.Flutter, id: "inspect-timer-1" });
+			await vs.commands.executeCommand("flutter.inspectWidget.autoCancel");
+			emitExtensionStateChanged(session1, VmServiceExtension.InspectorSelectMode, true);
+
+			// Trigger inspector navigation, scheduling the 1s auto-cancel timer, then end the session immediately.
+			privateApi.debugCommands.handleDebugSessionCustomEvent({
+				body: {
+					data: {
+						column: 1,
+						line: 1,
+						source: "flutter.inspector",
+						uri: helloWorldMainFile.toString(),
+					},
+					kind: "navigate",
+				},
+				event: "dart.toolEvent",
+				session: session1,
+			});
+			privateApi.debugCommands.handleDebugSessionEnd(session1);
+
+			// Start a new session and enable non-auto-cancel inspection; the stale timer must not cancel it.
+			const session2 = startFakeDebugSession({ debuggerType: DebuggerType.Flutter, id: "inspect-timer-2" });
+			const customRequest = sb.spy(session2, "customRequest");
+			await vs.commands.executeCommand("flutter.inspectWidget");
+			emitExtensionStateChanged(session2, VmServiceExtension.InspectorSelectMode, true);
+
+			executeCommand.resetHistory();
+			customRequest.resetHistory();
+			await clock.tickAsync(1500);
+
+			assert.equal(executeCommand.calledWithExactly("flutter.cancelInspectWidget"), false);
+			assert.equal(customRequest.calledWith("callService", sinon.match({ params: sinon.match({ enabled: false }) })), false);
+			assert.equal(privateApi.debugCommands.isInspectingWidget, true);
+			assert.equal(privateApi.debugCommands.autoCancelNextInspectWidgetMode, false);
+		});
+
+		it("handles string remote extension values, remote cancellation, and hot restart", async () => {
+			const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
+			const session = startFakeDebugSession({ debuggerType: DebuggerType.Flutter, id: "inspect-remote" });
+			const customRequest = sb.spy(session, "customRequest");
+
+			// String "false" from remote update must evaluate as false rather than truthy.
+			await vs.commands.executeCommand("flutter.inspectWidget.autoCancel");
+			emitExtensionStateChanged(session, VmServiceExtension.InspectorSelectMode, "true");
+			assert.equal(privateApi.debugCommands.isInspectingWidget, true);
+			assert.equal(privateApi.debugCommands.autoCancelNextInspectWidgetMode, true);
+
+			executeCommand.resetHistory();
+			emitExtensionStateChanged(session, VmServiceExtension.InspectorSelectMode, "false");
+			assert.equal(privateApi.debugCommands.isInspectingWidget, false);
+			assert.equal(privateApi.debugCommands.autoCancelNextInspectWidgetMode, false);
+			assert.ok(executeCommand.calledWithExactly("setContext", IS_INSPECTING_WIDGET_CONTEXT, false));
+
+			// External activation (without Dart-Code override) should reset on hot restart.
+			emitExtensionStateChanged(session, VmServiceExtension.InspectorSelectMode, true);
+			assert.equal(privateApi.debugCommands.isInspectingWidget, true);
+
+			executeCommand.resetHistory();
+			privateApi.debugCommands.handleDebugSessionCustomEvent({
+				body: {},
+				event: "dart.hotRestartRequest",
+				session,
+			});
+			assert.equal(privateApi.debugCommands.isInspectingWidget, false);
+			assert.ok(executeCommand.calledWithExactly("setContext", IS_INSPECTING_WIDGET_CONTEXT, false));
+
+			// Dart-Code-owned inspect mode persists across hot restart and re-sends on reload.
+			await vs.commands.executeCommand("flutter.inspectWidget.autoCancel");
+			emitExtensionStateChanged(session, VmServiceExtension.InspectorSelectMode, true);
+			customRequest.resetHistory();
+
+			privateApi.debugCommands.handleDebugSessionCustomEvent({
+				body: {},
+				event: "dart.hotRestartRequest",
+				session,
+			});
+			assert.equal(privateApi.debugCommands.autoCancelNextInspectWidgetMode, true);
+
+			emitExtensionAdded(session, VmServiceExtension.InspectorSelectMode, "isolate-2");
+			await waitForResult(() => customRequest.calledOnce);
+			assert.ok(customRequest.calledOnceWithExactly("callService", {
+				method: VmServiceExtension.InspectorSelectMode,
+				params: { enabled: true, isolateId: "isolate-2" },
+			}));
+		});
+
+		it("defensively resets stale inspect widget state when starting the first debug session", () => {
+			const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
+			assert.equal(privateApi.debugSessions.length, 0);
+
+			privateApi.debugCommands.isInspectingWidget = true;
+			privateApi.debugCommands.autoCancelNextInspectWidgetMode = true;
+
+			startFakeDebugSession({ debuggerType: DebuggerType.Flutter, id: "inspect-defensive-reset" });
+
+			assert.equal(privateApi.debugCommands.isInspectingWidget, false);
+			assert.equal(privateApi.debugCommands.autoCancelNextInspectWidgetMode, false);
+			assert.ok(executeCommand.calledWithExactly("setContext", IS_INSPECTING_WIDGET_CONTEXT, false));
 		});
 	});
 });
