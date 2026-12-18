@@ -21,8 +21,11 @@ export class FlutterUiGuideDecorations implements IAmDisposable {
 	private readonly borderDecoration = vs.window.createTextEditorDecorationType({
 		rangeBehavior: vs.DecorationRangeBehavior.OpenOpen,
 	});
+	private readonly initialBuildImmediate: NodeJS.Immediate;
+	private isDisposed = false;
 
 	constructor(private readonly analyzer: LspAnalyzer) {
+		this.disposables.push(this.borderDecoration);
 		// Update any editor that becomes active.
 		this.disposables.push(vs.window.onDidChangeActiveTextEditor((e) => this.buildForTextEditor(e)));
 
@@ -32,11 +35,14 @@ export class FlutterUiGuideDecorations implements IAmDisposable {
 
 			// Subscribe to updates from the tracker so we can update on keypress without
 			// waiting for new Outlines.
-			this.tracker.onGuidesChanged(([doc, guides]) => this.buildFromUpdatedGuides(doc, guides));
+			this.disposables.push(this.tracker.onGuidesChanged(([doc, guides]) => this.buildFromUpdatedGuides(doc, guides)));
 		}
 
 		// Update the current visible editor when we were registered.
-		setImmediate(() => this.buildForTextEditor(vs.window.activeTextEditor));
+		this.initialBuildImmediate = setImmediate(() => {
+			if (!this.isDisposed)
+				this.buildForTextEditor(vs.window.activeTextEditor);
+		});
 
 		// Whenever we get a new Flutter Outline, if it's for the active document,
 		// update that too.
@@ -53,6 +59,8 @@ export class FlutterUiGuideDecorations implements IAmDisposable {
 	}
 
 	public renderGuides(editor: vs.TextEditor, guides: WidgetGuide[]) {
+		if (this.isDisposed)
+			return;
 		const color = new vs.ThemeColor("dart.flutterUiGuides");
 		const guidesByLine: Record<number, WidgetGuide[]> = {};
 		for (const guide of guides) {
@@ -149,6 +157,8 @@ export class FlutterUiGuideDecorations implements IAmDisposable {
 	}
 
 	public dispose() {
+		this.isDisposed = true;
+		clearImmediate(this.initialBuildImmediate);
 		disposeAll(this.disposables);
 	}
 
@@ -158,6 +168,8 @@ export class FlutterUiGuideDecorations implements IAmDisposable {
 	}
 
 	public buildFromOutline(editor: vs.TextEditor, outline: lsp.FlutterOutline | undefined): void {
+		if (this.isDisposed)
+			return;
 		if (this.tracker)
 			this.tracker.clear();
 		if (!editor?.document || !outline)
@@ -218,6 +230,7 @@ class WidgetGuideTracker implements IAmDisposable {
 	public readonly onGuidesChanged = this.onGuidesChangedEmitter.event;
 
 	constructor() {
+		this.disposables.push(this.onGuidesChangedEmitter);
 		this.disposables.push(this.tracker);
 
 		this.tracker.onPositionsChanged(([doc, positions]) => {

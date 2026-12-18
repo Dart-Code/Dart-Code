@@ -3,9 +3,10 @@ import * as sinon from "sinon";
 import * as vs from "vscode";
 import { FlutterOutline } from "../../../shared/analysis/lsp/custom_protocol";
 import { ExtensionRestartReason } from "../../../shared/constants";
-import { activate, currentEditor, flutterHelloWorldCounterAppFile, flutterHelloWorldMainFile, getExpectedFlutterOutline, openFile, privateApi, rangeOf, sb, setConfigForTest, setTestContent, waitForNextAnalysis, waitForResult } from "../../helpers";
+import { activate, currentEditor, flutterHelloWorldCounterAppFile, flutterHelloWorldMainFile, getExpectedFlutterOutline, getPackages, openFile, privateApi, rangeOf, sb, setConfigForTest, setTestContent, waitForNextAnalysis, waitForResult } from "../../helpers";
 
 describe("flutter_ui_guides_decorations", () => {
+	before("get packages", () => getPackages());
 	beforeEach("activate", () => activate());
 
 	async function enableUiGuides(customTracking = false) {
@@ -13,6 +14,29 @@ describe("flutter_ui_guides_decorations", () => {
 		await setConfigForTest("dart", "previewFlutterUiGuidesCustomTracking", customTracking);
 		await vs.commands.executeCommand("_dart.reloadExtension", ExtensionRestartReason.Test);
 		await activate();
+	}
+
+	function trackUiGuideDecorationTypes() {
+		const realCreateDecorationType = vs.window.createTextEditorDecorationType.bind(vs.window);
+		const created: Array<{ decorationType: vs.TextEditorDecorationType; disposeSpy: sinon.SinonSpy }> = [];
+		sb.stub(vs.window, "createTextEditorDecorationType").callsFake((options) => {
+			const decorationType = realCreateDecorationType(options);
+			// Identify FlutterUiGuideDecorations' borderDecoration by its OpenOpen rangeBehavior without after/gutter options.
+			if (options.rangeBehavior !== vs.DecorationRangeBehavior.OpenOpen || options.after || options.gutterIconPath)
+				return decorationType;
+
+			const disposeSpy = sb.spy();
+			const wrapped: vs.TextEditorDecorationType = {
+				key: decorationType.key,
+				dispose: () => {
+					disposeSpy();
+					decorationType.dispose();
+				},
+			};
+			created.push({ decorationType: wrapped, disposeSpy });
+			return wrapped;
+		});
+		return created;
 	}
 
 	function spyBuildDecorations() {
@@ -277,5 +301,58 @@ Widget build() {
 		// Verify subsequent edits do not trigger the disposed tracker or update guides.
 		await editor.edit((eb) => eb.insert(new vs.Position(0, 0), "// post-dispose edit\n"));
 		assert.equal(updatedGuidesSpy.called, false);
+	});
+
+	it("disposes border decoration type across extension reloads and ignores post-dispose updates", async () => {
+		const created = trackUiGuideDecorationTypes();
+		await enableUiGuides(false);
+
+		assert.equal(created.length, 1);
+		assert.equal(created[0].disposeSpy.callCount, 0);
+
+		const getDecorations = spyBuildDecorations();
+		await waitForNextAnalysis(() => setTestContent(`
+import 'package:flutter/material.dart';
+
+Widget build() {
+  return Center(
+    child: Text('Hello'),
+  );
+}
+		`.trim()));
+		await waitForResult(() => !!getDecorations()?.length, "Wait for UI guide decorations before reload");
+
+		// Reload while UI guides remain enabled: the pre-reload decoration type must be disposed
+		// and a fresh one created, and guides re-render cleanly for the open editor.
+		await vs.commands.executeCommand("_dart.reloadExtension", ExtensionRestartReason.Test);
+		await privateApi.initialAnalysis;
+		await privateApi.currentAnalysis();
+
+		assert.equal(created[0].disposeSpy.calledOnce, true);
+		assert.equal(created.length, 2);
+		assert.equal(created[1].disposeSpy.callCount, 0);
+
+		const reloadedUiGuides = privateApi.flutterUiGuideDecorations;
+		assert.ok(reloadedUiGuides);
+		const reloadedBuildSpy = sb.spy(reloadedUiGuides, "buildDecorations");
+		const outline = await getExpectedFlutterOutline(currentEditor().document);
+
+		// Disposing manually should dispose the border decoration once and make subsequent updates no-ops.
+		reloadedUiGuides.dispose();
+		reloadedUiGuides.dispose();
+		assert.equal(created[1].disposeSpy.calledOnce, true);
+
+		reloadedBuildSpy.resetHistory();
+		reloadedUiGuides.renderGuides(currentEditor(), []);
+		reloadedUiGuides.buildFromOutline(currentEditor(), outline);
+		assert.equal(reloadedBuildSpy.called, false);
+
+		// Reload with UI guides disabled and verify no new UI guide decoration type is created
+		// and the manually disposed decoration type is not disposed a second time.
+		await setConfigForTest("dart", "previewFlutterUiGuides", false);
+		await vs.commands.executeCommand("_dart.reloadExtension", ExtensionRestartReason.Test);
+		assert.equal(created[1].disposeSpy.calledOnce, true);
+		assert.equal(created.length, 2);
+		assert.equal(privateApi.flutterUiGuideDecorations, undefined);
 	});
 });
