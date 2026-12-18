@@ -137,6 +137,7 @@ describe("test_outline_visitor", () => {
 		assert.deepStrictEqual(parseTestNameFromOutline(`test("''''")`), { isDynamic: false, name: "''''" });
 		assert.deepStrictEqual(parseTestNameFromOutline(`test("'''''")`), { isDynamic: false, name: "'''''" });
 		assert.deepStrictEqual(parseTestNameFromOutline(`test("''''''")`), { isDynamic: false, name: "" });
+		assert.deepStrictEqual(parseTestNameFromOutline(`test("'''foo'")`), { isDynamic: false, name: "'''foo'" });
 		assert.deepStrictEqual(parseTestNameFromOutline(`test("'''hello ''' '$x'")`), { isDynamic: true, name: "'''hello ''' '$x'" });
 		assert.deepStrictEqual(parseTestNameFromOutline(`test("'mismatched"")`), { isDynamic: false, name: `'mismatched"` });
 		assert.deepStrictEqual(parseTestNameFromOutline(`group("'price \${unclosed'")`), { isDynamic: false, name: "price ${unclosed" });

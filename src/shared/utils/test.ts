@@ -193,7 +193,11 @@ const singleQuoteDelimiters = ["'", "\""] as const;
 
 /**
  * Strips matching Dart string delimiters (`'''...'''`, `"""..."""`, `'...'`, `"..."`)
- * from an Outline description produced by `toSource()`.
+ * from an Outline description.
+ *
+ * Outline descriptions are either the evaluated string value for constant strings
+ * (which may itself contain literal quotes) or the raw `toSource()` text for
+ * interpolated/non-constant expressions.
  */
 function stripSourceQuotes(elementName: string): string {
 	for (const quote of tripleQuoteDelimiters) {
@@ -203,8 +207,13 @@ function stripSourceQuotes(elementName: string): string {
 		}
 	}
 
-	// Avoid stripping a single quote from inputs that start or end with triple quotes
-	// (such as literal `'''` strings or adjacent triple+single quoted strings).
+	// Inputs can still reach here starting or ending with a triple quote if the loop above
+	// did not match both delimiters with length >= 6:
+	// - Short literal constant strings of 3-5 quotes (for example, `'''` or `'''''`).
+	// - Asymmetric inputs such as a constant string `'''foo'` or adjacent interpolated
+	//   literals like `'''a $x''' 'b'`.
+	// Return unchanged so they do not fall through to the single-quote loop below, which
+	// would strip one quote from each end (e.g., `'''` -> `'`, `'''a $x''' 'b'` -> `''a $x''' 'b`).
 	if (tripleQuoteDelimiters.some((quote) => elementName.startsWith(quote) || elementName.endsWith(quote)))
 		return elementName;
 
