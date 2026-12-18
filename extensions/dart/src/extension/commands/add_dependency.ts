@@ -27,8 +27,19 @@ export class AddDependencyCommand extends BaseSdkCommands {
 	private readonly extensionStorageUri: vs.Uri;
 	public cache: PackageCacheData | undefined;
 	private nextPackageNameFetchTimeout: NodeJS.Timeout | undefined;
+	private _isDisposed = false;
+	public readonly initialLoadPromise: Promise<void>;
+	public currentFetchPromise: Promise<void> | undefined;
 
-	constructor(logger: Logger, context: Context, workspace: DartWorkspaceContext, dartCapabilities: DartCapabilities, private readonly pubApi: PubApi, private readonly analytics: Analytics) {
+	constructor(
+		logger: Logger,
+		context: Context,
+		workspace: DartWorkspaceContext,
+		dartCapabilities: DartCapabilities,
+		private readonly pubApi: PubApi,
+		private readonly analytics: Analytics,
+		extensionStorageUri?: vs.Uri,
+	) {
 		super(logger, context, workspace, dartCapabilities);
 
 		this.disposables.push(vs.commands.registerCommand("dart.addDependency", (uri: string | vs.Uri | undefined) => this.promptAndAddDependency(uri, false)));
@@ -36,27 +47,42 @@ export class AddDependencyCommand extends BaseSdkCommands {
 		this.disposables.push(vs.commands.registerCommand("_dart.addDependency", this.addDependency.bind(this)));
 		this.disposables.push(vs.commands.registerCommand("_dart.removeDependency", this.removeDependency.bind(this)));
 
-		this.extensionStorageUri = context.extensionStorageUri;
+		this.extensionStorageUri = extensionStorageUri ?? context.extensionStorageUri;
 		// Kick off async work to fetch then queue a new check.
-		this.loadAndFetch().catch((e) => this.logger.error(e));
+		this.initialLoadPromise = this.loadAndFetch().catch((e) => {
+			if (!this._isDisposed)
+				this.logger.error(e);
+		});
+	}
+
+	public get isDisposed(): boolean {
+		return this._isDisposed;
+	}
+
+	public get hasPendingPackageNameFetchTimeout(): boolean {
+		return this.nextPackageNameFetchTimeout !== undefined;
 	}
 
 	private async loadAndFetch() {
 		try {
 			await this.loadPackageCache();
 		} finally {
-			this.queueNextPackageNameFetch(this.cache?.cacheTimeRemainingMs ?? 0);
+			if (!this._isDisposed)
+				this.queueNextPackageNameFetch(this.cache?.cacheTimeRemainingMs ?? 0);
 		}
 	}
 
 	private async loadPackageCache(): Promise<void> {
 		try {
 			const bytes = await vs.workspace.fs.readFile(this.packageNameCacheUri);
+			if (this._isDisposed)
+				return;
 			const contents = new TextDecoder().decode(bytes);
 			this.cache = PackageCacheData.fromJson(contents.toString());
 			this.logger.info(`Loaded ${this.cache?.packageNames.length} package names from ${this.packageNameCacheUri.toString()}`);
 		} catch (e) {
-			this.logger.info(`Failed to read package cache file: ${String(e)}`);
+			if (!this._isDisposed)
+				this.logger.info(`Failed to read package cache file: ${String(e)}`);
 		}
 	}
 
@@ -67,41 +93,82 @@ export class AddDependencyCommand extends BaseSdkCommands {
 	private async savePackageCache(): Promise<void> {
 		try {
 			const json = this.cache?.toJson();
-			if (json) {
+			if (json && !this._isDisposed) {
 				const bytes = new TextEncoder().encode(json);
 				await vs.workspace.fs.writeFile(this.packageNameCacheUri, bytes);
+				if (!this._isDisposed)
+					this.logger.info(`Saved ${this.cache?.packageNames.length} in ${this.packageNameCacheUri.toString()}`);
 			}
-			this.logger.info(`Saved ${this.cache?.packageNames.length} in ${this.packageNameCacheUri.toString()}`);
 		} catch (e) {
-			this.logger.error(`Failed to save package cache file: ${String(e)}`);
+			if (!this._isDisposed)
+				this.logger.error(`Failed to save package cache file: ${String(e)}`);
+		}
+	}
+
+	private clearNextPackageNameFetchTimeout(): void {
+		if (this.nextPackageNameFetchTimeout) {
+			clearTimeout(this.nextPackageNameFetchTimeout);
+			this.nextPackageNameFetchTimeout = undefined;
 		}
 	}
 
 	private queueNextPackageNameFetch(ms: number) {
-		if (this.nextPackageNameFetchTimeout)
-			clearTimeout(this.nextPackageNameFetchTimeout);
-		this.nextPackageNameFetchTimeout = setTimeout(() => this.fetchPackageNames(), ms).unref();
+		this.clearNextPackageNameFetchTimeout();
+		if (this._isDisposed)
+			return;
+		this.nextPackageNameFetchTimeout = setTimeout(() => {
+			this.nextPackageNameFetchTimeout = undefined;
+			const fetchPromise = this.fetchPackageNames()
+				.catch((e) => {
+					if (!this._isDisposed)
+						this.logger.error(e);
+				})
+				.finally(() => {
+					if (this.currentFetchPromise === fetchPromise)
+						this.currentFetchPromise = undefined;
+				});
+			this.currentFetchPromise = fetchPromise;
+		}, ms).unref();
 	}
 
 	private async fetchPackageNames(): Promise<void> {
+		if (this._isDisposed)
+			return;
+
 		this.logger.info(`Caching Pub package names from ${this.pubApi.pubUrlBase}...`);
 		let results: PackageNameCompletionData | undefined;
 		try {
 			results = await this.pubApi.getPackageNames();
 		} catch (e) {
-			this.logger.error(`Failed to fetch Pub package names: ${String(e)}`);
+			if (!this._isDisposed)
+				this.logger.error(`Failed to fetch Pub package names: ${String(e)}`);
 		}
+		if (this._isDisposed)
+			return;
+
 		if (results?.packages) {
 			try {
 				this.cache = PackageCacheData.fromPackageNames(results.packages);
 				await this.savePackageCache();
 			} catch (e) {
-				this.logger.error(`Failed to cache Pub package names: ${String(e)}`);
+				if (!this._isDisposed)
+					this.logger.error(`Failed to cache Pub package names: ${String(e)}`);
 			}
 		} else {
 			this.logger.error(`Pub package name results were invalid`);
 		}
-		this.queueNextPackageNameFetch(PackageCacheData.maxCacheAgeMs);
+		if (!this._isDisposed)
+			this.queueNextPackageNameFetch(PackageCacheData.maxCacheAgeMs);
+	}
+
+	/**
+	 * Cancels pending package-name cache refreshes, clears cached package names, and disposes registered commands.
+	 */
+	public override dispose(): void {
+		this._isDisposed = true;
+		this.clearNextPackageNameFetchTimeout();
+		this.cache = undefined;
+		super.dispose();
 	}
 
 	private async promptAndAddDependency(uri: string | vs.Uri | undefined, isDevDependency: boolean) {

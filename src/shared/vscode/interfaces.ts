@@ -122,6 +122,8 @@ export interface FlutterCommandHandler {
 export interface InternalExtensionApi {
 	addDependencyCommand: {
 		cache: PackageCacheData | undefined;
+		readonly hasPendingPackageNameFetchTimeout: boolean;
+		readonly isDisposed: boolean;
 		getPackageEntries(userInput?: string): PickablePackage[];
 		promptForGitRef(): Promise<string | undefined>;
 		promptForGitUrl(): PromiseLike<string | undefined>;
@@ -263,6 +265,10 @@ export interface InternalExtensionApi {
 	webClient: WebClient;
 	workspaceContext: DartWorkspaceContext;
 	// Only available in test runs.
+	createAddDependencyCommandForTest?: (extensionStorageUri?: Uri) => InternalExtensionApi["addDependencyCommand"] & IAmDisposable & {
+		readonly currentFetchPromise: Promise<void> | undefined;
+		readonly initialLoadPromise: Promise<void>;
+	};
 	createFlutterDaemonForTest?: (options?: { isolateLogger?: boolean; portFromLocalExtension?: number }) => {
 		daemon: NonNullable<InternalExtensionApi["flutterDaemon"]>;
 		dispose(): Promise<void>;
