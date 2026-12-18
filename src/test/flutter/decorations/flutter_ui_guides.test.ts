@@ -190,10 +190,13 @@ Widget build() {
   return Column(
     children: [
       Text('Top'),
-      Container(
-        child: Text('Bottom'),
-      ),
     ],
+  );
+}
+
+Widget extraBuild() {
+  return Container(
+    child: Text('Bottom'),
   );
 }
 		`.trim()));
@@ -215,6 +218,11 @@ Widget build() {
 
 		const editor = currentEditor();
 		assert.ok(staleOutlineWithDeletedLines.range.end.line >= editor.document.lineCount);
+		assert.ok(staleOutlineWithDeletedLines.children?.some((c) => c.codeRange.start.line >= editor.document.lineCount));
+
+		// Wait for the shortened document's Flutter outline to settle before spying on renderGuides
+		// so the async publishFlutterOutline notification doesn't trip the spy.
+		const staleOutlineWithDeletedChars = JSON.parse(JSON.stringify(await getExpectedFlutterOutline(editor.document))) as FlutterOutline;
 
 		const uiGuides = privateApi.flutterUiGuideDecorations!;
 		const spy = sb.spy(uiGuides, "renderGuides");
@@ -223,7 +231,6 @@ Widget build() {
 		assert.equal(spy.called, false);
 
 		// Also verify out-of-bounds character offset on the last line bails out cleanly.
-		const staleOutlineWithDeletedChars = JSON.parse(JSON.stringify(await getExpectedFlutterOutline(editor.document))) as FlutterOutline;
 		const expectedEnd = editor.document.positionAt(editor.document.getText().length);
 		staleOutlineWithDeletedChars.range.end = {
 			character: expectedEnd.character + 10,
