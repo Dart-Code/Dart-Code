@@ -8,7 +8,7 @@ import { isDartSdkFromFlutter, notUndefined } from "../../../../../src/shared/ut
 import { existsAndIsDirectorySync, existsAndIsFileSync, extractFlutterSdkPathFromPackagesFile, fsPath, getSdkVersion, isFlutterRepo, pubspecContentReferencesFlutter, safeRealpathSync, tryReadPubspecContent } from "../../../../../src/shared/utils/fs";
 import { resolvedPromise } from "../../../../../src/shared/utils/promises";
 import { processBazelWorkspace, processDartSdkRepository, processFuchsiaWorkspace } from "../../../../../src/shared/utils/workspace";
-import { envUtils, getAllProjectFolders, getDartWorkspaceFolders, resolvePaths } from "../../../../../src/shared/vscode/utils";
+import { envUtils, getAllProjectFolders, getDartWorkspaceFolders, getWorkspaceBaseDirectory, resolvePaths } from "../../../../../src/shared/vscode/utils";
 import { WorkspaceContext } from "../../../../../src/shared/workspace";
 import { Analytics, CloneSdkResult } from "../analytics";
 import { AddSdkToPath } from "../commands/add_sdk_to_path";
@@ -562,7 +562,7 @@ export class SdkUtils {
 	}
 
 	public async runCustomGetSDKCommand(command: GetSDKCommandConfig, sdkConfigName: "dart.getDartSdkCommand" | "dart.getFlutterSdkCommand", isWorkspaceSetting: boolean): Promise<GetSDKCommandResult> {
-		const baseWorkDir = this.getWorkingDirectoryForGetSdkCommand();
+		const baseWorkDir = getWorkspaceBaseDirectory();
 		// No workspace open, nothing to do
 		if (!baseWorkDir) return { path: undefined };
 
@@ -589,28 +589,6 @@ export class SdkUtils {
 			void this.warnIfBadSDKCommandOutput(e, cmdWorkDirAbs, sdkConfigName, isWorkspaceSetting);
 			return { error: String(e) };
 		}
-	}
-
-	/**
-	 * Obtains a sane default as a working directory for the get SDK command.
-	 * When using a multiroot workspace setup, return the directory of the workspace file
-	 * Otherwise, return the path of the workspace directory.
-	 * If there is no workspace directory, return undefined
-	 */
-	private getWorkingDirectoryForGetSdkCommand(): string | undefined {
-		const workspaceFile = workspace.workspaceFile;
-		const workspaceFolders = workspace.workspaceFolders;
-
-		if (workspaceFile) {
-			// Use the workspace file's directory in a multi-root setup
-			return path.dirname(fsPath(workspaceFile));
-		} else if (workspaceFolders && workspaceFolders.length > 0) {
-			// Fallback to the first workspace folder
-			return fsPath(workspaceFolders[0].uri);
-		}
-
-		// No workspace open
-		return undefined;
 	}
 
 	private async warnIfBadConfigSdk(configSdkPath: string | undefined, foundSdk: SdkSearchResults, sdkConfigName: "dart.sdkPath" | "dart.flutterSdkPath", isWorkspaceSetting: boolean): Promise<void> {

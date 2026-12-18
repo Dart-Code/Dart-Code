@@ -54,6 +54,19 @@ export const isRunningLocally =
 	&& (!dartExtension || dartExtension.extensionKind === ExtensionKind.UI);
 
 /**
+ * Returns the base directory for resolving workspace-relative paths: the directory of the
+ * saved workspace file (`file:` scheme) if open, otherwise the first local (`file:` scheme)
+ * workspace folder, or `undefined` if no local workspace is open.
+ */
+export function getWorkspaceBaseDirectory(): string | undefined {
+	if (workspace.workspaceFile?.scheme === "file")
+		return path.dirname(fsPath(workspace.workspaceFile));
+
+	const folder = workspace.workspaceFolders?.find((wf) => wf.uri.scheme === "file");
+	return folder ? fsPath(folder.uri) : undefined;
+}
+
+/**
  * Resolves a configured path by expanding a leading `~/` to the home directory and resolving
  * relative paths against the workspace file directory or first workspace folder.
  *
@@ -67,11 +80,7 @@ export function resolvePaths(p: string | undefined): string | undefined {
 	if (p.startsWith("~/"))
 		return path.join(os.homedir(), p.substr(2));
 	if (!path.isAbsolute(p)) {
-		const relativePathBase = workspace.workspaceFile?.scheme === "file"
-			? path.dirname(fsPath(workspace.workspaceFile))
-			: workspace.workspaceFolders?.length
-				? fsPath(workspace.workspaceFolders[0].uri)
-				: undefined;
+		const relativePathBase = getWorkspaceBaseDirectory();
 		if (relativePathBase)
 			return path.join(relativePathBase, p);
 	}
