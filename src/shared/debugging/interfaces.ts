@@ -57,6 +57,18 @@ export interface DartVsCodeLaunchArgs extends DartLaunchArgs {
 	 */
 	additionalTestPaths?: string[];
 	/**
+	 * Path to an LCOV coverage file produced by this test session.
+	 */
+	coverageFilePath?: string;
+	/**
+	 * Internal-only flag set by `getLaunchConfig()` when `coverageFilePath` points to
+	 * an extension-generated temporary file, so reruns refresh it instead of reusing
+	 * a potentially stale file path.
+	 *
+	 * Preserved on rerun snapshots and stripped before launching the debug adapter.
+	 */
+	coverageFileIsTemporary?: boolean;
+	/**
 	 * Internal-only flag set by `getLaunchConfig()` when Dart-Code computed a `--name`
 	 * test filter, so `DartDebugTestNameFilterHintFactory` can append a message if no tests match.
 	 * Preserved on `LastTestDebugSession` for reruns and ignored by debug adapters.

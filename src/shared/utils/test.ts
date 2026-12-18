@@ -1,3 +1,4 @@
+import * as crypto from "crypto";
 import * as os from "os";
 import * as path from "path";
 import { URI } from "vscode-uri";
@@ -6,12 +7,52 @@ import { BasicDebugConfiguration } from "../debugging/interfaces";
 import { OpenedFileInformation, Position } from "../interfaces";
 import { GroupNode, SuiteNode, TestNode, TreeNode } from "../test/test_model";
 import { escapeRegExp } from "../utils";
-import { fsPath, getRandomInt } from "./fs";
+import { fsPath } from "./fs";
 import { TestOutlineInfo } from "./outline";
 
-export function getLaunchConfig(noDebug: boolean, includeCoverage: boolean, isFlutter: boolean, programPath: string, testSelection: TestSelection[] | undefined, shouldRunTestByLine: boolean, runSkippedTests: boolean | undefined, template: Record<string, unknown> | undefined, dartTestCapabilities: DartTestCapabilities | undefined, workspacePackageNames?: string[]): { program: string } & BasicDebugConfiguration & { hasComputedTestNameFilter?: boolean } {
+/** Generates a unique temporary LCOV output file path for a test coverage run. */
+function createTempCoverageFilePath(): string {
+	return path.join(os.tmpdir(), `coverage-${crypto.randomUUID()}.lcov`);
+}
+
+/**
+ * Replaces an extension-generated temporary `coverageFilePath` (and matching `--coverage-path`
+ * entry in `toolArgs`) with a fresh path so reruns never read stale coverage from an earlier run.
+ */
+export function refreshTempCoverageFilePath(config: { coverageFilePath?: string; coverageFileIsTemporary?: boolean; toolArgs?: string[] }): void {
+	const oldPath = config.coverageFilePath;
+	if (!config.coverageFileIsTemporary || !oldPath)
+		return;
+
+	const newPath = createTempCoverageFilePath();
+	config.coverageFilePath = newPath;
+
+	if (!config.toolArgs)
+		return;
+
+	for (let i = 0; i < config.toolArgs.length; i++) {
+		const arg = config.toolArgs[i];
+		if (arg === "--")
+			break;
+		// Skip the next token when this option forwards arbitrary flags to the app or browser.
+		if (arg === "--dart-entrypoint-args" || arg === "-a" || arg === "--web-browser-flag") {
+			i++;
+			continue;
+		}
+		if (arg === "--coverage-path" && config.toolArgs[i + 1] === oldPath) {
+			config.toolArgs[i + 1] = newPath;
+			i++;
+		} else if (arg === `--coverage-path=${oldPath}`) {
+			config.toolArgs[i] = `--coverage-path=${newPath}`;
+		}
+	}
+}
+
+export function getLaunchConfig(noDebug: boolean, includeCoverage: boolean, isFlutter: boolean, programPath: string, testSelection: TestSelection[] | undefined, shouldRunTestByLine: boolean, runSkippedTests: boolean | undefined, template: Record<string, unknown> | undefined, dartTestCapabilities: DartTestCapabilities | undefined, workspacePackageNames?: string[]): { program: string; toolArgs: string[] } & BasicDebugConfiguration & { coverageFilePath?: string; coverageFileIsTemporary?: boolean; hasComputedTestNameFilter?: boolean } {
 	let programString = programPath;
 	let toolArgs: string[] = [];
+	let coverageFilePath: string | undefined;
+	let coverageFileIsTemporary: boolean | undefined;
 	let hasComputedTestNameFilter: boolean | undefined;
 	if (template?.toolArgs)
 		toolArgs = toolArgs.concat(template?.toolArgs as []);
@@ -24,7 +65,8 @@ export function getLaunchConfig(noDebug: boolean, includeCoverage: boolean, isFl
 	if (runSkippedTests)
 		toolArgs.push("--run-skipped");
 	if (includeCoverage) {
-		const coverageFilePath = path.join(os.tmpdir(), `coverage-${getRandomInt(0x1000, 0x10000).toString(16)}.lcov`);
+		coverageFilePath = createTempCoverageFilePath();
+		coverageFileIsTemporary = true;
 
 		toolArgs.push("--branch-coverage");
 		toolArgs.push("--coverage-path");
@@ -39,9 +81,6 @@ export function getLaunchConfig(noDebug: boolean, includeCoverage: boolean, isFl
 				toolArgs.push("--coverage-package", `^${escapeRegExp(packageName)}$`);
 			}
 		}
-
-		template ??= {};
-		template.coverageFilePath = coverageFilePath;
 	}
 
 	return Object.assign(
@@ -55,6 +94,7 @@ export function getLaunchConfig(noDebug: boolean, includeCoverage: boolean, isFl
 		template,
 		{
 			args: template?.args,
+			...(coverageFilePath ? { coverageFilePath, coverageFileIsTemporary } : undefined),
 			expectSingleTest: testSelection?.length === 1 && !testSelection[0].name.includes("$") && !testSelection[0].isGroup,
 			hasComputedTestNameFilter,
 			program: programString,
