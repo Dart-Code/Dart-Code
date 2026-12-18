@@ -719,163 +719,183 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 		}
 	}
 
-	/// Builds arguments to be passed to tools (Dart VM or Flutter tool) for a given launch config.
-	///
-	/// Arguments included here are usually based on convenience flags that are supported in launch.json, and are
-	/// just mapped to standard arguments in an array.
-	///
-	/// All arguments built here should be things that user the recognises based on the app they are trying to launch
-	/// or settings they have configured. It should not include things that are specifically required by the debugger
-	/// (for example, enabling the VM Service or starting paused). Those items should be handled inside the Debug Adapter.
+	/**
+	 * Builds arguments to be passed to tools (Dart VM or Flutter tool) for a given launch config.
+	 *
+	 * Arguments included here are usually based on convenience flags that are supported in launch.json, and are
+	 * just mapped to standard arguments in an array.
+	 *
+	 * All arguments built here should be things that the user recognises based on the app they are trying to launch
+	 * or settings they have configured. It should not include things that are specifically required by the debugger
+	 * (for example, enabling the VM Service or starting paused). Those items should be handled inside the Debug Adapter.
+	 */
 	protected async buildToolArgs(debuggerType: DebuggerType, debugConfig: DartVsCodeLaunchArgs, conf: ResourceConfig): Promise<string[]> {
-		let args: string[] = [];
-		args = args.concat(debugConfig.toolArgs ?? []);
+		const args = [...(debugConfig.toolArgs ?? [])];
 
 		switch (debuggerType) {
 			case DebuggerType.Dart:
-				args = args.concat(this.buildDartToolArgs(debugConfig, conf));
+				this.addDartToolArgs(args, debugConfig, conf);
 				break;
 			case DebuggerType.DartTest:
-				args = args.concat(this.buildDartTestToolArgs(debugConfig, conf));
+				this.addDartTestToolArgs(args, debugConfig, conf);
 				break;
 			case DebuggerType.Flutter:
-				args = args.concat(await this.buildFlutterToolArgs(debugConfig, conf));
+				await this.addFlutterToolArgs(args, debugConfig, conf);
 				break;
 			case DebuggerType.FlutterTest:
-				args = args.concat(this.buildFlutterTestToolArgs(debugConfig, conf));
+				this.addFlutterTestToolArgs(args, debugConfig, conf);
 				break;
 		}
 
 		return args;
 	}
 
-	protected buildDartToolArgs(debugConfig: DartVsCodeLaunchArgs, conf: ResourceConfig): string[] {
-		const args: string[] = [];
-
-		this.addArgsIfNotExist(args, ...conf.cliAdditionalArgs);
+	/** Adds Dart CLI tool arguments to `args` after user-supplied arguments. */
+	protected addDartToolArgs(args: string[], debugConfig: DartVsCodeLaunchArgs, conf: ResourceConfig): void {
+		args.push(...conf.cliAdditionalArgs);
 
 		if (debugConfig.enableAsserts !== false) // undefined = on
-			this.addArgsIfNotExist(args, "--enable-asserts");
-
-		return args;
+			this.addArgIfNotExist(args, ["--enable-asserts"], ["--no-enable-asserts"]);
 	}
 
-	protected buildDartTestToolArgs(debugConfig: DartVsCodeLaunchArgs, conf: ResourceConfig): string[] {
-		const args: string[] = [];
+	/** Adds `dart test` tool arguments to `args` after user-supplied arguments. */
+	protected addDartTestToolArgs(args: string[], debugConfig: DartVsCodeLaunchArgs, conf: ResourceConfig): void {
+		args.push(...conf.testAdditionalArgs);
 
-		this.addArgsIfNotExist(args, ...conf.testAdditionalArgs);
 		if (conf.suppressTestTimeouts === "always" || (conf.suppressTestTimeouts === "debug" && !debugConfig.noDebug)) {
-			// Check whether package:test supports --ignore-timeouts
-			let useIgnoreTimeouts = false;
-			if (debugConfig.cwd) {
-				const testCapabilities = getPackageTestCapabilitiesForDartProject(this.logger, this.wsContext, debugConfig.cwd);
-				useIgnoreTimeouts = testCapabilities.supportsIgnoreTimeouts;
+			if (!this.hasArg(args, "--timeout", true) && !this.hasArg(args, "--ignore-timeouts")) {
+				// Check whether package:test supports --ignore-timeouts.
+				let useIgnoreTimeouts = false;
+				if (debugConfig.cwd) {
+					const testCapabilities = getPackageTestCapabilitiesForDartProject(this.logger, this.wsContext, debugConfig.cwd);
+					useIgnoreTimeouts = testCapabilities.supportsIgnoreTimeouts;
+				}
+				if (useIgnoreTimeouts)
+					args.push("--ignore-timeouts");
+				else
+					args.push("--timeout", "1d");
 			}
-			if (useIgnoreTimeouts)
-				this.addArgsIfNotExist(args, "--ignore-timeouts");
-			else
-				this.addArgsIfNotExist(args, "--timeout", "1d");
 		}
-
-		return args;
 	}
 
-	protected async buildFlutterToolArgs(debugConfig: DartVsCodeLaunchArgs, conf: ResourceConfig): Promise<string[]> {
-		const args: string[] = [];
+	/** Adds Flutter run/attach tool arguments to `args` after user-supplied arguments. */
+	protected async addFlutterToolArgs(args: string[], debugConfig: DartVsCodeLaunchArgs, conf: ResourceConfig): Promise<void> {
 		const isDebug = debugConfig.noDebug !== true;
 		const isAttach = debugConfig.request === "attach";
 		const isWeb = isWebDevice(debugConfig.deviceId);
 
-		this.addArgsIfNotExist(args, ...getGlobalFlutterArgs());
-		this.addArgsIfNotExist(args, ...conf.flutterAdditionalArgs);
+		args.push(...conf.flutterAdditionalArgs);
 		if (isAttach)
-			this.addArgsIfNotExist(args, ...conf.flutterAttachAdditionalArgs);
+			args.push(...conf.flutterAttachAdditionalArgs);
 		else
-			this.addArgsIfNotExist(args, ...conf.flutterRunAdditionalArgs);
+			args.push(...conf.flutterRunAdditionalArgs);
+		for (const arg of getGlobalFlutterArgs())
+			this.addArgIfNotExist(args, [arg]);
 
 		if (debugConfig.deviceId)
-			this.addArgsIfNotExist(args, "-d", debugConfig.deviceId);
+			this.addArgIfNotExist(args, ["-d", debugConfig.deviceId], ["--device-id"]);
 
 		if (!isAttach) {
-			switch (debugConfig.flutterMode) {
-				case "profile":
-				case "release":
-					this.addArgsIfNotExist(args, `--${debugConfig.flutterMode}`);
-					break;
+			const hasExplicitMode = ["--debug", "--profile", "--release", "--jit-release"].some((flag) => this.hasArg(args, flag));
+			if (!hasExplicitMode && (debugConfig.flutterMode === "profile" || debugConfig.flutterMode === "release"))
+				args.push(`--${debugConfig.flutterMode}`);
 
-				default: { // Debug mode.
-					const futterVmServicePortOption = "host-vmservice-port";
-					if (debugConfig.vmServicePort && isDebug)
-						this.addArgsIfNotExist(args, `--${futterVmServicePortOption}`, debugConfig.vmServicePort.toString());
-					break;
-				}
-			}
+			const isReleaseMode = this.hasArg(args, "--release") || this.hasArg(args, "--jit-release");
+			if (!isReleaseMode && debugConfig.vmServicePort && isDebug)
+				this.addArgIfNotExist(args, ["--host-vmservice-port", debugConfig.vmServicePort.toString()], ["--vm-service-port"]);
 
 			if (debugConfig.flutterPlatform && debugConfig.flutterPlatform !== "default")
-				this.addArgsIfNotExist(args, "--target-platform", debugConfig.flutterPlatform);
+				this.addArgIfNotExist(args, ["--target-platform", debugConfig.flutterPlatform]);
 
 			if (debugConfig.deviceId === "web-server") {
-				if (!args.includes("--web-server-debug-protocol"))
-					this.addArgsIfNotExist(args, "--web-server-debug-protocol", "ws");
-				if (config.debugExtensionBackendProtocol)
-					this.addArgsIfNotExist(args, "--web-server-debug-backend-protocol", config.debugExtensionBackendProtocol);
-				if (config.debugExtensionBackendProtocol)
-					this.addArgsIfNotExist(args, "--web-server-debug-injected-client-protocol", config.debugExtensionBackendProtocol);
+				this.addArgIfNotExist(args, ["--web-server-debug-protocol", "ws"]);
+				if (config.debugExtensionBackendProtocol) {
+					this.addArgIfNotExist(args, ["--web-server-debug-backend-protocol", config.debugExtensionBackendProtocol]);
+					this.addArgIfNotExist(args, ["--web-server-debug-injected-client-protocol", config.debugExtensionBackendProtocol]);
+				}
 			}
 			if (!isRunningLocally)
-				this.addArgsIfNotExist(args, "--web-allow-expose-url");
+				this.addArgIfNotExist(args, ["--web-allow-expose-url"], ["--no-web-allow-expose-url"]);
 
 			if (isWeb) {
 				const renderer = getFutterWebRenderer(this.flutterCapabilities, config.flutterWebRenderer);
 				if (renderer)
-					this.addArgsIfNotExist(args, "--web-renderer", renderer);
+					this.addArgIfNotExist(args, ["--web-renderer", renderer]);
 			}
 		}
 
 		const daemonPort = this.deviceManager?.daemonPortOverride ?? conf.daemonPort;
-		if (this.wsContext.config.forceFlutterWorkspace && daemonPort) {
-			this.addArgsIfNotExist(args, "--daemon-connection-port", daemonPort.toString());
-		}
+		if (this.wsContext.config.forceFlutterWorkspace && daemonPort)
+			this.addArgIfNotExist(args, ["--daemon-connection-port", daemonPort.toString()]);
 
-		if (config.shareDevToolsWithFlutter && !args.includes("--devtools-server-address")) {
+		if (config.shareDevToolsWithFlutter && !this.hasArg(args, "--devtools-server-address", true) && !this.hasArg(args, "--no-devtools")) {
 			this.logger.info("Getting DevTools server address to pass to Flutter...");
 			try {
 				const devtoolsUrl = await this.devTools.devtoolsUrl;
 				if (devtoolsUrl)
-					this.addArgsIfNotExist(args, "--devtools-server-address", devtoolsUrl.toString());
-				else if (!isDartCodeTestRun) // Suppress warning on test runs as they're fast and can launch before the server starts
+					args.push("--devtools-server-address", devtoolsUrl.toString());
+				else if (!isDartCodeTestRun) // Suppress warning on test runs as they're fast and can launch before the server starts.
 					this.logger.warn("DevTools server unavailable, not sending --devtools-server-address!");
 			} catch (e) {
 				this.logger.error(`Failed to get DevTools server address ${String(e)}`);
 			}
 		}
 
-		if ((isLogging || isDartCodeTestRun) && !args.includes("--verbose"))
-			this.addArgsIfNotExist(args, "-v");
-
-		return args;
+		if (isLogging || isDartCodeTestRun)
+			this.addArgIfNotExist(args, ["-v"], ["--verbose", "-vv"]);
 	}
 
-	protected buildFlutterTestToolArgs(debugConfig: DartVsCodeLaunchArgs, conf: ResourceConfig): string[] {
-		const args: string[] = [];
-
-		this.addArgsIfNotExist(args, ...getGlobalFlutterArgs());
-		this.addArgsIfNotExist(args, ...conf.flutterAdditionalArgs);
-		this.addArgsIfNotExist(args, ...conf.flutterTestAdditionalArgs);
+	/** Adds `flutter test` tool arguments to `args` after user-supplied arguments. */
+	protected addFlutterTestToolArgs(args: string[], debugConfig: DartVsCodeLaunchArgs, conf: ResourceConfig): void {
+		args.push(...conf.flutterAdditionalArgs);
+		args.push(...conf.flutterTestAdditionalArgs);
+		for (const arg of getGlobalFlutterArgs())
+			this.addArgIfNotExist(args, [arg]);
 
 		if (debugConfig.deviceId)
-			this.addArgsIfNotExist(args, "-d", debugConfig.deviceId);
+			this.addArgIfNotExist(args, ["-d", debugConfig.deviceId], ["--device-id"]);
 
 		if (conf.suppressTestTimeouts === "always" || (conf.suppressTestTimeouts === "debug" && !debugConfig.noDebug))
-			this.addArgsIfNotExist(args, "--timeout", "1d");
-
-		return args;
+			this.addArgIfNotExist(args, ["--timeout", "1d"], ["--ignore-timeouts"]);
 	}
 
-	protected addArgsIfNotExist(args: string[], ...toAdd: string[]) {
-		if (!args.includes(toAdd[0])) {
-			toAdd.forEach((s) => args.push(s));
+	/**
+	 * Checks whether `args` already specifies `option`, matching `--option=value`
+	 * forms for long flags and `-o<value>` forms when `takesValue` is true for
+	 * short flags. Values consumed by pass-through flag options are skipped so
+	 * forwarded app or browser flags are not mistaken for Dart/Flutter CLI flags.
+	 */
+	protected hasArg(args: string[], option: string, takesValue = false): boolean {
+		for (let i = 0; i < args.length; i++) {
+			const arg = args[i];
+			// Skip the next token when this option forwards arbitrary "-" flags to the app or browser.
+			if (arg === "--dart-entrypoint-args" || arg === "-a" || arg === "--web-browser-flag") {
+				i++;
+				continue;
+			}
+
+			if (option.startsWith("--")) {
+				if (arg === option || arg.startsWith(`${option}=`))
+					return true;
+				continue;
+			}
+			if (takesValue && option.startsWith("-")) {
+				if (arg.startsWith(option))
+					return true;
+				continue;
+			}
+			if (arg === option)
+				return true;
 		}
+
+		return false;
+	}
+
+	/** Appends `toAdd` to `args` unless `toAdd[0]` or any of `aliases` is already present. */
+	protected addArgIfNotExist(args: string[], toAdd: [string] | [string, string], aliases: string[] = []): void {
+		const takesValue = toAdd.length > 1;
+		if (!this.hasArg(args, toAdd[0], takesValue) && !aliases.some((alias) => this.hasArg(args, alias, takesValue)))
+			args.push(...toAdd);
 	}
 }
 

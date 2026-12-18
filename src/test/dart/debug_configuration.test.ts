@@ -93,6 +93,27 @@ describe("dart cli debugger", () => {
 			ensureArrayContainsArray(resolvedConfig.toolArgs!, ["--my-vm-flag"]);
 		});
 
+		it("does not duplicate or override --enable-asserts from toolArgs", async () => {
+			for (const toolArgs of [["--enable-asserts"], ["--enable-asserts=false"], ["--no-enable-asserts"]]) {
+				const resolvedConfig = await getResolvedDebugConfiguration({
+					program: fsPath(helloWorldMainFile),
+					toolArgs,
+				});
+
+				assert.deepStrictEqual(resolvedConfig.toolArgs, toolArgs);
+			}
+		});
+
+		it("preserves all cliAdditionalArgs when toolArgs shares its first flag", async () => {
+			await setConfigForTest("dart", "cliAdditionalArgs", ["--define", "B=2", "--my-vm-flag"]);
+			const resolvedConfig = await getResolvedDebugConfiguration({
+				program: fsPath(helloWorldMainFile),
+				toolArgs: ["--define", "A=1"],
+			});
+
+			ensureArrayContainsArray(resolvedConfig.toolArgs!, ["--define", "A=1", "--define", "B=2", "--my-vm-flag"]);
+		});
+
 		it("warns and returns null when program or cwd has unresolved variables", async () => {
 			const showErrorMessage = sb.stub(vs.window, "showErrorMessage").resolves(undefined);
 
@@ -402,6 +423,36 @@ describe("dart test debugger", () => {
 				ensureArrayContainsArray(resolvedConfig.toolArgs!, ["--ignore-timeouts"]);
 			else
 				ensureArrayContainsArray(resolvedConfig.toolArgs!, ["--timeout"]);
+		});
+
+		it("does not append timeout flags when suppressTestTimeouts is active and toolArgs or testAdditionalArgs specifies a timeout", async () => {
+			await setConfigForTest("dart", "suppressTestTimeouts", "always");
+
+			for (const toolArgs of [["--timeout", "100ms"], ["--timeout=100ms"], ["--ignore-timeouts"]]) {
+				const resolvedConfig = await getResolvedDebugConfiguration({
+					program: fsPath(helloWorldTestMainFile),
+					toolArgs,
+				});
+
+				assert.deepStrictEqual(resolvedConfig.toolArgs, toolArgs);
+			}
+
+			await setConfigForTest("dart", "testAdditionalArgs", ["--timeout=30s"]);
+			const additionalArgsConfig = await getResolvedDebugConfiguration({
+				program: fsPath(helloWorldTestMainFile),
+			});
+
+			assert.deepStrictEqual(additionalArgsConfig.toolArgs, ["--timeout=30s"]);
+		});
+
+		it("preserves all testAdditionalArgs when toolArgs shares its first flag", async () => {
+			await setConfigForTest("dart", "testAdditionalArgs", ["--tags", "fast", "--my-test-flag"]);
+			const resolvedConfig = await getResolvedDebugConfiguration({
+				program: fsPath(helloWorldTestMainFile),
+				toolArgs: ["--tags", "unit"],
+			});
+
+			ensureArrayContainsArray(resolvedConfig.toolArgs!, ["--tags", "unit", "--tags", "fast", "--my-test-flag"]);
 		});
 	});
 
