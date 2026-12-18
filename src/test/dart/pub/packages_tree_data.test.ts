@@ -122,6 +122,31 @@ dev dependencies
 `.trim());
 	});
 
+	it("does not duplicate direct, dev, or root packages under transitive dependencies", async () => {
+		const pubDepsJson: PubDepsJson = {
+			packages: [
+				{ name: "my_package_1", version: "1.2.3", kind: "root", dependencies: ["direct1", "dev1"], directDependencies: ["direct1"], devDependencies: ["dev1"] },
+				{ name: "direct1", version: "1.2.3", kind: "direct", dependencies: ["dev1", "my_package_1", "transitive1"], directDependencies: ["dev1", "my_package_1", "transitive1"] },
+				{ name: "dev1", version: "1.2.3", kind: "dev", dependencies: ["direct1", "transitive2"], directDependencies: ["direct1", "transitive2"] },
+				{ name: "transitive1", version: "1.2.3", kind: "transitive", dependencies: [], directDependencies: [] },
+				{ name: "transitive2", version: "1.2.3", kind: "transitive", dependencies: [], directDependencies: [] },
+			],
+		};
+		stubSingleProject(fixPath("/path/to/my_package_1"), pubDepsJson);
+
+		const textTree = (await makeTextTreeUsingCustomTree(undefined, privateApi.packagesTreeProvider)).join("\n");
+
+		assert.equal(textTree.trim(), `
+direct dependencies
+    direct1
+dev dependencies
+    dev1
+transitive dependencies
+    transitive1
+    transitive2
+`.trim());
+	});
+
 	it("returns an empty tree when pub deps returns no data", async () => {
 		stubSingleProject(fixPath("/path/to/my_package_1"), undefined);
 

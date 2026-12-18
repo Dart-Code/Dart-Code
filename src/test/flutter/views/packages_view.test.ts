@@ -1,6 +1,6 @@
 import { strict as assert } from "assert";
 import { DART_DEP_DEPENDENCY_PACKAGE_NODE_CONTEXT, DART_DEP_DEV_DEPENDENCY_PACKAGE_NODE_CONTEXT, DART_DEP_PROJECT_NODE_CONTEXT, DART_DEP_TRANSITIVE_DEPENDENCY_PACKAGE_NODE_CONTEXT } from "../../../shared/constants.contexts";
-import { ensurePackageTreeNode, getPackages, privateApi } from "../../helpers";
+import { ensurePackageTreeNode, getPackages, privateApi, renderedItemLabel } from "../../helpers";
 
 describe("packages tree", () => {
 	// We have tests that require external packages.
@@ -18,6 +18,11 @@ describe("packages tree", () => {
 		ensurePackageTreeNode(directDependencies, DART_DEP_DEPENDENCY_PACKAGE_NODE_CONTEXT, "my_package");
 		ensurePackageTreeNode(devDependencies, DART_DEP_DEV_DEPENDENCY_PACKAGE_NODE_CONTEXT, "flutter_test");
 		ensurePackageTreeNode(transitiveDependencies, DART_DEP_TRANSITIVE_DEPENDENCY_PACKAGE_NODE_CONTEXT, "meta");
+
+		const transitiveNames = new Set(transitiveDependencies?.map((node) => renderedItemLabel(node)));
+		assert.ok(!transitiveNames.has("flutter_hello_world"));
+		for (const dep of [...(directDependencies ?? []), ...(devDependencies ?? [])])
+			assert.ok(!transitiveNames.has(renderedItemLabel(dep)), `Expected ${renderedItemLabel(dep)} not to be in transitive dependencies`);
 	});
 
 	it("does not include own package inside the project", async () => {

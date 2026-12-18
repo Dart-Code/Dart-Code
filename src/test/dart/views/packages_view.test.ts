@@ -27,6 +27,11 @@ describe("packages tree", () => {
 		ensurePackageTreeNode(directDependencies, DART_DEP_DEPENDENCY_PACKAGE_NODE_CONTEXT, "my_package");
 		ensurePackageTreeNode(devDependencies, DART_DEP_DEV_DEPENDENCY_PACKAGE_NODE_CONTEXT, "test");
 		ensurePackageTreeNode(transitiveDependencies, DART_DEP_TRANSITIVE_DEPENDENCY_PACKAGE_NODE_CONTEXT, "file");
+
+		const transitiveNames = new Set(transitiveDependencies?.map((node) => renderedItemLabel(node)));
+		assert.ok(!transitiveNames.has("hello_world"));
+		for (const dep of [...(directDependencies ?? []), ...(devDependencies ?? [])])
+			assert.ok(!transitiveNames.has(renderedItemLabel(dep)), `Expected ${renderedItemLabel(dep)} not to be in transitive dependencies`);
 	});
 
 	it("includes pub-hosted context for appropriate packages", async () => {
