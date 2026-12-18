@@ -69,43 +69,55 @@ export class FlutterWidgetPreviewManager implements IAmDisposable {
 	}
 
 	private async setUpPreviewImpl(): Promise<void> {
+		let view: WidgetPreviewView | undefined;
 		try {
 			const completer = new PromiseCompleter<WebViewUrls>();
 			const pageTitle = "Flutter Widget Preview";
 
-			const view = this.view = this.location === "sidebar"
+			view = this.view = this.location === "sidebar"
 				? new WidgetPreviewSidebarView(() => this.showProgressIfRequired(), completer.promise)
 				: new WidgetPreviewEmbeddedView(this.logger, completer.promise, pageTitle);
-			this.disposables.push(view);
-			view.onDispose(() => this.view = undefined);
+			view.onDispose(() => {
+				if (this.view === view) {
+					this.view = undefined;
+					// Clear the cached setup promise so reopening a closed embedded panel
+					// creates a new view instead of awaiting the previous setup.
+					this.setUpPreviewPromise = undefined;
+				}
+			});
 
 			if (view instanceof WidgetPreviewSidebarView) {
 				view.onDidResolve(() => this.startServer());
 			}
 
 			const server = await this.serverCompleter.promise;
-			if (this.isDisposed)
+			if (this.isDisposed || this.view !== view)
 				return;
 
 			const dtdUri = await this.dtdUri;
-			if (this.isDisposed)
+			if (this.isDisposed || this.view !== view)
 				return;
 
 			const previewUrl = await server.previewUrl;
-			if (!previewUrl)
+			if (!previewUrl || this.isDisposed || this.view !== view)
 				return;
 
 			const previewUrls: WebViewUrls = {
 				viewUrl: previewUrl,
 				authUrls: dtdUri ? [dtdUri] : undefined,
 			};
-			if (this.isDisposed)
+
+			const exposedUrls = await exposeWebViewUrls(previewUrls, this.logger);
+			if (this.isDisposed || this.view !== view)
 				return;
 
-			completer.resolve(await exposeWebViewUrls(previewUrls, this.logger));
+			completer.resolve(exposedUrls);
 		} catch (e) {
-			if (this.isDisposed)
+			if (this.isDisposed || (view && this.view !== view))
 				return;
+
+			if (!this.view)
+				this.setUpPreviewPromise = undefined;
 
 			const message = `Flutter Widget Preview: ${String(e)}`;
 			this.logger.error(message);
@@ -144,6 +156,8 @@ export class FlutterWidgetPreviewManager implements IAmDisposable {
 
 	public dispose(): void {
 		this.isDisposed = true;
+		this.view?.dispose();
+		this.view = undefined;
 		disposeAll(this.disposables);
 	}
 }
