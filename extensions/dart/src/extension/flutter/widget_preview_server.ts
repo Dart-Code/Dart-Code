@@ -12,6 +12,7 @@ import { getGlobalFlutterArgs, getToolEnv } from "../utils/processes";
 export class FlutterWidgetPreviewServer extends StdIOService<UnknownNotification> {
 	private readonly previewUrlCompleter = new PromiseCompleter<string | undefined>();
 	public readonly previewUrl = this.previewUrlCompleter.promise;
+	public get hasPreviewUrlCompleted(): boolean { return this.previewUrlCompleter.isComplete; }
 
 	constructor(
 		logger: Logger,
@@ -57,7 +58,17 @@ export class FlutterWidgetPreviewServer extends StdIOService<UnknownNotification
 			this.createProcess(this.tempWorkingDirectory, flutterExecutable, args, { toolEnv: getToolEnv() });
 		} catch (e) {
 			this.logger.error(`Failed to start Widget Preview server: ${String(e)}`);
+			this.rejectOrResolvePreviewUrl(e);
 		}
+	}
+
+	private rejectOrResolvePreviewUrl(error: unknown): void {
+		if (this.previewUrlCompleter.isComplete)
+			return;
+		if (this.isDisposed || this.isShuttingDown)
+			this.previewUrlCompleter.resolve(undefined);
+		else
+			this.previewUrlCompleter.reject(error instanceof Error ? error : new Error(String(error)));
 	}
 
 	override async dispose(): Promise<void> {
@@ -85,10 +96,21 @@ export class FlutterWidgetPreviewServer extends StdIOService<UnknownNotification
 		}
 	}
 
+	protected override handleError(error: unknown) {
+		super.handleError(error);
+		this.rejectOrResolvePreviewUrl(error);
+	}
+
 	protected handleExit(code: number | null, signal: NodeJS.Signals | null) {
 		super.handleExit(code, signal);
 		// If it never started up, we'll need to signal it's broken to anyone
 		// waiting on this url.
-		this.previewUrlCompleter.reject(new Error(`Widget Preview server process terminated`));
+		this.rejectOrResolvePreviewUrl(new Error(`Widget Preview server process terminated`));
+	}
+
+	protected override handleClose(code: number | null, signal: NodeJS.Signals | null) {
+		super.handleClose(code, signal);
+		// Guard against close paths where no "exit" event settled previewUrl.
+		this.rejectOrResolvePreviewUrl(new Error(`Widget Preview server process closed unexpectedly (${code}, ${signal})`));
 	}
 }
