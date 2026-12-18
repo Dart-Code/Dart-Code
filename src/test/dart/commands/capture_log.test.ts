@@ -7,7 +7,7 @@ import { ExtensionRestartReason, platformEol } from "../../../shared/constants";
 import { DART_IS_CAPTURING_LOGS_CONTEXT } from "../../../shared/constants.contexts";
 import { LogCategory } from "../../../shared/enums";
 import { fsPath } from "../../../shared/utils/fs";
-import { activate, defer, logger, privateApi, sb, waitForResult } from "../../helpers";
+import { activate, defer, logger, privateApi, sb, tryDelete, waitForResult } from "../../helpers";
 
 describe("capture logs command", () => {
 	beforeEach("activate", () => activate());
@@ -330,5 +330,98 @@ describe("capture logs command", () => {
 		const postReloadFilename = await postReloadLog.stopLogging();
 		assert.ok(postReloadFilename && fs.existsSync(postReloadFilename));
 		assert.deepEqual(getCapturingLogsContextValues(executeCommand), [true, false]);
+	});
+
+	it("assigns unique log filenames when overlapping captures start in the same second", async () => {
+		sb.useFakeTimers({
+			now: new Date(2026, 2, 10, 11, 12, 13).getTime(),
+			toFake: ["Date"],
+		});
+		const withProgress = sb.spy(vs.window, "withProgress");
+
+		const loggingCommand1 = vs.commands.executeCommand<string | undefined>("dart.startLoggingExtensionOnly");
+		const loggingCommand2 = vs.commands.executeCommand<string | undefined>("dart.startLoggingAnalysisServer");
+		const loggingCommand3 = vs.commands.executeCommand<string | undefined>("dart.startLoggingDebugging");
+		await waitForResult(() => withProgress.callCount === 3);
+
+		logger.info("Same-second general event");
+		logger.info("Same-second devtools event", LogCategory.DevTools);
+		logger.info("Same-second analyzer event", LogCategory.Analyzer);
+		logger.info("Same-second vm service event", LogCategory.VmService);
+
+		await vs.commands.executeCommand("dart.stopLogging");
+		const [logFilename1, logFilename2, logFilename3] = await Promise.all([
+			loggingCommand1,
+			loggingCommand2,
+			loggingCommand3,
+		]);
+		defer("Delete same-second overlapping log files", () => {
+			if (logFilename1) tryDelete(logFilename1);
+			if (logFilename2) tryDelete(logFilename2);
+			if (logFilename3) tryDelete(logFilename3);
+		});
+
+		assert.ok(logFilename1 && fs.existsSync(logFilename1));
+		assert.ok(logFilename2 && fs.existsSync(logFilename2));
+		assert.ok(logFilename3 && fs.existsSync(logFilename3));
+		assert.equal(path.basename(logFilename1), "Dart-Code-Log-2026-03-10 11-12-13.txt");
+		assert.equal(path.basename(logFilename2), "Dart-Code-Log-2026-03-10 11-12-13-2.txt");
+		assert.equal(path.basename(logFilename3), "Dart-Code-Log-2026-03-10 11-12-13-3.txt");
+
+		const content1 = fs.readFileSync(logFilename1, "utf8");
+		const content2 = fs.readFileSync(logFilename2, "utf8");
+		const content3 = fs.readFileSync(logFilename3, "utf8");
+		for (const content of [content1, content2, content3]) {
+			const lines = content.trim().split("\n").map((l) => l.trim());
+			assert.equal(lines.filter((l) => l.endsWith("Log file started")).length, 1);
+			assert.equal(lines.filter((l) => l.endsWith("Log file ended")).length, 1);
+			assert.ok(lines[lines.length - 1].endsWith("Log file ended"));
+			assert.ok(content.includes("Same-second general event"));
+		}
+
+		assert.ok(content1.includes("Same-second devtools event"));
+		assert.ok(!content1.includes("Same-second analyzer event"));
+		assert.ok(content2.includes("Same-second analyzer event"));
+		assert.ok(!content2.includes("Same-second devtools event"));
+		assert.ok(content3.includes("Same-second vm service event"));
+		assert.ok(!content3.includes("Same-second analyzer event"));
+	});
+
+	it("assigns unique log filenames when sequential captures start in the same second", async () => {
+		sb.useFakeTimers({
+			now: new Date(2026, 2, 10, 11, 12, 14).getTime(),
+			toFake: ["Date"],
+		});
+		const withProgress = sb.spy(vs.window, "withProgress");
+
+		const loggingCommand1 = vs.commands.executeCommand<string | undefined>("dart.startLoggingExtensionOnly");
+		await waitForResult(() => withProgress.callCount === 1);
+		logger.info("First sequential capture");
+		await vs.commands.executeCommand("dart.stopLogging");
+		const logFilename1 = await loggingCommand1;
+		defer("Delete first sequential log file", () => {
+			if (logFilename1) tryDelete(logFilename1);
+		});
+
+		const loggingCommand2 = vs.commands.executeCommand<string | undefined>("dart.startLoggingExtensionOnly");
+		await waitForResult(() => withProgress.callCount === 2);
+		logger.info("Second sequential capture");
+		await vs.commands.executeCommand("dart.stopLogging");
+		const logFilename2 = await loggingCommand2;
+		defer("Delete second sequential log file", () => {
+			if (logFilename2) tryDelete(logFilename2);
+		});
+
+		assert.ok(logFilename1 && fs.existsSync(logFilename1));
+		assert.ok(logFilename2 && fs.existsSync(logFilename2));
+		assert.equal(path.basename(logFilename1), "Dart-Code-Log-2026-03-10 11-12-14.txt");
+		assert.equal(path.basename(logFilename2), "Dart-Code-Log-2026-03-10 11-12-14-2.txt");
+
+		const content1 = fs.readFileSync(logFilename1, "utf8");
+		const content2 = fs.readFileSync(logFilename2, "utf8");
+		assert.ok(content1.includes("First sequential capture"));
+		assert.ok(!content1.includes("Second sequential capture"));
+		assert.ok(content2.includes("Second sequential capture"));
+		assert.ok(!content2.includes("First sequential capture"));
 	});
 });
