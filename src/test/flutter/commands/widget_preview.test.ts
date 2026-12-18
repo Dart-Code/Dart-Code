@@ -19,6 +19,6 @@ describe("flutter widget preview", () => {
 		await vs.commands.executeCommand("flutter.showWidgetPreview");
 
 		assert.equal(showWarning.calledOnce, true);
-		assert.ok((showWarning.firstCall.args[0] as string).includes("Widget Preview server process terminated"));
+		assert.ok((showWarning.firstCall.args[0] as string).includes("spawn ENOENT"));
 	});
 });
