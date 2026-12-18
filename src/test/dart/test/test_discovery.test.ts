@@ -2,7 +2,7 @@ import { strict as assert } from "assert";
 import * as fs from "fs";
 import * as path from "path";
 import * as vs from "vscode";
-import { TestSource } from "../../../shared/test/test_model";
+import { NodeDidChangeEvent, TestSource } from "../../../shared/test/test_model";
 import { fsPath } from "../../../shared/utils/fs";
 import { waitFor } from "../../../shared/utils/promises";
 import { suiteLoadTestName } from "../../../shared/utils/test";
@@ -153,6 +153,78 @@ describe("dart tests", () => {
 		assert.equal(resultTest, firstTest);
 		assert.equal(firstGroup.children.filter((c) => c.name === "group test").length, 1);
 		assert.equal(suite.node.children.filter((c) => c.name === "group").length, 1);
+	});
+
+	it("propagates Outline range updates to matching Result children only when dynamicTestTracking is disabled", () => {
+		let dynamicTestTracking = false;
+		sb.stub(privateApi.config, "dynamicTestTracking").get(() => dynamicTestTracking);
+
+		const model = privateApi.testModel;
+		const suitePath = path.join(path.dirname(fsPath(helloWorldTestDiscoveryFile)), "dynamic_range_tracking_test.dart");
+		const session = "dynamic_range_tracking";
+		model.suiteDiscovered(session, suitePath);
+		const range = (line: number) => ({ start: { line, character: 0 }, end: { line: line + 3, character: 0 } });
+
+		const outlineTest = model.testDiscovered(session, suitePath, TestSource.Outline, 1, "dynamic $name", undefined, suitePath, range(10), undefined);
+		const sameRangeChild = model.testDiscovered(session, suitePath, TestSource.Result, 2, "dynamic same", undefined, suitePath, range(10), undefined);
+		const missingRangeChild = model.testDiscovered(session, suitePath, TestSource.Result, 3, "dynamic missing", undefined, suitePath, undefined, undefined);
+		const distinctRangeChild = model.testDiscovered(session, suitePath, TestSource.Result, 4, "dynamic distinct", undefined, suitePath, range(25), undefined);
+
+		assert.equal(sameRangeChild.parent, outlineTest);
+		assert.equal(missingRangeChild.parent, outlineTest);
+		assert.equal(distinctRangeChild.parent, outlineTest);
+
+		// When dynamicTestTracking is false, Outline updates propagate to Result children with matching or missing ranges.
+		model.testDiscovered(session, suitePath, TestSource.Outline, 1, "dynamic $name", undefined, suitePath, range(15), undefined);
+		assert.deepEqual(outlineTest.range, range(15));
+		assert.deepEqual(sameRangeChild.range, range(15));
+		assert.deepEqual(missingRangeChild.range, range(15));
+		assert.deepEqual(distinctRangeChild.range, range(25));
+
+		// When dynamicTestTracking is true, Result children keep their own tracked ranges.
+		dynamicTestTracking = true;
+		model.testDiscovered(session, suitePath, TestSource.Outline, 1, "dynamic $name", undefined, suitePath, range(20), undefined);
+		assert.deepEqual(outlineTest.range, range(20));
+		assert.deepEqual(sameRangeChild.range, range(15));
+		assert.deepEqual(missingRangeChild.range, range(15));
+		assert.deepEqual(distinctRangeChild.range, range(25));
+	});
+
+	it("moves existing groups and tests between parents when re-parented", () => {
+		const model = privateApi.testModel;
+		const suitePath = path.join(path.dirname(fsPath(helloWorldTestDiscoveryFile)), "reparent_model_test.dart");
+		const session = "reparent_model";
+		model.suiteDiscovered(session, suitePath);
+
+		const groupA = model.groupDiscovered(session, suitePath, TestSource.Outline, 1, "group a", undefined, suitePath, undefined);
+		const groupB = model.groupDiscovered(session, suitePath, TestSource.Outline, 2, "group b", undefined, suitePath, undefined);
+		const childGroup = model.groupDiscovered(session, suitePath, TestSource.Outline, 3, "child group", 1, suitePath, undefined);
+		const childTest = model.testDiscovered(session, suitePath, TestSource.Outline, 10, "child test", 1, suitePath, undefined, undefined);
+
+		const events: NodeDidChangeEvent[] = [];
+		const sub = model.onDidChangeTreeData((e) => {
+			if (e)
+				events.push(e);
+		});
+		defer("Dispose test model listener", () => sub.dispose());
+
+		const movedGroup = model.groupDiscovered(session, suitePath, TestSource.Outline, 4, "child group", 2, suitePath, undefined);
+		const movedTest = model.testDiscovered(session, suitePath, TestSource.Outline, 11, "child test", 2, suitePath, undefined, undefined);
+
+		assert.equal(movedGroup, childGroup);
+		assert.equal(movedTest, childTest);
+		assert.equal(childGroup.parent, groupB);
+		assert.equal(childTest.parent, groupB);
+		assert.equal(groupA.children.includes(childGroup), false);
+		assert.equal(groupA.children.includes(childTest), false);
+		assert.equal(groupB.children.filter((c) => c === childGroup).length, 1);
+		assert.equal(groupB.children.filter((c) => c === childTest).length, 1);
+		assert.deepEqual(events, [
+			{ node: childGroup, previousParent: groupA },
+			{ node: groupA },
+			{ node: childTest, previousParent: groupA },
+			{ node: groupA },
+		]);
 	});
 
 	it("does not statically discover children of dynamic groups while preserving CodeLenses", async () => {

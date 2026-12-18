@@ -503,7 +503,7 @@ export class TestModel {
 		const suite = this.suites.getForPath(suitePath)!;
 		const existingGroup = suite.reuseMatchingGroup(groupName);
 		const oldParent = existingGroup?.parent;
-		let parent: SuiteNode | GroupNode = (parentID ? suite.getMyGroup(dartCodeDebugSessionID, parentID) : undefined) ?? suite.node;
+		let parent: SuiteNode | GroupNode = this.getParentNode(suite, dartCodeDebugSessionID, parentID);
 
 		// If we're a dynamic test/group, we should be re-parented under the dynamic node that came from
 		// the analyzer.
@@ -531,22 +531,7 @@ export class TestModel {
 
 		this.markAsNotDeleted(groupNode);
 
-		// Remove from old parent if required.
-		const previousParent = oldParent && oldParent !== parent ? oldParent : undefined;
-		if (previousParent) {
-			const oldIndex = previousParent.children.indexOf(groupNode);
-			if (oldIndex > -1)
-				previousParent.children.splice(oldIndex, 1);
-		}
-
-		// Push to new parent if required.
-		if (!parent.children.find((n) => n === groupNode))
-			parent.children.push(groupNode);
-
-		// Emit with previousParent before refreshing previousParent so listeners remove the moved item first.
-		this.updateNode({ node: groupNode, previousParent });
-		if (previousParent)
-			this.updateNode({ node: previousParent });
+		this.updateParentChildren(groupNode, parent, oldParent);
 		this.setupRangeTracking(groupNode, source, range, groupPath);
 
 		this.testEventListeners.forEach((l) => l.groupDiscovered(dartCodeDebugSessionID, groupNode));
@@ -559,7 +544,7 @@ export class TestModel {
 		const suite = this.suites.getForPath(suitePath)!;
 		const existingTest = suite.reuseMatchingTest(testName);
 		const oldParent = existingTest?.parent;
-		const baseParent: TreeNode = (groupID ? suite.getMyGroup(dartCodeDebugSessionID, groupID) : undefined) ?? suite.node;
+		const baseParent: TreeNode = this.getParentNode(suite, dartCodeDebugSessionID, groupID);
 		const testNode = existingTest ?? new TestNode(suite, baseParent, testName, testPath, range);
 		// Assign baseParent and name before checking isSynthetic, since super.label strips the parent prefix.
 		testNode.parent = baseParent;
@@ -576,27 +561,11 @@ export class TestModel {
 
 		if (existingTest) {
 			testNode.path = testPath;
-			// Promote reused runtime nodes to Outline ownership before checking testSource below so
+			// Promote reused runtime nodes to Outline ownership before updating ranges so
 			// range propagation and subsequent Outline pruning apply to them.
 			if (source === TestSource.Outline)
 				testNode.testSource = TestSource.Outline;
-			if (range) {
-				const originalRange = testNode.range;
-				testNode.range = range;
-
-				if (!this.config.dynamicTestTracking) {
-					// If we're an Outline node being updated, and we have Results children that
-					// had the same range as us, they should be updated too, so Results nodes do not
-					// drift away from the location over time.
-					if (testNode.testSource === TestSource.Outline) {
-						const children = testNode.children
-							.filter((c) => c.testSource === TestSource.Result)
-							.filter((c) => !c.range || (originalRange && rangesEqual(c.range, originalRange)));
-						for (const child of children)
-							child.range = range;
-					}
-				}
-			}
+			this.updateTestNodeRange(testNode, range);
 		} else {
 			testNode.testSource = source;
 		}
@@ -606,18 +575,6 @@ export class TestModel {
 		this.markAsNotDeleted(testNode);
 		testNode.testStartTime = startTime;
 
-		// Remove from old parent if required.
-		const previousParent = oldParent && oldParent !== parent ? oldParent : undefined;
-		if (previousParent) {
-			const oldIndex = previousParent.children.indexOf(testNode);
-			if (oldIndex > -1)
-				previousParent.children.splice(oldIndex, 1);
-		}
-
-		// Push to new parent if required.
-		if (!parent.children.find((n) => n === testNode))
-			parent.children.push(testNode);
-
 		if (hasStarted) {
 			// Clear any test output from previous runs.
 			testNode.outputEvents.length = 0;
@@ -625,16 +582,64 @@ export class TestModel {
 			testNode.hidden = false;
 		}
 
-		// Emit with previousParent before refreshing previousParent so listeners remove the moved item first.
-		this.updateNode({ node: testNode, previousParent });
-		if (previousParent)
-			this.updateNode({ node: previousParent });
+		this.updateParentChildren(testNode, parent, oldParent);
 		this.setupRangeTracking(testNode, source, range, testPath);
 
 		if (hasStarted && dartCodeDebugSessionID)
 			this.testEventListeners.forEach((l) => l.testStarted(dartCodeDebugSessionID, testNode));
 
 		return testNode;
+	}
+
+	/** Resolves a group/test parent node by protocol ID, falling back to the suite node. */
+	private getParentNode(suite: SuiteData, sessionID: string, parentID: number | undefined): SuiteNode | GroupNode {
+		return (parentID ? suite.getMyGroup(sessionID, parentID) : undefined) ?? suite.node;
+	}
+
+	/**
+	 * Updates parent-child arrays when `node` is attached to `parent`, removing it from `oldParent`
+	 * if its parent changed, and notifies listeners in the required order.
+	 */
+	private updateParentChildren(node: GroupNode | TestNode, parent: TreeNode, oldParent: TreeNode | undefined): void {
+		// Remove from old parent if required.
+		const previousParent = oldParent && oldParent !== parent ? oldParent : undefined;
+		if (previousParent) {
+			const index = previousParent.children.indexOf(node);
+			if (index !== -1)
+				previousParent.children.splice(index, 1);
+		}
+
+		// Push to new parent if required.
+		if (!parent.children.includes(node))
+			parent.children.push(node);
+
+		// Emit with previousParent before refreshing previousParent so listeners remove the moved item first.
+		this.updateNode({ node, previousParent });
+		if (previousParent)
+			this.updateNode({ node: previousParent });
+	}
+
+	/**
+	 * Updates `testNode`'s range and, when live range tracking is disabled on an Outline node,
+	 * updates matching Result children so they do not drift away from the Outline location.
+	 */
+	private updateTestNodeRange(testNode: TestNode, range: Range | undefined): void {
+		if (!range)
+			return;
+
+		const originalRange = testNode.range;
+		testNode.range = range;
+
+		// If we're an Outline node being updated without live range tracking, and we have Result
+		// children that had the same range as us, they should be updated too, so Result nodes do not
+		// drift away from the location over time.
+		if (this.config.dynamicTestTracking || testNode.testSource !== TestSource.Outline)
+			return;
+
+		for (const child of testNode.children) {
+			if (child.testSource === TestSource.Result && (!child.range || (originalRange && rangesEqual(child.range, originalRange))))
+				child.range = range;
+		}
 	}
 
 	private setOutlineDynamicName(node: TreeNode, name: string | undefined, nameSegments: TestNameSegment[] | undefined): void {
