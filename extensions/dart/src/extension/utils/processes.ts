@@ -23,8 +23,20 @@ export function getGlobalFlutterArgs() {
 	return globalFlutterArgs.slice();
 }
 
-export function setFlutterRoot(root: string) {
+/**
+ * Sets or clears the Flutter SDK root injected as `FLUTTER_ROOT` in `setupToolEnv`.
+ */
+export function setFlutterRoot(root: string | undefined) {
 	flutterRoot = root;
+}
+
+/**
+ * Clears cached tool environment state (`flutterRoot`, `toolEnv`, and `globalFlutterArgs`).
+ */
+export function resetToolEnv() {
+	flutterRoot = undefined;
+	toolEnv = {};
+	globalFlutterArgs = [];
 }
 
 export function setupToolEnv({ suppressAnalytics, envOverrides }: { suppressAnalytics: boolean, envOverrides?: object }) {

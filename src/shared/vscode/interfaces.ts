@@ -138,6 +138,7 @@ export interface InternalExtensionApi {
 	config: {
 		analyzerAdditionalArgs: string[];
 		analyzerPath: string | undefined;
+		analyzerSshHost: string | undefined;
 		analyzerVmAdditionalArgs: string[];
 		configChangeDebounceDelayMs: number;
 		customDartDapPath: string | undefined;
