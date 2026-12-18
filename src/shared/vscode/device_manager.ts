@@ -122,7 +122,8 @@ export class FlutterDeviceManager implements IAmDisposable {
 			const supportedPlatforms = await this.getSupportedPlatformsForWorkspace();
 			// We need to re-check maySelectThisDevice() as the answer may have changed if
 			// another device was selected while we were awaiting (which would prevent us
-			// selecting a non-ephemeral device here).
+			// selecting a non-ephemeral device here), and skip if already selected (for
+			// example, by launchEmulator polling while this query was in flight).
 			if (this.currentDevice !== device && maySelectThisDevice() && this.isSupported(supportedPlatforms, device)) {
 				this.setCurrentDevice(device);
 			}
@@ -774,9 +775,14 @@ export class FlutterDeviceManager implements IAmDisposable {
 				progress.report({ message: `Waiting for ${emulator.name} to connect...` });
 				// Wait up to 60 seconds for emulator to launch.
 				for (let i = 0; i < 120; i++) {
-					this.currentDevice = this.getDeviceByEmulatorId(emulator.id);
-					if (this.currentDevice)
+					const device = this.getDeviceByEmulatorId(emulator.id);
+					if (device) {
+						// Select through setCurrentDevice so onCurrentDeviceChanged fires and the
+						// status bar updates when deviceAdded has not already selected the emulator.
+						if (device !== this.currentDevice)
+							this.setCurrentDevice(device);
 						return;
+					}
 					await new Promise((resolve) => setTimeout(resolve, 500));
 				}
 				throw new Error("Emulator didn't connect within 60 seconds");

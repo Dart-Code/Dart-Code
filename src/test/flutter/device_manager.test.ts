@@ -1226,6 +1226,105 @@ describe("device_manager", () => {
 		assert.equal((showErrorStub.firstCall.args[0] as string).includes("Emulator didn't connect within 60 seconds"), true);
 	});
 
+	it("launchEmulator preserves currentDevice until connected and syncs via setCurrentDevice", async () => {
+		const clock = sb.useFakeTimers({ toFake: ["setTimeout"] });
+		defer("Restore fake timers", () => clock.restore());
+
+		sb.stub(daemon, "launchEmulator").resolves();
+		const showErrorStub = sb.stub(vs.window, "showErrorMessage").resolves(undefined);
+
+		// Ensure both web and android are supported before the 10s platform cache is populated.
+		daemon.enablePlatform("web");
+		daemon.enablePlatform("android");
+		dm.shortCacheForSupportedPlatforms = undefined;
+
+		// Select webChrome and remember it so deviceAdded will not auto-select the emulator.
+		await daemon.connect(webChrome, true);
+		await dm.selectDeviceById(webChrome.id);
+		assert.deepStrictEqual(dm.currentDevice, webChrome);
+		assert.equal(dm.statusBarItem.text, "Chrome (web-javascript)");
+
+		const currentDeviceChanges: Array<f.Device | undefined> = [];
+		const sub = dm.onCurrentDeviceChanged((d) => currentDeviceChanges.push(d));
+		defer("Dispose subscription", () => sub.dispose());
+
+		// 1. Timeout must keep the previously selected device intact and consistent with the status bar.
+		const timeoutPromise = dm.launchEmulator(androidEmulator, false);
+		await clock.tickAsync(500);
+		assert.deepStrictEqual(dm.currentDevice, webChrome);
+		assert.equal(dm.statusBarItem.text, "Chrome (web-javascript)");
+		await clock.tickAsync(120 * 500);
+		assert.equal(await timeoutPromise, false);
+		assert.deepStrictEqual(dm.currentDevice, webChrome);
+		assert.equal(dm.statusBarItem.text, "Chrome (web-javascript)");
+		assert.equal(currentDeviceChanges.length, 0);
+		assert.equal(showErrorStub.calledOnce, true);
+
+		// 2. When the emulator connects without deviceAdded selecting it, launchEmulator calls setCurrentDevice
+		//    so onCurrentDeviceChanged fires and the status bar updates.
+		const launchPromise = dm.launchEmulator(androidEmulator, false);
+		await clock.tickAsync(500);
+		assert.deepStrictEqual(dm.currentDevice, webChrome);
+		await daemon.connect(emulatedAndroidMobile, true);
+		assert.deepStrictEqual(dm.currentDevice, webChrome);
+		await clock.tickAsync(500 + 1000);
+		assert.equal(await launchPromise, true);
+		assert.deepStrictEqual(dm.currentDevice, emulatedAndroidMobile);
+		assert.deepStrictEqual(currentDeviceChanges, [emulatedAndroidMobile]);
+		assert.equal(dm.statusBarItem.text, `${androidEmulator.name} (${emulatedAndroidMobile.platform} emulator)`);
+
+		// 3. When deviceAdded has already selected the emulator, launchEmulator does not fire a duplicate event.
+		await daemon.disconnect(emulatedAndroidMobile);
+		await dm.selectDeviceById(undefined);
+		currentDeviceChanges.length = 0;
+		const autoSelectedLaunchPromise = dm.launchEmulator(androidEmulator, false);
+		await clock.tickAsync(500);
+		await daemon.connect(emulatedAndroidMobile, true);
+		assert.deepStrictEqual(dm.currentDevice, emulatedAndroidMobile);
+		await clock.tickAsync(500 + 1000);
+		assert.equal(await autoSelectedLaunchPromise, true);
+		assert.deepStrictEqual(currentDeviceChanges, [emulatedAndroidMobile]);
+
+		// 4. When launchEmulator polls while deviceAdded is still awaiting getSupportedPlatformsForWorkspace(),
+		//    resuming deviceAdded does not fire a duplicate onCurrentDeviceChanged event.
+		await daemon.disconnect(emulatedAndroidMobile);
+		await dm.selectDeviceById(undefined);
+		currentDeviceChanges.length = 0;
+		let resolvePlatforms: ((platforms: f.PlatformType[]) => void) | undefined;
+		let markPlatformsRequested: (() => void) | undefined;
+		const platformsRequested = new Promise<void>((resolve) => {
+			markPlatformsRequested = resolve;
+		});
+		const pendingPlatforms = new Promise<f.PlatformType[]>((resolve) => {
+			resolvePlatforms = resolve;
+		});
+		const getSupportedPlatformsStub = sb.stub(dm, "getSupportedPlatformsForWorkspace").callsFake(() => {
+			markPlatformsRequested?.();
+			return pendingPlatforms;
+		});
+
+		const raceLaunchPromise = dm.launchEmulator(androidEmulator, false);
+		await clock.tickAsync(500);
+		const addPromise = daemon.connect(emulatedAndroidMobile, true);
+		await platformsRequested;
+		assert.equal(dm.currentDevice, undefined);
+
+		// Poll hits while getSupportedPlatformsForWorkspace() is still pending.
+		await clock.tickAsync(500);
+		assert.deepStrictEqual(dm.currentDevice, emulatedAndroidMobile);
+		assert.deepStrictEqual(currentDeviceChanges, [emulatedAndroidMobile]);
+
+		// Resolving the platform query resumes deviceAdded without firing a duplicate event.
+		assert.ok(resolvePlatforms);
+		assert.equal(getSupportedPlatformsStub.called, true);
+		resolvePlatforms(["android", "web"]);
+		await addPromise;
+		await clock.tickAsync(1000);
+		assert.equal(await raceLaunchPromise, true);
+		assert.deepStrictEqual(currentDeviceChanges, [emulatedAndroidMobile]);
+		assert.equal(dm.statusBarItem.text, `${androidEmulator.name} (${emulatedAndroidMobile.platform} emulator)`);
+	});
+
 	it("launchCustomEmulator handles device connection, non-zero exit code, and timeout", async () => {
 		const clock = sb.useFakeTimers({ toFake: ["setTimeout"] });
 		defer("Restore fake timers", () => clock.restore());
