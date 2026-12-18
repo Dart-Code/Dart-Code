@@ -39,7 +39,7 @@ export class TestCodeLensProvider implements CodeLensProvider, IAmDisposable {
 			return;
 
 		// Without version numbers, the best we have to tell if an outline is likely correct or stale is
-		// if its length matches the document exactly.
+		// if its end position matches the document exactly.
 		const outline = await this.analyzer.fileTracker.waitForOutlineWithLength(document, token);
 		if (!outline?.children?.length)
 			return;

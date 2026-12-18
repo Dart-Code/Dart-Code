@@ -3,13 +3,13 @@ import { LanguageClient } from "vscode-languageclient/node";
 import { URI } from "vscode-uri";
 import { FlutterOutline, FlutterOutlineParams, Outline, OutlineParams, PublishFlutterOutlineNotification, PublishOutlineNotification } from "../../../../../src/shared/analysis/lsp/custom_protocol";
 import { EventEmitter } from "../../../../../src/shared/events";
-import { IAmDisposable } from "../../../../../src/shared/interfaces";
+import { IAmDisposable, Position } from "../../../../../src/shared/interfaces";
 import { disposeAll } from "../../../../../src/shared/utils";
 import { DocumentCache } from "../../../../../src/shared/utils/document_cache";
 import { fsPath } from "../../../../../src/shared/utils/fs";
+import { positionsEqual } from "../../../../../src/shared/utils/positions";
 import { waitFor } from "../../../../../src/shared/utils/promises";
 import { locateBestProjectRoot } from "../../../../../src/shared/vscode/project";
-import { lspToPosition } from "../../../../../src/shared/vscode/utils";
 import { WorkspaceContext } from "../../../../../src/shared/workspace";
 import * as util from "../utils";
 
@@ -43,28 +43,37 @@ export class FileTracker implements IAmDisposable {
 	}
 
 	public async waitForOutline(document: TextDocument, token?: CancellationToken): Promise<Outline | undefined> {
-		return waitFor(() => this.outlines.get(document.uri), 50, 5000, token);
+		return waitFor(() => this.getOutlineFor(document.uri), 50, 5000, token);
 	}
 
+	/**
+	 * Waits for an Outline for `document` whose end position matches the document's EOF position.
+	 */
 	// TODO: Change this to withVersion when server sends versions.
 	public async waitForOutlineWithLength(document: TextDocument, token?: CancellationToken): Promise<Outline | undefined> {
-		const length = document.getText().length;
-		return waitFor(() => {
-			const outline = this.outlines.get(document.uri);
-			return outline && document.offsetAt(lspToPosition(outline.range.end)) === length ? outline : undefined;
-		}, 50, 5000, token);
+		return this.waitForOutlineMatchingEnd(() => this.getOutlineFor(document.uri), document, token);
 	}
 
 	public getFlutterOutlineFor(uri: URI): FlutterOutline | undefined {
 		return this.flutterOutlines.get(uri);
 	}
 
+	/**
+	 * Waits for a FlutterOutline for `document` whose end position matches the document's EOF position.
+	 */
 	// TODO: Change this to withVersion when server sends versions.
 	public async waitForFlutterOutlineWithLength(document: TextDocument, token?: CancellationToken): Promise<FlutterOutline | undefined> {
-		const length = document.getText().length;
+		return this.waitForOutlineMatchingEnd(() => this.getFlutterOutlineFor(document.uri), document, token);
+	}
+
+	private async waitForOutlineMatchingEnd<T extends { range: { end: Position } }>(getOutline: () => T | undefined, document: TextDocument, token?: CancellationToken): Promise<T | undefined> {
+		// Compare the outline's end position against the document's EOF position rather than
+		// `document.offsetAt(...)`, because `offsetAt` clamps out-of-bounds positions past EOF
+		// to `document.getText().length`.
+		const expectedEnd = document.positionAt(document.getText().length);
 		return waitFor(() => {
-			const outline = this.flutterOutlines.get(document.uri);
-			return outline && document.offsetAt(lspToPosition(outline.range.end)) === length ? outline : undefined;
+			const outline = getOutline();
+			return outline && positionsEqual(outline.range.end, expectedEnd) ? outline : undefined;
 		}, 50, 5000, token);
 	}
 

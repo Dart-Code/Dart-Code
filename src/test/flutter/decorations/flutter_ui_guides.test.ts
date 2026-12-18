@@ -3,9 +3,10 @@ import * as sinon from "sinon";
 import * as vs from "vscode";
 import { FlutterOutline } from "../../../shared/analysis/lsp/custom_protocol";
 import { ExtensionRestartReason } from "../../../shared/constants";
-import { activate, currentEditor, flutterHelloWorldCounterAppFile, flutterHelloWorldMainFile, getExpectedFlutterOutline, openFile, privateApi, rangeOf, sb, setConfigForTest, setTestContent, waitForNextAnalysis, waitForResult } from "../../helpers";
+import { activate, currentEditor, flutterHelloWorldCounterAppFile, flutterHelloWorldMainFile, getExpectedFlutterOutline, getPackages, openFile, privateApi, rangeOf, sb, setConfigForTest, setTestContent, waitForNextAnalysis, waitForResult } from "../../helpers";
 
 describe("flutter_ui_guides_decorations", () => {
+	before("get packages", () => getPackages());
 	beforeEach("activate", () => activate());
 
 	async function enableUiGuides(customTracking = false) {
@@ -177,6 +178,67 @@ Widget build() {
 		await openFile(flutterHelloWorldCounterAppFile);
 		const mainEditor = await openFile(flutterHelloWorldMainFile);
 		await waitForResult(() => spy.calledWith(mainEditor, sinon.match.any), "Wait for renderGuides on mainEditor");
+	});
+
+	it("bails out without throwing when stale outline end position is past EOF after deleting lines or characters", async () => {
+		await enableUiGuides(false);
+
+		await waitForNextAnalysis(() => setTestContent(`
+import 'package:flutter/material.dart';
+
+Widget build() {
+  return Column(
+    children: [
+      Text('Top'),
+    ],
+  );
+}
+
+Widget extraBuild() {
+  return Container(
+    child: Text('Bottom'),
+  );
+}
+		`.trim()));
+
+		const staleOutlineWithDeletedLines = JSON.parse(JSON.stringify(await getExpectedFlutterOutline(currentEditor().document))) as FlutterOutline;
+
+		// Delete trailing lines at EOF so the cached outline's end line and bottom widget lines are past EOF.
+		await waitForNextAnalysis(() => setTestContent(`
+import 'package:flutter/material.dart';
+
+Widget build() {
+  return Column(
+    children: [
+      Text('Top'),
+    ],
+  );
+}
+		`.trim()));
+
+		const editor = currentEditor();
+		assert.ok(staleOutlineWithDeletedLines.range.end.line >= editor.document.lineCount);
+		assert.ok(staleOutlineWithDeletedLines.children?.some((c) => c.codeRange.start.line >= editor.document.lineCount));
+
+		// Wait for the shortened document's Flutter outline to settle before spying on renderGuides
+		// so the async publishFlutterOutline notification doesn't trip the spy.
+		const staleOutlineWithDeletedChars = JSON.parse(JSON.stringify(await getExpectedFlutterOutline(editor.document))) as FlutterOutline;
+
+		const uiGuides = privateApi.flutterUiGuideDecorations!;
+		const spy = sb.spy(uiGuides, "renderGuides");
+
+		uiGuides.buildFromOutline(editor, staleOutlineWithDeletedLines);
+		assert.equal(spy.called, false);
+
+		// Also verify out-of-bounds character offset on the last line bails out cleanly.
+		const expectedEnd = editor.document.positionAt(editor.document.getText().length);
+		staleOutlineWithDeletedChars.range.end = {
+			character: expectedEnd.character + 10,
+			line: expectedEnd.line,
+		};
+
+		uiGuides.buildFromOutline(editor, staleOutlineWithDeletedChars);
+		assert.equal(spy.called, false);
 	});
 
 	it("tracks widget guide positions across edits when previewFlutterUiGuidesCustomTracking is enabled", async () => {

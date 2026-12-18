@@ -870,7 +870,7 @@ export function getExpectedResults(doc = currentDoc()) {
 }
 
 /**
- * Waits for an Outline for `doc` (defaulting to `currentDoc()`) whose length matches
+ * Waits for an Outline for `doc` (defaulting to `currentDoc()`) whose end position matches
  * the current document text, asserts that one was received, and returns it.
  */
 export async function getExpectedOutline(doc = currentDoc()): Promise<Outline> {
@@ -880,7 +880,7 @@ export async function getExpectedOutline(doc = currentDoc()): Promise<Outline> {
 }
 
 /**
- * Waits for a FlutterOutline for `doc` (defaulting to `currentDoc()`) whose length matches
+ * Waits for a FlutterOutline for `doc` (defaulting to `currentDoc()`) whose end position matches
  * the current document text, asserts that one was received, and returns it.
  */
 export async function getExpectedFlutterOutline(doc = currentDoc()): Promise<FlutterOutline> {
