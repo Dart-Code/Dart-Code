@@ -319,4 +319,44 @@ describe("Flutter Widget Preview manager", () => {
 		assert.equal(showWarning.called, false);
 		assert.equal(errorSpy.called, false);
 	});
+
+	it("settles cleanly on async spawn error without exit and when widget_preview.started omits url", async () => {
+		const rejections = trackUnhandledRejections();
+		const showWarning = sb.stub(vs.window, "showWarningMessage").resolves(undefined);
+		const withProgress = sb.spy(vs.window, "withProgress");
+		const sidebar = stubSidebarProvider();
+		sb.stub(vs.commands, "executeCommand").resolves();
+
+		let attempt = 0;
+		const spawn = ChildProcessSpawnStub.flutterWidgetPreview(() => {
+			attempt++;
+			return attempt === 1
+				? { error: Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" }) }
+				: { manual: true };
+		});
+
+		const { triggerShowPreview } = createManager({ location: "sidebar" });
+
+		// Attempt 1: async spawn error (error + close without exit) settles sidebar and withProgress cleanly.
+		await sidebar.provider.resolveWebviewView(sidebar.view, { state: undefined }, fakeCancellationToken);
+		await withProgress.firstCall.returnValue;
+		assert.equal(showWarning.calledOnce, true);
+		assert.ok((showWarning.firstCall.args[0] as string).includes("ENOENT"));
+		assert.ok(sidebar.html.includes("Flutter Widget Preview Unavailable"));
+		assert.deepStrictEqual(rejections, []);
+
+		// Attempt 2: widget_preview.started with missing URL transitions sidebar from Starting... back to Unavailable + Retry.
+		const retryPromise = triggerShowPreview();
+		await waitForResult(() => spawn.processes.length === 2, "Expected retry to spawn second server");
+		spawn.processes[1].stdout.emit("data", Buffer.from(`${JSON.stringify([{ event: "widget_preview.started", params: {} }])}\n`));
+		await retryPromise;
+		await withProgress.secondCall.returnValue;
+
+		assert.equal(showWarning.callCount, 2);
+		const lastMessage = sidebar.postedMessages.at(-1) as { command?: string; message?: { title?: string; showRetry?: boolean } };
+		assert.equal(lastMessage.command, "showMessage");
+		assert.equal(lastMessage.message?.title, "Flutter Widget Preview Unavailable");
+		assert.equal(lastMessage.message?.showRetry, true);
+		assert.deepStrictEqual(rejections, []);
+	});
 });

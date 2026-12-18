@@ -3,6 +3,7 @@ import * as sinon from "sinon";
 import * as vm from "vm";
 import * as vs from "vscode";
 import { firebaseStudioEnvironmentVariableName, widgetInspectorPage } from "../../../shared/constants";
+import { PromiseCompleter } from "../../../shared/utils";
 import { startFakeDebugSession } from "../../debug_helpers";
 import { activate, defer, fakeCancellationToken, privateApi, sb } from "../../helpers";
 
@@ -624,5 +625,40 @@ describe("DevTools and Widget Preview webviews", () => {
 		pendingSide.dispose();
 		await resolvePromise;
 		assert.equal(pendingRec.latestHtml, "");
+	});
+
+	it("ignores stale or cancelled WidgetPreviewSidebarView resolutions when view is replaced or cancelled", async () => {
+		const { providers } = stubWebviewApis();
+		assert.ok(privateApi.webViewsForTest);
+
+		const urlsCompleter = new PromiseCompleter<{ authUrls: undefined; viewUrl: string } | undefined>();
+		const side = privateApi.webViewsForTest.createWidgetPreviewSidebarView(urlsCompleter.promise);
+		defer("Dispose sidebar", () => side.dispose());
+		const provider = providers.get("sidebarWidgetPreview");
+		assert.ok(provider);
+
+		// Start resolving a first view, then cancel its token and replace with a second view.
+		const cts1 = new vs.CancellationTokenSource();
+		defer("Dispose cts1", () => cts1.dispose());
+		const rec1 = createRecorder();
+		const rec2 = createRecorder();
+		const resolve1 = provider.resolveWebviewView(fakeView(rec1), { state: undefined }, cts1.token);
+		const resolve2 = provider.resolveWebviewView(fakeView(rec2), { state: undefined }, fakeCancellationToken);
+
+		cts1.cancel();
+		urlsCompleter.resolve({ authUrls: undefined, viewUrl: "http://127.0.0.1:9300/" });
+		await Promise.all([resolve1, resolve2]);
+
+		assert.equal(rec1.latestHtml, "");
+		assert.notEqual(rec2.latestHtml, "");
+
+		// Verify hostToken on the active second view is intact for subsequent updates.
+		const harness2 = createHarness(rec2.latestHtml, "widgetPreviewFrame", { onPost: (m) => void rec2.fireReceiveMessage(m) });
+		await harness2.triggerLoad();
+		assert.ok(harness2.frame.src.startsWith("http://127.0.0.1:9300/?theme="));
+
+		side.showMessage("Flutter Widget Preview Unavailable", "Stopped", true);
+		await harness2.dispatchMessage({ data: rec2.postedMessages.at(-1), origin: "vscode-webview://host", source: null });
+		assert.equal(harness2.messageTitle.textContent, "Flutter Widget Preview Unavailable");
 	});
 });

@@ -369,8 +369,8 @@ class WidgetPreviewSidebarViewProvider implements vs.WebviewViewProvider {
 			void this.webviewView.webview.postMessage({ command: "showMessage", dartCodeHostToken: this.hostToken, message });
 	}
 
-	public async resolveWebviewView(webviewView: vs.WebviewView, _context: vs.WebviewViewResolveContext<unknown>, _token: vs.CancellationToken): Promise<void> {
-		if (this.isDisposed)
+	public async resolveWebviewView(webviewView: vs.WebviewView, _context: vs.WebviewViewResolveContext<unknown>, token: vs.CancellationToken): Promise<void> {
+		if (this.isDisposed || token.isCancellationRequested)
 			return;
 
 		this.isHtmlRendered = false;
@@ -396,42 +396,50 @@ class WidgetPreviewSidebarViewProvider implements vs.WebviewViewProvider {
 			localResourceRoots: [],
 		};
 
-		while (this.pendingUrls && !this.isDisposed) {
-			const pending = this.pendingUrls;
-			try {
-				const urls = await Promise.race([pending, this.disposeCompleter.promise]);
-				if (this.isDisposed)
-					return;
-				if (this.pendingUrls === pending) {
-					this.pendingUrls = undefined;
-					if (urls) {
-						this.currentUrls = urls;
-						this.currentMessage = undefined;
-					} else {
+		const abortedCompleter = new PromiseCompleter<undefined>();
+		const cancelSubscription = token.onCancellationRequested(() => abortedCompleter.resolve(undefined));
+		const viewDisposeSubscription = webviewView.onDidDispose(() => abortedCompleter.resolve(undefined));
+		try {
+			while (this.pendingUrls && !this.isDisposed && this.webviewView === webviewView && !token.isCancellationRequested) {
+				const pending = this.pendingUrls;
+				try {
+					const urls = await Promise.race([pending, this.disposeCompleter.promise, abortedCompleter.promise]);
+					if (this.isDisposed || this.webviewView !== webviewView || token.isCancellationRequested)
+						return;
+					if (this.pendingUrls === pending) {
+						this.pendingUrls = undefined;
+						if (urls) {
+							this.currentUrls = urls;
+							this.currentMessage = undefined;
+						} else {
+							this.currentUrls = undefined;
+							this.currentMessage = {
+								title: "Flutter Widget Preview Unavailable",
+								body: "The Flutter Widget Preview server failed to start.",
+								showRetry: true,
+							};
+						}
+					}
+				} catch (e) {
+					if (this.isDisposed || this.webviewView !== webviewView || token.isCancellationRequested)
+						return;
+					if (this.pendingUrls === pending) {
+						this.pendingUrls = undefined;
 						this.currentUrls = undefined;
 						this.currentMessage = {
 							title: "Flutter Widget Preview Unavailable",
-							body: "The Flutter Widget Preview server failed to start.",
+							body: `Failed to start Flutter Widget Preview: ${errorMessage(e)}`,
 							showRetry: true,
 						};
 					}
 				}
-			} catch (e) {
-				if (this.isDisposed)
-					return;
-				if (this.pendingUrls === pending) {
-					this.pendingUrls = undefined;
-					this.currentUrls = undefined;
-					this.currentMessage = {
-						title: "Flutter Widget Preview Unavailable",
-						body: `Failed to start Flutter Widget Preview: ${errorMessage(e)}`,
-						showRetry: true,
-					};
-				}
 			}
+		} finally {
+			cancelSubscription.dispose();
+			viewDisposeSubscription.dispose();
 		}
 
-		if (this.isDisposed)
+		if (this.isDisposed || this.webviewView !== webviewView || token.isCancellationRequested)
 			return;
 
 		const initialState: WidgetPreviewInitialState = this.currentUrls

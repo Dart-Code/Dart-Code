@@ -103,13 +103,11 @@ export class FlutterWidgetPreviewManager implements IAmDisposable {
 				return undefined;
 
 			const previewUrl = await server.previewUrl;
-			if (!previewUrl || this.isDisposed || this.server !== server) {
-				if (!previewUrl && this.server === server) {
-					this.server = undefined;
-					this.previewUrlsPromise = undefined;
-				}
+			if (this.isDisposed || this.server !== server)
 				return undefined;
-			}
+
+			if (!previewUrl)
+				throw new Error("Widget Preview server terminated before providing a URL");
 
 			const previewUrls: WebViewUrls = {
 				viewUrl: previewUrl,
