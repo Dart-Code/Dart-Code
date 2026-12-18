@@ -68,7 +68,7 @@ describe("web debugger", () => {
 			customTool: path.join(root, `scripts/custom_web.${customScriptExt}`),
 			// (dart) pub global run webdev daemon
 			customToolReplacesArgs: 5,
-			toolArgs: "--",
+			toolArgs: ["--"],
 		});
 		await waitAllThrowIfTerminates(dc,
 			watchPromise("assertOutputContains(serving web on)", dc.assertOutputContains("console", "Serving `web` on http://127.0.0.1:")),

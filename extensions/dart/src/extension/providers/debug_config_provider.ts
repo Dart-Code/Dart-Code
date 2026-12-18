@@ -712,9 +712,7 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 	 * (for example, enabling the VM Service or starting paused). Those items should be handled inside the Debug Adapter.
 	 */
 	protected async buildToolArgs(debuggerType: DebuggerType, debugConfig: DartVsCodeLaunchArgs, conf: ResourceConfig): Promise<string[]> {
-		let args: string[] = [];
-		// Use concat rather than spread so non-array string values (used in legacy web tests) are wrapped as a single item rather than split into characters.
-		args = args.concat(debugConfig.toolArgs ?? []);
+		const args = [...(debugConfig.toolArgs ?? [])];
 
 		switch (debuggerType) {
 			case DebuggerType.Dart:
