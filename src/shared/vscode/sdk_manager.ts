@@ -3,7 +3,7 @@ import * as path from "path";
 import * as vs from "vscode";
 import { dartVMPath, flutterPath } from "../constants";
 import { Logger, Sdks } from "../interfaces";
-import { versionIsAtLeast } from "../utils";
+import { errorMessage, versionIsAtLeast } from "../utils";
 import { existsAndIsFileSync, getChildFolders, getSdkVersion, homeRelativePath, safeRealpathSync } from "../utils/fs";
 
 export interface DartSdkManagerConfig {
@@ -33,14 +33,21 @@ abstract class SdkManager {
 	protected abstract get isFlutter(): boolean;
 	protected abstract get sdkSwitchingTarget(): "workspace" | "global";
 	protected abstract getLabel(version: string): string;
-	protected abstract clearWorkspaceSdk(): void;
-	protected abstract setSdk(folder: string | undefined, target: vs.ConfigurationTarget): void;
+	protected abstract clearWorkspaceSdk(): Promise<void>;
+	protected abstract setSdk(folder: string | undefined, target: vs.ConfigurationTarget): Promise<void>;
 
-	public changeSdk() {
-		if (this.sdkPaths?.length)
-			void this.promptForSdk(this.sdkPaths).catch((e) => this.logger.error(e));
-		else
+	public async changeSdk(): Promise<void> {
+		if (!this.sdkPaths?.length) {
 			void vs.window.showWarningMessage(`Set the "${this.configName}" setting to enable fast SDK switching.`);
+			return;
+		}
+
+		try {
+			await this.promptForSdk(this.sdkPaths);
+		} catch (e) {
+			this.logger.error(e);
+			void vs.window.showErrorMessage(`Failed to update SDK setting: ${errorMessage(e)}`);
+		}
 	}
 
 	public async promptForSdk(sdkPaths: string[]): Promise<void> {
@@ -86,20 +93,18 @@ abstract class SdkManager {
 			version: undefined,
 		} as SdkPickItem].concat(sdkItems);
 
-		await vs.window.showQuickPick(items, { placeHolder: "Select an SDK to use" })
-			.then((sdk) => {
-				if (!sdk)
-					return;
+		const sdk = await vs.window.showQuickPick(items, { placeHolder: "Select an SDK to use" });
+		if (!sdk)
+			return;
 
-				const folder = homeRelativePath(sdk.folder);
-				if (this.sdkSwitchingTarget === "global") {
-					// Clear any existing workspace setting first.
-					this.clearWorkspaceSdk();
-					this.setSdk(folder, vs.ConfigurationTarget.Global);
-				} else {
-					this.setSdk(folder, vs.ConfigurationTarget.Workspace);
-				}
-			});
+		const folder = homeRelativePath(sdk.folder);
+		if (this.sdkSwitchingTarget === "global") {
+			// Clear any existing workspace setting first.
+			await this.clearWorkspaceSdk();
+			await this.setSdk(folder, vs.ConfigurationTarget.Global);
+		} else {
+			await this.setSdk(folder, vs.ConfigurationTarget.Workspace);
+		}
 	}
 }
 
@@ -118,12 +123,12 @@ export class DartSdkManager extends SdkManager {
 	protected getLabel(version: string) {
 		return `Dart SDK ${version}`;
 	}
-	protected clearWorkspaceSdk() {
+	protected async clearWorkspaceSdk(): Promise<void> {
 		if (this.config.workspaceSdkPath)
-			void this.config.setSdkPath(undefined, vs.ConfigurationTarget.Workspace);
+			await this.config.setSdkPath(undefined, vs.ConfigurationTarget.Workspace);
 	}
-	protected setSdk(folder: string | undefined, target: vs.ConfigurationTarget) {
-		void this.config.setSdkPath(folder, target);
+	protected async setSdk(folder: string | undefined, target: vs.ConfigurationTarget): Promise<void> {
+		await this.config.setSdkPath(folder, target);
 	}
 }
 
@@ -142,12 +147,12 @@ export class FlutterSdkManager extends SdkManager {
 	protected getLabel(version: string) {
 		return `Flutter SDK ${version}`;
 	}
-	protected clearWorkspaceSdk() {
+	protected async clearWorkspaceSdk(): Promise<void> {
 		if (this.config.workspaceFlutterSdkPath)
-			void this.config.setFlutterSdkPath(undefined, vs.ConfigurationTarget.Workspace);
+			await this.config.setFlutterSdkPath(undefined, vs.ConfigurationTarget.Workspace);
 	}
-	protected setSdk(folder: string | undefined, target: vs.ConfigurationTarget) {
-		void this.config.setFlutterSdkPath(folder, target);
+	protected async setSdk(folder: string | undefined, target: vs.ConfigurationTarget): Promise<void> {
+		await this.config.setFlutterSdkPath(folder, target);
 	}
 }
 
