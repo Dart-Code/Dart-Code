@@ -316,6 +316,7 @@ export interface InternalExtensionApi {
 		behavior: "startEagerly" | "startLazily";
 		dtdUri?: Promise<string | undefined>;
 		devtoolsServerUri?: Promise<string | undefined>;
+		getDevToolsServerUri?: () => Promise<string | undefined> | undefined;
 		tempWorkingDirectory?: string;
 	}) => IAmDisposable & {
 		showPreview(): Promise<void>;

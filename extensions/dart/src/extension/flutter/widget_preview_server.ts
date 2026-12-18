@@ -23,18 +23,32 @@ export class FlutterWidgetPreviewServer extends StdIOService<UnknownNotification
 	) {
 		super(new CategoryLogger(logger, LogCategory.FlutterWidgetPreview), config.maxLogLineLength, true, true);
 
-		void Promise.all([
-			dtdUri ?? Promise.resolve(),
-			devToolsServerUri ?? Promise.resolve(),
-		]).then(() => {
+		void Promise.allSettled([
+			dtdUri,
+			devToolsServerUri,
+		]).then(([dtdResult, devToolsResult]) => {
 			if (this.isDisposed)
 				return;
 
-			return this.start();
+			this.start(
+				this.unwrapUriResult(dtdResult, "DTD URI"),
+				this.unwrapUriResult(devToolsResult, "DevTools server address"),
+			);
 		});
 	}
 
-	private async start(): Promise<void> {
+	/**
+	 * Extracts the resolved URI from a settled optional startup promise, logging and returning
+	 * `undefined` on rejection so Widget Preview can still start without that flag.
+	 */
+	private unwrapUriResult(result: PromiseSettledResult<string | undefined>, name: string): string | undefined {
+		if (result.status === "fulfilled")
+			return result.value;
+		this.logger.error(`Failed to get ${name}: ${String(result.reason)}`);
+		return undefined;
+	}
+
+	private start(dtdUri: string | undefined, devToolsServerUri: string | undefined): void {
 		if (this.isDisposed)
 			return;
 
@@ -45,11 +59,6 @@ export class FlutterWidgetPreviewServer extends StdIOService<UnknownNotification
 			// to SDKs that support them, since users may have the preview enabled on earlier
 			// versions now.
 			args.push("widget-preview", "start", "--machine", "--web-server");
-
-			const dtdUri = await this.dtdUri;
-			const devToolsServerUri = await this.devToolsServerUri;
-			if (this.isDisposed)
-				return;
 
 			if (dtdUri)
 				args.push("--dtd-url", dtdUri);
