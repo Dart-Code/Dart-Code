@@ -236,6 +236,7 @@ export class Analytics implements IAmDisposable {
 
 		const googleAnalyticsTelemetrySender = new GoogleAnalyticsTelemetrySender(logger, (e) => this.handleError(e));
 		this.telemetryLogger = env.createTelemetryLogger(googleAnalyticsTelemetrySender);
+		this.disposables.push(this.telemetryLogger);
 	}
 
 	/// If a user opts-out of Dart/Flutter telemetry with the command line apps, also opt-out here to avoid
@@ -439,6 +440,7 @@ export class Analytics implements IAmDisposable {
 
 	public dispose(): void {
 		disposeAll(this.disposables);
+		this.telemetryLogger = undefined;
 	}
 }
 

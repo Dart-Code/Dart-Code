@@ -2,9 +2,9 @@ import { strict as assert } from "assert";
 import * as fs from "fs";
 import * as path from "path";
 import * as sinon from "sinon";
-import { ConfigurationTarget, Disposable, commands, languages, workspace } from "vscode";
+import { ConfigurationTarget, DebugAdapterTrackerFactory, Disposable, TelemetryLogger, commands, debug, env, languages, workspace } from "vscode";
 import * as ls from "vscode-languageclient";
-import { ExtensionRestartReason } from "../../shared/constants";
+import { ExtensionRestartReason, isWin } from "../../shared/constants";
 import { fsPath } from "../../shared/utils/fs";
 import { activate, activateWithoutAnalysis, defer, delay, extApi, getRandomTempFolder, helloWorldExampleSubFolder, helloWorldFolder, helloWorldMainFile, privateApi, sb, setConfigForTest, tryDelete, waitForResult } from "../helpers";
 
@@ -94,6 +94,124 @@ describe("extension api", () => {
 		const doc = await workspace.openTextDocument(helloWorldMainFile);
 		const outline = (await extApi.workspace.getOutline(doc))!;
 		assert.equal(outline.element.name, "<unit>");
+	});
+
+	it("disposes analytics, TelemetryLogger, and DebugAdapterExceptionSettingTrackerFactory across extension reloads", async () => {
+		await activateWithoutAnalysis();
+
+		const tempHome = getRandomTempFolder();
+		defer("Delete temp home folder", () => tryDelete(tempHome));
+		const envKeys = ["DO_NOT_TRACK", "HOME", "APPDATA", "PUB_CACHE"] as const;
+		const origEnv = new Map(envKeys.map((k) => [
+			k,
+			Object.prototype.hasOwnProperty.call(process.env, k) ? process.env[k] : undefined,
+		]));
+		defer("Restore process.env", () => {
+			for (const [key, value] of origEnv) {
+				if (value === undefined)
+					delete process.env[key];
+				else
+					process.env[key] = value;
+			}
+		});
+		if (!process.env.PUB_CACHE) {
+			const defaultPubCache = isWin
+				? (process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, "Pub", "Cache") : undefined)
+				: (process.env.HOME ? path.join(process.env.HOME, ".pub-cache") : undefined);
+			if (defaultPubCache)
+				process.env.PUB_CACHE = defaultPubCache;
+		}
+		delete process.env.DO_NOT_TRACK;
+		process.env.HOME = tempHome;
+		process.env.APPDATA = tempHome;
+
+		const lifecycleEvents: string[] = [];
+		const logSub = privateApi.logger.onLog((m) => {
+			if (m.message === "Extension cleanup done")
+				lifecycleEvents.push("deactivate-cleanup");
+		});
+		defer("Dispose log subscription", () => logSub.dispose());
+
+		const trackerRegistrations: Array<{ debugType: string; factory: DebugAdapterTrackerFactory; disposeCount: number }> = [];
+		const realRegisterDebugAdapterTrackerFactory = debug.registerDebugAdapterTrackerFactory.bind(debug);
+		sb.stub(debug, "registerDebugAdapterTrackerFactory").callsFake((debugType, factory) => {
+			const disposable = realRegisterDebugAdapterTrackerFactory(debugType, factory);
+			const entry = { debugType, factory, disposeCount: 0 };
+			trackerRegistrations.push(entry);
+			return new Disposable(() => {
+				entry.disposeCount++;
+				lifecycleEvents.push("tracker-disposed");
+				disposable.dispose();
+			});
+		});
+
+		const telemetryLoggerDisposeCounts: number[] = [];
+		const realCreateTelemetryLogger = env.createTelemetryLogger.bind(env);
+		sb.stub(env, "createTelemetryLogger").callsFake((sender, options) => {
+			const realLogger = realCreateTelemetryLogger(sender, options);
+			const index = telemetryLoggerDisposeCounts.length;
+			telemetryLoggerDisposeCounts.push(0);
+			const wrappedLogger: TelemetryLogger = {
+				get onDidChangeEnableStates() { return realLogger.onDidChangeEnableStates; },
+				get isUsageEnabled() { return realLogger.isUsageEnabled; },
+				get isErrorsEnabled() { return realLogger.isErrorsEnabled; },
+				logUsage: (eventName, data) => realLogger.logUsage(eventName, data),
+				logError: (eventNameOrError: string | Error, data?: Record<string, unknown>) => {
+					if (typeof eventNameOrError === "string")
+						realLogger.logError(eventNameOrError, data);
+					else
+						realLogger.logError(eventNameOrError, data);
+				},
+				dispose: () => {
+					telemetryLoggerDisposeCounts[index]++;
+					lifecycleEvents.push("telemetry-logger-disposed");
+					realLogger.dispose();
+				},
+			};
+			return wrappedLogger;
+		});
+
+		function captureReloadTrackers(startIndex: number) {
+			const publicFactories = new Set(privateApi.trackerFactories as DebugAdapterTrackerFactory[]);
+			const allTrackers = trackerRegistrations.slice(startIndex);
+			const analyticsTrackers = allTrackers.filter((r) => !publicFactories.has(r.factory));
+			assert.equal(publicFactories.size, 10);
+			assert.equal(allTrackers.length, 11);
+			assert.equal(analyticsTrackers.length, 1);
+			assert.equal(allTrackers.every((r) => r.disposeCount === 0), true);
+			return { allTrackers, analyticsTracker: analyticsTrackers[0] };
+		}
+
+		// Reload 1 (telemetry logger enabled): registers all tracker factories (including Analytics)
+		// and creates a TelemetryLogger, none disposed yet.
+		await commands.executeCommand("_dart.reloadExtension", ExtensionRestartReason.Test);
+		const firstReload = captureReloadTrackers(0);
+		assert.deepEqual(telemetryLoggerDisposeCounts, [0]);
+
+		// Reload 2 (DO_NOT_TRACK=1): disposes Reload 1's Analytics tracker factory and TelemetryLogger
+		// after deactivate() finishes cleanup, and registers Reload 2's tracker factory without a TelemetryLogger.
+		lifecycleEvents.length = 0;
+		process.env.DO_NOT_TRACK = "1";
+		await commands.executeCommand("_dart.reloadExtension", ExtensionRestartReason.Test);
+		const secondReload = captureReloadTrackers(firstReload.allTrackers.length);
+		assert.equal(firstReload.analyticsTracker.disposeCount, 1);
+		assert.equal(firstReload.allTrackers.every((r) => r.disposeCount === 1), true);
+		assert.deepEqual(telemetryLoggerDisposeCounts, [1]);
+		const cleanupIdx = lifecycleEvents.indexOf("deactivate-cleanup");
+		const telemetryDisposedIdx = lifecycleEvents.indexOf("telemetry-logger-disposed");
+		assert.ok(cleanupIdx !== -1);
+		assert.ok(telemetryDisposedIdx > cleanupIdx);
+		assert.ok(lifecycleEvents.indexOf("tracker-disposed") > cleanupIdx);
+
+		// Reload 3 (telemetry logger enabled again): disposes Reload 2's Analytics tracker factory even
+		// though Reload 2 created no TelemetryLogger, leaving only Reload 3's registrations active.
+		delete process.env.DO_NOT_TRACK;
+		await commands.executeCommand("_dart.reloadExtension", ExtensionRestartReason.Test);
+		const thirdReload = captureReloadTrackers(firstReload.allTrackers.length + secondReload.allTrackers.length);
+		assert.equal(secondReload.analyticsTracker.disposeCount, 1);
+		assert.equal(secondReload.allTrackers.every((r) => r.disposeCount === 1), true);
+		assert.equal(thirdReload.analyticsTracker.disposeCount, 0);
+		assert.deepEqual(telemetryLoggerDisposeCounts, [1, 0]);
 	});
 
 	it("debounces configuration changes and ignores changes reverted before debounce expires", async () => {
