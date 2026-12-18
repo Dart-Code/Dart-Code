@@ -7,10 +7,11 @@ import { defaultLaunchJson, ExtensionRestartReason, flutterCreateAvailablePlatfo
 import { DebuggerType } from "../../../shared/enums";
 import { FlutterCreateSettingsDraft } from "../../../shared/interfaces";
 import { RunProcessResult } from "../../../shared/processes";
+import { PromiseCompleter } from "../../../shared/utils";
 import { fsPath } from "../../../shared/utils/fs";
 import { PickableSetting } from "../../../shared/vscode/input";
 import { startFakeDebugSession } from "../../debug_helpers";
-import { activate, defer, flutterHelloWorldFolder, getRandomTempFolder, privateApi, sb, setConfigForTest, stubCreateInputBoxActions, stubCreateQuickPickActions, tryDelete } from "../../helpers";
+import { activate, defer, flutterHelloWorldFolder, getRandomTempFolder, privateApi, sb, setConfigForTest, stubCreateInputBoxActions, stubCreateQuickPickActions, tryDelete, waitForResult } from "../../helpers";
 
 describe("flutter commands", () => {
 	before("activate", () => activate());
@@ -187,7 +188,7 @@ describe("flutter commands", () => {
 	});
 
 	it("flutterUpgrade runs flutter upgrade and prompts to reload the extension", async () => {
-		const runFlutterInFolder = sb.stub(privateApi.flutterCommands, "runFlutterInFolder").resolves(undefined);
+		const runFlutterInFolder = sb.stub(privateApi.flutterCommands, "runFlutterInFolder").resolves({ exitCode: 0, stdout: "", stderr: "" });
 		const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
 		const reloadExtension = executeCommand.withArgs("_dart.reloadExtension", ExtensionRestartReason.AfterFlutterUpgrade, sinon.match.any).resolves();
 
@@ -197,6 +198,43 @@ describe("flutter commands", () => {
 		assert.deepEqual(runFlutterInFolder.firstCall.args[1], ["upgrade"]);
 		assert.equal(runFlutterInFolder.firstCall.args[2], "flutter");
 		assert.equal(runFlutterInFolder.firstCall.args[3], true);
+		assert.ok(reloadExtension.calledOnce);
+	});
+
+	it("flutterUpgrade ignores a second invocation while an upgrade is already in progress", async () => {
+		const completer = new PromiseCompleter<RunProcessResult | undefined>();
+		const runFlutterInFolder = sb.stub(privateApi.flutterCommands, "runFlutterInFolder").returns(completer.promise);
+		const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
+		const reloadExtension = executeCommand.withArgs("_dart.reloadExtension", ExtensionRestartReason.AfterFlutterUpgrade, sinon.match.any).resolves();
+
+		const firstUpgrade = vs.commands.executeCommand("flutter.upgrade");
+		await waitForResult(() => runFlutterInFolder.calledOnce);
+		await vs.commands.executeCommand("flutter.upgrade");
+
+		assert.ok(runFlutterInFolder.calledOnce);
+		assert.ok(reloadExtension.notCalled);
+
+		completer.resolve({ exitCode: 0, stdout: "", stderr: "" });
+		await firstUpgrade;
+
+		assert.ok(runFlutterInFolder.calledOnce);
+		assert.ok(reloadExtension.calledOnce);
+	});
+
+	it("flutterUpgrade does not reload the extension when cancelled", async () => {
+		const runFlutterInFolder = sb.stub(privateApi.flutterCommands, "runFlutterInFolder");
+		runFlutterInFolder.onFirstCall().resolves({ cancelled: true, exitCode: 1, stdout: "", stderr: "" });
+		runFlutterInFolder.onSecondCall().resolves({ exitCode: 0, stdout: "", stderr: "" });
+		const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
+		const reloadExtension = executeCommand.withArgs("_dart.reloadExtension", ExtensionRestartReason.AfterFlutterUpgrade, sinon.match.any).resolves();
+
+		await vs.commands.executeCommand("flutter.upgrade");
+		assert.ok(runFlutterInFolder.calledOnce);
+		assert.ok(reloadExtension.notCalled);
+
+		// Verify isUpgradingFlutter is reset so a subsequent upgrade runs and reloads normally.
+		await vs.commands.executeCommand("flutter.upgrade");
+		assert.ok(runFlutterInFolder.calledTwice);
 		assert.ok(reloadExtension.calledOnce);
 	});
 

@@ -6,7 +6,7 @@ import { dartVMPath, ExtensionRestartReason, fiveSecondsInMs, flutterPath, thirt
 import { LogCategory } from "../../../../../src/shared/enums";
 import { CustomScript, DartSdks, DartWorkspaceContext, IAmDisposable, Logger, SpawnedProcess } from "../../../../../src/shared/interfaces";
 import { logProcess } from "../../../../../src/shared/logging";
-import { getPubExecutionInfo, RunProcessResult } from "../../../../../src/shared/processes";
+import { getPubExecutionInfo, RunProcessResult, safeKill } from "../../../../../src/shared/processes";
 import { disposeAll, nullToUndefined, PromiseCompleter, usingCustomScript } from "../../../../../src/shared/utils";
 import { fsPath } from "../../../../../src/shared/utils/fs";
 import { getPackageOrFolderDisplayName } from "../../../../../src/shared/vscode/display_names";
@@ -93,36 +93,46 @@ export class BaseSdkCommands implements IAmDisposable {
 	}
 
 	protected async runCommandInFolder(packageOrFolderDisplayName: string | undefined, folder: string, binPath: string, args: string[], alwaysShowOutput: boolean, operationProgress?: OperationProgress): Promise<RunProcessResult | undefined> {
+		if (operationProgress?.cancellationToken.isCancellationRequested)
+			return undefined;
+
 		packageOrFolderDisplayName ??= path.basename(folder);
 		const commandName = path.basename(binPath).split(".")[0]; // Trim file extension.
-
-		const channelName =
-			commandName === packageOrFolderDisplayName
-				? commandName
-				: `${commandName} (${packageOrFolderDisplayName})`;
-		const channel = channels.getOutputChannel(channelName, true);
-		if (alwaysShowOutput)
-			channel.show();
 
 		// Figure out if there's already one of this command running, in which case we'll chain off the
 		// end of it.
 		const commandId = `${folder}|${commandName}|${args.join(",")}`;
 		const existingProcess = this.runningCommands[commandId];
-		if (existingProcess && !existingProcess.hasStarted) {
-			// We already have a queued version of this command so there's no value in queueing another
+		if (existingProcess && !existingProcess.hasStarted && !existingProcess.isCancelled) {
+			// We already have a queued version of this command so there's no value in queueing another;
 			// just bail.
-			return Promise.resolve(undefined);
+			return undefined;
 		}
 
 		const runWithProgress = async (progress: vs.Progress<{ message?: string; increment?: number }>, token: vs.CancellationToken) => {
-			if (existingProcess) {
+			if (token.isCancellationRequested)
+				return undefined;
+
+			const currentExistingProcess = this.runningCommands[commandId];
+			if (currentExistingProcess && !currentExistingProcess.hasStarted && !currentExistingProcess.isCancelled)
+				return undefined;
+
+			const channelName =
+				commandName === packageOrFolderDisplayName
+					? commandName
+					: `${commandName} (${packageOrFolderDisplayName})`;
+			const channel = channels.getOutputChannel(channelName, true);
+			if (alwaysShowOutput)
+				channel.show();
+
+			if (currentExistingProcess) {
 				progress.report({ message: "terminating previous command..." });
-				existingProcess.cancel();
+				currentExistingProcess.cancel();
 			} else {
 				channel.clear();
 			}
 
-			const process = new ChainedProcess(() => {
+			const chainedProcess = new ChainedProcess(this.logger, (currentProcess) => {
 				channel.appendLine(`[${packageOrFolderDisplayName}] ${commandName} ${args.join(" ")}`);
 				progress.report({ message: `${packageOrFolderDisplayName}...` });
 				const proc = safeToolSpawn(folder, binPath, args);
@@ -131,20 +141,35 @@ export class BaseSdkCommands implements IAmDisposable {
 				logProcess(this.logger, LogCategory.CommandProcesses, proc);
 
 				// If we complete with a non-zero code, or don't complete within 30s, we should show
-				// the output pane.
-				const completedWithErrorPromise = new Promise((resolve) => proc.on("close", resolve));
-				const timedOutPromise = new Promise((resolve) => setTimeout(() => resolve(true), thirtySecondsInMs).unref());
-				void Promise.race([completedWithErrorPromise, timedOutPromise]).then((showOutput) => {
-					if (showOutput)
+				// the output pane (unless the command was cancelled).
+				let showOutputTimeout: NodeJS.Timeout | undefined;
+				const timedOutPromise = new Promise<boolean>((resolve) => {
+					showOutputTimeout = setTimeout(() => resolve(true), thirtySecondsInMs).unref();
+				});
+				void Promise.race([
+					currentProcess.completed.then((result) => result !== undefined && result.exitCode !== 0, () => true),
+					timedOutPromise,
+				]).then((showOutput) => {
+					clearTimeout(showOutputTimeout);
+					if (showOutput && !currentProcess.isCancelled)
 						channel.show(true);
 				});
 
 				return proc;
-			}, existingProcess);
-			this.runningCommands[commandId] = process;
-			token.onCancellationRequested(() => process.cancel());
+			}, currentExistingProcess);
+			this.runningCommands[commandId] = chainedProcess;
+			const cancelSubscription = token.onCancellationRequested(() => chainedProcess.cancel());
 
-			return process.completed;
+			try {
+				if (token.isCancellationRequested)
+					chainedProcess.cancel();
+				chainedProcess.start();
+				return await chainedProcess.completed;
+			} finally {
+				cancelSubscription.dispose();
+				if (this.runningCommands[commandId] === chainedProcess)
+					delete this.runningCommands[commandId];
+			}
 		};
 
 		if (operationProgress)
@@ -183,6 +208,9 @@ export class BaseSdkCommands implements IAmDisposable {
 	}
 
 	public dispose(): void {
+		for (const commandId of Object.keys(this.runningCommands))
+			this.runningCommands[commandId]?.cancel();
+		this.runningCommands = {};
 		disposeAll(this.disposables);
 	}
 }
@@ -271,54 +299,121 @@ export function markProjectCreationEnded(): void {
 	setTimeout(() => commandState.numProjectCreationsInProgress--, fiveSecondsInMs).unref();
 }
 
+/**
+ * Represents a spawned SDK command process that can chain after an existing invocation
+ * and terminate its underlying child process when cancelled.
+ */
 class ChainedProcess {
 	private static processNumber = 1;
 	public processNumber = ChainedProcess.processNumber++;
 	private completer: PromiseCompleter<RunProcessResult | undefined> = new PromiseCompleter<RunProcessResult | undefined>();
 	public readonly completed = this.completer.promise;
 	private process: SpawnedProcess | undefined;
-	private isCancelled = false;
-	public get hasStarted() {
-		return this.process !== undefined;
+	private _isCancelled = false;
+	private hasCompleted = false;
+	private hasScheduled = false;
+	private isSpawning = false;
+	public get hasStarted(): boolean {
+		return this.process !== undefined || this.isSpawning;
+	}
+	public get isCancelled(): boolean {
+		return this._isCancelled;
 	}
 
-	constructor(private readonly spawn: () => SpawnedProcess, parent: ChainedProcess | undefined) {
-		// We'll either start immediately, or if given a parent process only when it completes.
-		if (parent) {
-			void parent.completed.then(() => this.start());
-		} else {
-			this.start();
-		}
-	}
+	constructor(
+		private readonly logger: Logger,
+		private readonly spawn: (chainedProcess: ChainedProcess) => SpawnedProcess,
+		private readonly parent: ChainedProcess | undefined,
+	) { }
 
+	/**
+	 * Starts this process immediately, or chains it to start once its parent completes.
+	 */
 	public start(): void {
+		if (this.hasScheduled)
+			throw new Error(`${this.processNumber} Can't start an already started process!`);
+		this.hasScheduled = true;
+
+		// We'll either start immediately, or if given a parent process only when it completes.
+		if (this.parent)
+			void this.parent.completed.then(() => this.spawnProcess(), () => this.spawnProcess());
+		else
+			this.spawnProcess();
+	}
+
+	/**
+	 * Spawns the underlying child process, or resolves immediately with `undefined` if already cancelled.
+	 */
+	private spawnProcess(): void {
 		if (this.process)
 			throw new Error(`${this.processNumber} Can't start an already started process!`);
-		if (this.isCancelled) {
-			this.completer.resolve(undefined);
+		if (this._isCancelled) {
+			this.complete(undefined);
 			return;
 		}
-		this.process = this.spawn();
+		this.isSpawning = true;
+		try {
+			this.process = this.spawn(this);
+		} catch (e) {
+			this.hasCompleted = true;
+			this.completer.reject(e instanceof Error ? e : new Error(String(e)));
+			return;
+		} finally {
+			this.isSpawning = false;
+		}
 		this.process.stdout?.setEncoding("utf8");
 		this.process.stderr?.setEncoding("utf8");
 
 		const stdoutChunks: string[] = [];
 		const stderrChunks: string[] = [];
 
-		this.process.stdout?.on("data", (data: string) => stdoutChunks.push(data));
-		this.process.stderr?.on("data", (data: string) => stderrChunks.push(data));
+		this.process.stdout?.on("data", (data: Buffer | string) => stdoutChunks.push(data.toString()));
+		this.process.stderr?.on("data", (data: Buffer | string) => stderrChunks.push(data.toString()));
 
-		this.process.on("close", (code) => {
-			const result: RunProcessResult = {
-				stdout: stdoutChunks.join(""),
+		const finish = (code: number | null) => {
+			this.complete({
+				...(this._isCancelled ? { cancelled: true } : {}),
+				exitCode: nullToUndefined(code) ?? 1, // null means terminated by signal.
 				stderr: stderrChunks.join(""),
-				exitCode: nullToUndefined(code) ?? 1, // null means terminated by signal
-			};
-			this.completer.resolve(result);
-		});
+				stdout: stdoutChunks.join(""),
+			});
+		};
+
+		this.process.on("close", finish);
+		// Handle async spawn errors such as ENOENT where "close" may never fire.
+		this.process.on("error", () => finish(1));
+
+		// Handle re-entrant cancellation triggered synchronously during spawn().
+		if (this._isCancelled && !this.hasCompleted)
+			this.terminateProcess();
 	}
 
+	/**
+	 * Marks this command as cancelled and terminates its child process if already started.
+	 */
 	public cancel(): void {
-		this.isCancelled = true;
+		if (this._isCancelled || this.hasCompleted)
+			return;
+
+		this._isCancelled = true;
+		this.terminateProcess();
+	}
+
+	private terminateProcess(): void {
+		if (this.hasCompleted || !this.process)
+			return;
+
+		// Log before safeKill() so logs stay chronological if termination emits "close" synchronously.
+		if (this.process.pid && this.process.pid > 0)
+			this.logger.info(`(PROC ${this.process.pid}) Terminating process...`, LogCategory.CommandProcesses);
+		safeKill(this.process);
+	}
+
+	private complete(result: RunProcessResult | undefined): void {
+		if (this.hasCompleted)
+			return;
+
+		this.hasCompleted = true;
+		this.completer.resolve(result);
 	}
 }

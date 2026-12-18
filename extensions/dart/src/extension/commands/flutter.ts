@@ -38,6 +38,7 @@ interface InitializedFlutterCreateSettingsDraft extends FlutterCreateSettingsDra
 
 export class FlutterCommands extends BaseSdkCommands {
 	public flutterScreenshotPath?: string;
+	private isUpgradingFlutter = false;
 
 	constructor(logger: Logger, context: Context, workspace: DartWorkspaceContext, private readonly sdkUtils: SdkUtils, dartCapabilities: DartCapabilities, private readonly flutterCapabilities: FlutterCapabilities, private readonly deviceManager: FlutterDeviceManager | undefined, private readonly analytics: Analytics) {
 		super(logger, context, workspace, dartCapabilities);
@@ -174,13 +175,29 @@ export class FlutterCommands extends BaseSdkCommands {
 			this.sdkUtils.showFlutterActivationFailure("flutter.upgrade");
 			return;
 		}
+		if (this.isUpgradingFlutter)
+			return;
+
 		const tempDir = path.join(os.tmpdir(), "dart-code-cmd-run");
 		if (!fs.existsSync(tempDir))
 			fs.mkdirSync(tempDir);
+
+		this.isUpgradingFlutter = true;
 		// Don't prompt to reload when the version changes, as we automatically reload here.
+		const previousPromptToReloadOnVersionChanges = commandState.promptToReloadOnVersionChanges;
 		commandState.promptToReloadOnVersionChanges = false;
-		await this.runFlutterInFolder(tempDir, ["upgrade"], "flutter", true);
-		await util.promptToReloadExtension(this.logger, { restartReason: ExtensionRestartReason.AfterFlutterUpgrade });
+		let shouldReload = false;
+		try {
+			const result = await this.runFlutterInFolder(tempDir, ["upgrade"], "flutter", true);
+			shouldReload = !!result && !result.cancelled;
+		} finally {
+			this.isUpgradingFlutter = false;
+			if (!shouldReload)
+				commandState.promptToReloadOnVersionChanges = previousPromptToReloadOnVersionChanges;
+		}
+
+		if (shouldReload)
+			await util.promptToReloadExtension(this.logger, { restartReason: ExtensionRestartReason.AfterFlutterUpgrade });
 	}
 
 	private async flutterCreate({ packageName, packagePath, triggerData, platform }: FlutterCreateCommandArgs) {
