@@ -97,7 +97,7 @@ import { handleNewProjects, showUserPrompts as showUserPromptsImpl } from "./use
 import * as util from "./utils";
 import { promptToReloadExtension } from "./utils";
 import { addToLogHeader, clearLogHeader, getExtensionLogPath, getLogHeader } from "./utils/log";
-import { getToolEnv, safeToolSpawn, setFlutterRoot, setupToolEnv } from "./utils/processes";
+import { getToolEnv, resetToolEnv, safeToolSpawn, setFlutterRoot, setupToolEnv } from "./utils/processes";
 import { getFolderToRunCommandIn } from "./utils/vscode/projects";
 import { FlutterPostMessageSidebar } from "./views/devtools/legacy_post_message_sidebar/sidebar";
 import { PropertyEditor } from "./views/devtools/property_editor";
@@ -151,6 +151,7 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 	// Clear any caches, for example projects that we detected. We might be reloading because
 	// a Flutter project was added to a Dart-only workspace.
 	clearCaches();
+	clearSessionState();
 
 	void vs.commands.executeCommand("setContext", IS_RUNNING_LOCALLY_CONTEXT, isRunningLocally);
 	buildLogHeaders();
@@ -228,6 +229,7 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 
 	if (!workspaceContextUnverified.sdks.dart || (workspaceContextUnverified.hasAnyFlutterProjects && !workspaceContextUnverified.sdks.flutter)) {
 		// Don't set anything else up; we can't work like this!
+		clearSessionPrivateApi();
 		sdkUtils.handleMissingSdks(workspaceContextUnverified);
 		return;
 	}
@@ -1053,12 +1055,18 @@ export async function deactivate(isRestart = false, reason: ExtensionRestartReas
 
 	extensionApiModel.clear();
 
+	const analyzer = maybeAnalyzer;
+	const daemon = flutterDaemon;
+	clearSessionState();
+	if (!isRestart)
+		clearSessionPrivateApi();
+
 	const loggersToDispose = [...loggers];
 	loggers.length = 0;
 	await Promise.allSettled([
 		tryCleanup(() => setCommandVisiblity(false)),
-		tryCleanup(() => maybeAnalyzer?.dispose()),
-		tryCleanup(() => flutterDaemon?.shutdown()),
+		tryCleanup(() => analyzer?.dispose()),
+		tryCleanup(() => daemon?.shutdown()),
 		tryCleanup(() => vs.commands.executeCommand("setContext", FLUTTER_SUPPORTS_ATTACH, false)),
 		...loggersToDispose.map((l) => tryCleanup(() => l.dispose())),
 	]);
@@ -1081,6 +1089,54 @@ export async function deactivate(isRestart = false, reason: ExtensionRestartReas
 	} else {
 		logger.info(`Restarting...`);
 		await new Promise((resolve) => setTimeout(resolve, 300));
+	}
+}
+
+const persistentPrivateApiKeys: ReadonlySet<string> = new Set<keyof InternalExtensionApi>([
+	"clearCaches",
+	"commandState",
+	"config",
+	"createHotReloadOnSaveHandler",
+	"dartCapabilities",
+	"debugSessions",
+	"envUtils",
+	"flutterCapabilities",
+	"getExperiments",
+	"getFolderToRunCommandIn",
+	"getLogHeader",
+	"getOutputChannel",
+	"getOutputChannelNames",
+	"getToolEnv",
+	"isInImplementationFileThatCanHaveTest",
+	"isInTestFileThatHasImplementation",
+	"logger",
+	"safeToolSpawn",
+]);
+
+/**
+ * Clears session-scoped module state so deactivated or partial-activation instances and `FLUTTER_ROOT`
+ * cannot leak across `_dart.reloadExtension` reloads or early missing-SDK exits.
+ */
+function clearSessionState() {
+	maybeAnalyzer = undefined;
+	flutterDaemon = undefined;
+	deviceManager = undefined;
+	resetToolEnv();
+}
+
+/**
+ * Clears session-scoped properties on `exportedApi[internalApiSymbol]` when deactivating permanently
+ * or returning early on missing SDKs, while preserving module-level helpers/singletons (such as
+ * `logger`, `getLogHeader`, `getToolEnv`, and `config`).
+ */
+function clearSessionPrivateApi() {
+	const internalApi = exportedApi[internalApiSymbol];
+	if (!internalApi)
+		return;
+
+	for (const key of Object.keys(internalApi)) {
+		if (!persistentPrivateApiKeys.has(key))
+			Reflect.deleteProperty(internalApi, key);
 	}
 }
 
