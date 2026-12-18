@@ -348,6 +348,28 @@ describe(`flutter run debugger`, () => {
 			ensureArrayContainsArray(resolvedConfig.toolArgs!, ["--dart-define", "A=1", "--dart-define", "B=2", "--flavor", "dev"]);
 		});
 
+		it("preserves all flutterRunAdditionalArgs when flutterAdditionalArgs shares its first flag", async () => {
+			await setConfigForTest("dart", "flutterAdditionalArgs", ["--no-version-check"]);
+			await setConfigForTest("dart", "flutterRunAdditionalArgs", ["--no-version-check", "--dart-define=MY_FLAG=hello"]);
+			const resolvedConfig = await getResolvedDebugConfiguration({
+				deviceId: flutterTestDeviceId,
+				program: fsPath(flutterHelloWorldMainFile),
+			});
+
+			ensureArrayContainsArray(resolvedConfig.toolArgs!, ["--no-version-check", "--no-version-check", "--dart-define=MY_FLAG=hello"]);
+		});
+
+		it("preserves all flutterAdditionalArgs when toolArgs shares its first flag", async () => {
+			await setConfigForTest("dart", "flutterAdditionalArgs", ["--dart-define", "B=2", "--no-version-check"]);
+			const resolvedConfig = await getResolvedDebugConfiguration({
+				deviceId: flutterTestDeviceId,
+				program: fsPath(flutterHelloWorldMainFile),
+				toolArgs: ["--dart-define", "A=1"],
+			});
+
+			ensureArrayContainsArray(resolvedConfig.toolArgs!, ["--dart-define", "A=1", "--dart-define", "B=2", "--no-version-check"]);
+		});
+
 		it("when attaching with flutterAttachAdditionalArgs", async () => {
 			await setConfigForTest("dart", "flutterAttachAdditionalArgs", ["--fake-attach-arg"]);
 			const resolvedConfig = await getAttachConfiguration({
@@ -357,6 +379,28 @@ describe(`flutter run debugger`, () => {
 
 			assert.ok(resolvedConfig);
 			ensureArrayContainsArray(resolvedConfig.toolArgs!, ["--fake-attach-arg"]);
+		});
+
+		it("preserves all flutterAttachAdditionalArgs when toolArgs or flutterAdditionalArgs shares its first flag", async () => {
+			await setConfigForTest("dart", "flutterAttachAdditionalArgs", ["--dart-define", "B=2", "--fake-attach-arg"]);
+			const withToolArgsConfig = await getAttachConfiguration({
+				deviceId: flutterTestDeviceId,
+				program: fsPath(flutterHelloWorldMainFile),
+				toolArgs: ["--dart-define", "A=1"],
+			});
+
+			assert.ok(withToolArgsConfig);
+			ensureArrayContainsArray(withToolArgsConfig.toolArgs!, ["--dart-define", "A=1", "--dart-define", "B=2", "--fake-attach-arg"]);
+
+			await setConfigForTest("dart", "flutterAdditionalArgs", ["--no-version-check"]);
+			await setConfigForTest("dart", "flutterAttachAdditionalArgs", ["--no-version-check", "--dart-define=MY_FLAG=hello"]);
+			const withFlutterArgsConfig = await getAttachConfiguration({
+				deviceId: flutterTestDeviceId,
+				program: fsPath(flutterHelloWorldMainFile),
+			});
+
+			assert.ok(withFlutterArgsConfig);
+			ensureArrayContainsArray(withFlutterArgsConfig.toolArgs!, ["--no-version-check", "--no-version-check", "--dart-define=MY_FLAG=hello"]);
 		});
 
 		it("when attaching uses currentDevice if available without requiring a device", async () => {
@@ -849,6 +893,34 @@ describe("flutter test debugger", () => {
 			});
 
 			ensureArrayContainsArray(resolvedConfig.toolArgs!, ["--no-sound-null-safety"]);
+		});
+
+		it("preserves all flutterTestAdditionalArgs when toolArgs or flutterAdditionalArgs shares its first flag", async () => {
+			await setConfigForTest("dart", "flutterTestAdditionalArgs", ["--dart-define", "B=2", "--no-sound-null-safety"]);
+			const withToolArgsConfig = await getResolvedDebugConfiguration({
+				program: fsPath(flutterTestMainFile),
+				toolArgs: ["--dart-define", "A=1"],
+			});
+
+			ensureArrayContainsArray(withToolArgsConfig.toolArgs!, ["--dart-define", "A=1", "--dart-define", "B=2", "--no-sound-null-safety"]);
+
+			await setConfigForTest("dart", "flutterAdditionalArgs", ["--no-version-check"]);
+			await setConfigForTest("dart", "flutterTestAdditionalArgs", ["--no-version-check", "--dart-define=MY_FLAG=hello"]);
+			const withFlutterArgsConfig = await getResolvedDebugConfiguration({
+				program: fsPath(flutterTestMainFile),
+			});
+
+			ensureArrayContainsArray(withFlutterArgsConfig.toolArgs!, ["--no-version-check", "--no-version-check", "--dart-define=MY_FLAG=hello"]);
+		});
+
+		it("preserves all flutterAdditionalArgs when toolArgs shares its first flag", async () => {
+			await setConfigForTest("dart", "flutterAdditionalArgs", ["--dart-define", "B=2", "--no-version-check"]);
+			const resolvedConfig = await getResolvedDebugConfiguration({
+				program: fsPath(flutterTestMainFile),
+				toolArgs: ["--dart-define", "A=1"],
+			});
+
+			ensureArrayContainsArray(resolvedConfig.toolArgs!, ["--dart-define", "A=1", "--dart-define", "B=2", "--no-version-check"]);
 		});
 
 		it("when suppressTestTimeouts is set", async () => {
