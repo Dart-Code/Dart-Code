@@ -108,4 +108,27 @@ bar() {
 }
 		`);
 	});
+
+	it("preserves indentation when adding a slash to double-slash comments with differing indentation", async () => {
+		await setTestContent(`
+// outer
+  // inner
+		`);
+		select(rangeOf(`|// outer
+  // inner|`));
+
+		await waitForEditorChange(() => vs.commands.executeCommand("dart.toggleDartdocComment"));
+		await ensureTestContent(`
+/// outer
+  /// inner
+		`);
+
+		select(rangeOf(`|/// outer
+  /// inner|`));
+		await waitForEditorChange(() => vs.commands.executeCommand("dart.toggleDartdocComment"));
+		await ensureTestContent(`
+outer
+  inner
+		`);
+	});
 });
