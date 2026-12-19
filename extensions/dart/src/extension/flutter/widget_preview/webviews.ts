@@ -421,9 +421,6 @@ class WidgetPreviewSidebarViewProvider implements vs.WebviewViewProvider {
 	 * Waits for any in-flight `pendingUrls` promise(s) to settle while `webviewView` and `token` remain active.
 	 */
 	private async waitForPendingUrls(webviewView: vs.WebviewView, token: vs.CancellationToken): Promise<void> {
-		if (!this.pendingUrls)
-			return;
-
 		const abortedCompleter = new PromiseCompleter<undefined>();
 		const cancelSubscription = token.onCancellationRequested(() => abortedCompleter.resolve(undefined));
 		const viewDisposeSubscription = webviewView.onDidDispose(() => abortedCompleter.resolve(undefined));
@@ -474,7 +471,8 @@ class WidgetPreviewSidebarViewProvider implements vs.WebviewViewProvider {
 			localResourceRoots: [],
 		};
 
-		await this.waitForPendingUrls(webviewView, token);
+		if (this.pendingUrls)
+			await this.waitForPendingUrls(webviewView, token);
 		if (!this.isResolveActive(webviewView, token))
 			return;
 

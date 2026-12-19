@@ -726,7 +726,7 @@ describe("DevTools and Widget Preview webviews", () => {
 		assert.equal(harness2.messageTitle.textContent, "Flutter Widget Preview Unavailable");
 	});
 
-	it("ignores superseded pendingUrls and aborts resolution when WidgetPreviewSidebarView is disposed", async () => {
+	it("ignores superseded pendingUrls and aborts resolution when WebviewView is disposed", async () => {
 		const { providers } = stubWebviewApis();
 		assert.ok(privateApi.webViewsForTest);
 
@@ -740,8 +740,9 @@ describe("DevTools and Widget Preview webviews", () => {
 		const rec = createRecorder();
 		const resolvePromise = provider.resolveWebviewView(fakeView(rec), { state: undefined }, fakeCancellationToken);
 
-		side.setPendingUrls(secondCompleter.promise);
+		// Reject before replacing pendingUrls so the stale rejection wins Promise.race first.
 		firstCompleter.reject(new Error("stale failure"));
+		side.setPendingUrls(secondCompleter.promise);
 		secondCompleter.resolve({ authUrls: undefined, viewUrl: "http://127.0.0.1:9301/" });
 		await resolvePromise;
 
