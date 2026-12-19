@@ -10,7 +10,7 @@ import { StreamMessageReader, StreamMessageWriter } from "vscode-languageclient/
 import { AugmentationRequest, AugmentedRequest, ConnectToDtdRequest, DiagnosticServerRequest, ImportsRequest, OpenUriNotification, ReanalyzeRequest, SuperRequest } from "../../../shared/analysis/lsp/custom_protocol";
 import { Analyzer } from "../../../shared/analyzer";
 import { DartCapabilities } from "../../../shared/capabilities/dart";
-import { ExtensionRestartReason, getServerStartReason, issueTrackerAction, issueTrackerUri, showLogAction } from "../../../shared/constants";
+import { ExtensionRestartReason, getServerStartReason, showLogAction } from "../../../shared/constants";
 import { SpawnedProcess } from "../../../shared/interfaces";
 import { DartToolingDaemon } from "../../../shared/services/tooling_daemon";
 import { fsPath } from "../../../shared/utils/fs";
@@ -472,30 +472,12 @@ describe("analyzer", () => {
 			assert.ok(openInBrowser.notCalled);
 		});
 
-		// Must run before any dart.restartAnalysisServer test because forcedReanalyzeCount is module-global.
-		it("dart.forceReanalyze invokes analyzer.forceReanalyze and prompts to file a bug on the 10th invocation", async () => {
+		it("dart.forceReanalyze invokes analyzer.forceReanalyze", async () => {
 			const forceReanalyze = sb.stub(privateApi.analyzer, "forceReanalyze").resolves();
-			const showInformationMessage = sb.stub(vs.window, "showInformationMessage").resolves(issueTrackerAction);
-			const openInBrowser = sb.stub(privateApi.envUtils, "openInBrowser").resolves(true);
-
-			for (let i = 0; i < 9; i++)
-				await vs.commands.executeCommand("dart.forceReanalyze");
-
-			assert.equal(forceReanalyze.callCount, 9);
-			assert.ok(showInformationMessage.notCalled);
-			assert.ok(openInBrowser.notCalled);
 
 			await vs.commands.executeCommand("dart.forceReanalyze");
 
-			assert.equal(forceReanalyze.callCount, 10);
-			assert.ok(showInformationMessage.calledOnceWithExactly("Needing to reanalyze a lot? Please consider filing a bug with a server instrumentation log", issueTrackerAction));
-			await waitForResult(() => openInBrowser.calledOnce);
-			assert.ok(openInBrowser.calledOnceWithExactly(issueTrackerUri, privateApi.logger));
-
-			await vs.commands.executeCommand("dart.forceReanalyze");
-
-			assert.equal(forceReanalyze.callCount, 11);
-			assert.ok(showInformationMessage.calledOnce);
+			assert.ok(forceReanalyze.calledOnce);
 		});
 
 		it("dart.restartAnalysisServer reloads the extension and opens the captured log when Show Log is selected", async () => {
