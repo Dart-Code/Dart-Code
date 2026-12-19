@@ -7,10 +7,10 @@ import { SpawnedProcess } from "../../../shared/interfaces";
 import { defer, logger, sb } from "../../helpers";
 import { FakeProcessStdIOService } from "../../mocks/fake_stdio_service";
 
-function createFakeSpawnedProcess(options?: { pid?: number }): SpawnedProcess {
-	let killed = false;
+function createFakeSpawnedProcess(options?: { pid?: number; killed?: boolean }): SpawnedProcess {
+	let killed = options?.killed ?? false;
 	return Object.assign(new EventEmitter(), {
-		pid: options ? options.pid : 9999,
+		pid: options && "pid" in options ? options.pid : 9999,
 		exitCode: null,
 		signalCode: null,
 		get killed() { return killed; },
@@ -206,6 +206,32 @@ describe("stdio_service", () => {
 		await validService.dispose();
 
 		assert.equal(validKillSpy.calledOnce, true);
+	});
+
+	it("skips proc.kill() on dispose when process is missing, already exited, or already killed", async () => {
+		const infoSpy = sb.spy(logger, "info");
+
+		await service.dispose();
+		assert.equal(infoSpy.calledWithExactly("Process undefined skipped terminating because there is no process"), true);
+
+		infoSpy.resetHistory();
+		const exitedProc = createFakeSpawnedProcess({ pid: 1234 });
+		const exitedKillSpy = sb.spy(exitedProc, "kill");
+		const exitedService = new FakeProcessStdIOService<unknown>(true);
+		exitedService.attachFakeProcess(exitedProc);
+		exitedProc.emit("exit", 0, null);
+		await exitedService.dispose();
+		assert.equal(exitedKillSpy.called, false);
+		assert.equal(infoSpy.calledWithExactly("Process undefined skipped terminating because it had already exited"), true);
+
+		infoSpy.resetHistory();
+		const killedProc = createFakeSpawnedProcess({ pid: 1234, killed: true });
+		const killedKillSpy = sb.spy(killedProc, "kill");
+		const killedService = new FakeProcessStdIOService<unknown>(true);
+		killedService.attachFakeProcess(killedProc);
+		await killedService.dispose();
+		assert.equal(killedKillSpy.called, false);
+		assert.equal(infoSpy.calledWithExactly("Process undefined skipped terminating because it was already killed"), true);
 	});
 
 	it("flushes trailing stdout without newline on close and logs process errors at error level", () => {
