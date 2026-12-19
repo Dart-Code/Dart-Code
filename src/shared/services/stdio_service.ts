@@ -126,7 +126,9 @@ export abstract class StdIOService<T> implements IAmDisposable {
 		if (this.processExited)
 			return;
 
-		const isError = !!code;
+		// Treat non-zero exit codes and signals as errors only outside intentional shutdown/disposal
+		// (for example `safeKill()` sending `SIGTERM` during `dispose()`).
+		const isError = (!!code || !!signal) && !this.isShuttingDown && !this.isDisposed;
 		this.logTraffic(`Process ${this.description} terminated! ${code}, ${signal}`, isError);
 		this.processExited = true;
 		this.processExitCompleter.resolve({ code, signal });

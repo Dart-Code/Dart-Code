@@ -542,6 +542,117 @@ describe("flutter daemon", () => {
 		assert.equal(showInfo.called, false);
 	});
 
+	it("waits for close and triggers unclean-exit recovery when local daemon is killed by a signal during startup", async () => {
+		const spawn = ChildProcessSpawnStub.flutterDaemon({ manual: true });
+		const { showWarningMessage, showTextDocument, getShownLogText } = stubPromptAndShowLog();
+		const { daemon: localDaemon, getAppendedDaemonLines } = createIsolatedDaemon();
+		const proc = spawn.processes[0];
+
+		const localEmulatorsPromise = localDaemon.getEmulators();
+		const localPlatformsPromise = localDaemon.getSupportedPlatforms("/fake/project");
+
+		proc.signalCode = "SIGKILL";
+		proc.emit("exit", null, "SIGKILL");
+		assert.equal(showWarningMessage.notCalled, true);
+		assert.deepStrictEqual(await localEmulatorsPromise, []);
+		assert.deepStrictEqual(await localPlatformsPromise, { platforms: [], platformTypes: {} });
+
+		proc.stderr.emit("data", Buffer.from("late stderr before close\n"));
+		proc.stdout.emit("data", Buffer.from("unterminated stdout before close"));
+		proc.emit("close", null, "SIGKILL");
+
+		await waitForResult(() => showWarningMessage.calledTwice && showTextDocument.calledOnce);
+		assert.equal(
+			showWarningMessage.firstCall.args[0],
+			"The Flutter Daemon failed to start. Please review the log and file an issue on GitHub.",
+		);
+		const lines = getAppendedDaemonLines();
+		assert.equal(lines.includes("[ERR] late stderr before close"), true);
+		assert.equal(lines.some((l) => l.startsWith("[ERR] Process ") && l.endsWith("terminated! null, SIGKILL")), true);
+
+		const logText = getShownLogText();
+		assert.equal(logText.includes("terminated! null, SIGKILL"), true);
+		assert.equal(logText.includes("late stderr before close"), true);
+		assert.equal(logText.includes("unterminated stdout before close"), true);
+	});
+
+	it("triggers terminated reload prompt when local daemon is killed by a signal after startup", async () => {
+		sb.stub(vs.commands, "executeCommand").resolves();
+		const spawn = ChildProcessSpawnStub.flutterDaemon({ manual: true });
+		const showWarning = sb.stub(vs.window, "showWarningMessage").resolves(undefined);
+		const { daemon: localDaemon, getAppendedDaemonLines } = createIsolatedDaemon();
+		const proc = spawn.processes[0];
+
+		// dispose() unconditionally calls process.kill() on recorded additionalPidsToTerminate, even after exit.
+		sb.stub(process, "kill").returns(true);
+		proc.stdout.emit("data", Buffer.from(`${JSON.stringify([{ event: "daemon.connected", params: { version: "0.6.1", pid: 999998 } }])}\n`));
+		await waitForResult(() => localDaemon.capabilities.version === "0.6.1");
+		proc.stdout.emit("data", Buffer.from(`${JSON.stringify([{ id: "1" }])}\n`));
+
+		proc.signalCode = "SIGKILL";
+		proc.emit("exit", null, "SIGKILL");
+		proc.emit("close", null, "SIGKILL");
+
+		await waitForResult(() => showWarning.calledOnce);
+		assert.equal(
+			showWarning.firstCall.args[0],
+			"The Flutter Daemon has terminated. Please review the log and file an issue on GitHub.",
+		);
+		assert.equal(getAppendedDaemonLines().some((l) => l.startsWith("[ERR] Process ") && l.endsWith("terminated! null, SIGKILL")), true);
+	});
+
+	it("clears ping timer on exit and triggers unclean-exit recovery on close when remote daemon is killed by a signal", async () => {
+		const clock = sb.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+		defer("restore fake timers", () => clock.restore());
+		const spawn = ChildProcessSpawnStub.nc({ manual: true });
+		const showWarning = sb.stub(vs.window, "showWarningMessage").resolves(undefined);
+		const showInfo = sb.stub(vs.window, "showInformationMessage").resolves(undefined);
+		const { daemon: remoteDaemon, getAppendedDaemonLines } = createIsolatedDaemon({ portFromLocalExtension: 34051 });
+		const proc = spawn.processes[0];
+
+		const remoteEmulatorsPromise = remoteDaemon.getEmulators();
+
+		proc.signalCode = "SIGKILL";
+		proc.emit("exit", null, "SIGKILL");
+		assert.deepStrictEqual(await remoteEmulatorsPromise, []);
+		assert.equal(showWarning.called, false);
+
+		// Confirm ping timer was already cleared between `exit` and `close`.
+		await clock.tickAsync(60 * 1000);
+		assert.equal(showInfo.called, false);
+		assert.equal(showWarning.called, false);
+
+		proc.emit("close", null, "SIGKILL");
+		await waitForResult(() => showWarning.calledOnce);
+		assert.equal(
+			showWarning.firstCall.args[0],
+			"The Flutter Daemon failed to start. Please review the log and file an issue on GitHub.",
+		);
+		assert.equal(getAppendedDaemonLines().some((l) => l.startsWith("[ERR] Process ") && l.endsWith("terminated! null, SIGKILL")), true);
+
+		await clock.tickAsync(60 * 1000);
+		assert.equal(showInfo.called, false);
+	});
+
+	it("does not prompt or log error severity when disposed daemon exits via SIGTERM", async () => {
+		const spawn = ChildProcessSpawnStub.flutterDaemon({ manual: true });
+		const showWarning = sb.stub(vs.window, "showWarningMessage").resolves(undefined);
+		const loggerErrorSpy = sb.spy(privateApi.logger, "error");
+		const loggerInfoSpy = sb.spy(privateApi.logger, "info");
+		const { dispose, getAppendedDaemonLines } = createIsolatedDaemon();
+		const proc = spawn.processes[0];
+
+		await dispose();
+		proc.signalCode = "SIGTERM";
+		proc.emit("exit", null, "SIGTERM");
+		proc.emit("close", null, "SIGTERM");
+
+		assert.equal(showWarning.called, false);
+		assert.equal(getAppendedDaemonLines().some((l) => l.includes("terminated! null, SIGTERM")), false);
+		assert.equal(loggerErrorSpy.getCalls().some((c) => String(c.args[0]).includes("terminated! null, SIGTERM")), false);
+		assert.equal(loggerInfoSpy.getCalls().some((c) => String(c.args[0]).includes("terminated! null, SIGTERM") && c.args[1] === LogCategory.FlutterDaemon), true);
+	});
+
 	it("logs synchronous spawn errors to the output channel", () => {
 		const syncError = new Error("Process argument contains unsupported control characters (CR, LF, or NUL) for Windows batch execution.");
 		ChildProcessSpawnStub.flutterDaemon({ syncError });
