@@ -111,7 +111,7 @@ let deviceManager: FlutterDeviceManager | undefined;
 const dartCapabilities = DartCapabilities.empty;
 const flutterCapabilities = FlutterCapabilities.empty;
 
-let analytics: Analytics;
+let maybeAnalytics: Analytics | undefined;
 const extensionTotalSessionStart = Date.now(); // Set for overall session.
 let extensionThisSessionStart = extensionTotalSessionStart; // Reset during every activation.
 
@@ -179,10 +179,11 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 			try {
 				reason ??= ExtensionRestartReason.Unknown;
 				logger.warn(`Performing extension reload (${reason}, ${data})...`);
-				analytics.logExtensionRestart(reason, data);
+				maybeAnalytics?.logExtensionRestart(reason, data);
 				setAnalysisServerStartReason(reason);
 				await deactivate(true, reason);
 				await disposeAllAsync(context.subscriptions);
+				maybeAnalytics = undefined;
 				await activate(context, true);
 				logger.info("Done reloading extension!");
 			} finally {
@@ -198,7 +199,10 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 	previousSettingsObject = getSettingsThatRequireRestart();
 
 	util.logTime();
-	analytics = new Analytics(logger);
+	const analytics = new Analytics(logger);
+	maybeAnalytics = analytics;
+	// Push after creating so disposeAllAsync(context.subscriptions) cleans up Analytics after deactivate() logs deactivation telemetry.
+	context.subscriptions.push(analytics);
 
 	// Helper to set the tool env using current analytics/env settings.
 	const setEnvHelper = () => setupToolEnv({ suppressAnalytics: analytics.isSuppressed, envOverrides: config.env });
@@ -1070,8 +1074,7 @@ export async function deactivate(isRestart = false, reason: ExtensionRestartReas
 	const sessionEndTimestamp = Date.now();
 	const sessionDurationMs = sessionEndTimestamp - extensionThisSessionStart; // Always record _this_ duration.
 	const totalSessionDurationMs = isRestart ? undefined : sessionEndTimestamp - extensionTotalSessionStart; // Only record totals for non-restarts.
-	if (analytics)
-		analytics.logExtensionDeactivate({ sessionDurationMs, totalSessionDurationMs, reason });
+	maybeAnalytics?.logExtensionDeactivate({ sessionDurationMs, totalSessionDurationMs, reason });
 
 	extensionApiModel.clear();
 
@@ -1099,6 +1102,7 @@ export async function deactivate(isRestart = false, reason: ExtensionRestartReas
 		]);
 		extensionLog = undefined;
 		currentExtensionLogPath = undefined;
+		maybeAnalytics = undefined;
 		await new Promise((resolve) => setTimeout(resolve, 50));
 	} else {
 		logger.info(`Restarting...`);
