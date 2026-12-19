@@ -1,4 +1,5 @@
 import { strict as assert } from "assert";
+import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { PassThrough } from "stream";
@@ -9,12 +10,12 @@ import { StreamMessageReader, StreamMessageWriter } from "vscode-languageclient/
 import { AugmentationRequest, AugmentedRequest, ConnectToDtdRequest, DiagnosticServerRequest, ImportsRequest, OpenUriNotification, ReanalyzeRequest, SuperRequest } from "../../../shared/analysis/lsp/custom_protocol";
 import { Analyzer } from "../../../shared/analyzer";
 import { DartCapabilities } from "../../../shared/capabilities/dart";
-import { ExtensionRestartReason, getServerStartReason } from "../../../shared/constants";
+import { ExtensionRestartReason, getServerStartReason, issueTrackerAction, issueTrackerUri, showLogAction } from "../../../shared/constants";
 import { SpawnedProcess } from "../../../shared/interfaces";
 import { DartToolingDaemon } from "../../../shared/services/tooling_daemon";
 import { fsPath } from "../../../shared/utils/fs";
 import { AnalyzerUpdateDiagnosticInformationFeature, UpdateDiagnosticInformationRequest } from "../../../shared/vscode/analyzer_update_diagnostic_information";
-import { activate, defer, fakeCancellationToken, helloWorldFolder, helloWorldMainFile, helloWorldMainLibFile, privateApi, sb, setConfigForTest, waitForResult } from "../../helpers";
+import { activate, defer, fakeCancellationToken, helloWorldFolder, helloWorldMainFile, helloWorldMainLibFile, privateApi, sb, setConfigForTest, tryDelete, waitForResult } from "../../helpers";
 import { ChildProcessSpawnStub } from "../../mocks/child_process_spawn_stub";
 
 describe("toggle show TODOs", () => {
@@ -449,6 +450,89 @@ describe("analyzer", () => {
 
 			await privateApi.analyzer.getAugmentation(params);
 			assert.ok(sendRequest.calledWithExactly(AugmentationRequest.type, params));
+		});
+	});
+
+	describe("analyzer commands", () => {
+		it("dart.openAnalyzerDiagnostics opens the diagnostic server URL when a port is returned", async () => {
+			sb.stub(privateApi.analyzer, "getDiagnosticServerPort").resolves({ port: 12345 });
+			const openInBrowser = sb.stub(privateApi.envUtils, "openInBrowser").resolves(true);
+
+			await vs.commands.executeCommand("dart.openAnalyzerDiagnostics");
+
+			assert.ok(openInBrowser.calledOnceWithExactly("http://127.0.0.1:12345/"));
+		});
+
+		it("dart.openAnalyzerDiagnostics does nothing when no port is returned", async () => {
+			sb.stub(privateApi.analyzer, "getDiagnosticServerPort").resolves(undefined);
+			const openInBrowser = sb.stub(privateApi.envUtils, "openInBrowser").resolves(true);
+
+			await vs.commands.executeCommand("dart.openAnalyzerDiagnostics");
+
+			assert.ok(openInBrowser.notCalled);
+		});
+
+		// Must run before any dart.restartAnalysisServer test because forcedReanalyzeCount is module-global.
+		it("dart.forceReanalyze invokes analyzer.forceReanalyze and prompts to file a bug on the 10th invocation", async () => {
+			const forceReanalyze = sb.stub(privateApi.analyzer, "forceReanalyze").resolves();
+			const showInformationMessage = sb.stub(vs.window, "showInformationMessage").resolves(issueTrackerAction);
+			const openInBrowser = sb.stub(privateApi.envUtils, "openInBrowser").resolves(true);
+
+			for (let i = 0; i < 9; i++)
+				await vs.commands.executeCommand("dart.forceReanalyze");
+
+			assert.equal(forceReanalyze.callCount, 9);
+			assert.ok(showInformationMessage.notCalled);
+			assert.ok(openInBrowser.notCalled);
+
+			await vs.commands.executeCommand("dart.forceReanalyze");
+
+			assert.equal(forceReanalyze.callCount, 10);
+			assert.ok(showInformationMessage.calledOnceWithExactly("Needing to reanalyze a lot? Please consider filing a bug with a server instrumentation log", issueTrackerAction));
+			await waitForResult(() => openInBrowser.calledOnce);
+			assert.ok(openInBrowser.calledOnceWithExactly(issueTrackerUri, privateApi.logger));
+
+			await vs.commands.executeCommand("dart.forceReanalyze");
+
+			assert.equal(forceReanalyze.callCount, 11);
+			assert.ok(showInformationMessage.calledOnce);
+		});
+
+		it("dart.restartAnalysisServer reloads the extension and opens the captured log when Show Log is selected", async () => {
+			const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
+			executeCommand.withArgs("_dart.reloadExtension", sinon.match.any).resolves();
+			const showInformationMessage = sb.stub(vs.window, "showInformationMessage").resolves(showLogAction);
+			const openTextDocument = sb.spy(vs.workspace, "openTextDocument");
+			const showTextDocument = sb.stub(vs.window, "showTextDocument").resolves();
+			defer("Delete temp restart log", () => {
+				const logPath: unknown = openTextDocument.firstCall?.args[0];
+				if (typeof logPath === "string")
+					tryDelete(logPath);
+			});
+
+			await vs.commands.executeCommand("dart.restartAnalysisServer");
+
+			assert.ok(executeCommand.calledWithExactly("_dart.reloadExtension", ExtensionRestartReason.AnalysisServerRestartCommand));
+			assert.ok(showInformationMessage.calledOnceWithExactly("The Dart Analysis Server has been restarted", showLogAction));
+			await waitForResult(() => showTextDocument.calledOnce);
+			assert.ok(openTextDocument.calledOnce);
+			const logPath: unknown = openTextDocument.firstCall.args[0];
+			assert.equal(typeof logPath, "string");
+			if (typeof logPath === "string")
+				assert.ok(fs.readFileSync(logPath, "utf8").startsWith("The Dart Analysis Server was restarted. Below is a log of the most recent "));
+		});
+
+		it("dart.restartAnalysisServer reloads the extension without opening a log when the notification is dismissed", async () => {
+			const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
+			executeCommand.withArgs("_dart.reloadExtension", sinon.match.any).resolves();
+			const showInformationMessage = sb.stub(vs.window, "showInformationMessage").resolves(undefined);
+			const openTextDocument = sb.spy(vs.workspace, "openTextDocument");
+
+			await vs.commands.executeCommand("dart.restartAnalysisServer");
+
+			assert.ok(executeCommand.calledWithExactly("_dart.reloadExtension", ExtensionRestartReason.AnalysisServerRestartCommand));
+			assert.ok(showInformationMessage.calledOnceWithExactly("The Dart Analysis Server has been restarted", showLogAction));
+			assert.ok(openTextDocument.notCalled);
 		});
 	});
 
