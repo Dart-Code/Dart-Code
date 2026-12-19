@@ -2,6 +2,7 @@ import { strict as assert } from "assert";
 import * as path from "path";
 import * as vs from "vscode";
 import * as constants from "../../../shared/constants";
+import { TestStatus } from "../../../shared/enums";
 import { Logger } from "../../../shared/interfaces";
 import { nullLogger } from "../../../shared/logging";
 import { TestSessionCoordinator } from "../../../shared/test/coordinator";
@@ -14,6 +15,13 @@ describe("test coordinator", () => {
 	before("get packages", () => getPackages());
 	beforeEach("activate", () => activate());
 	beforeEach("clear test tree", () => clearTestTree());
+
+	const getMaps = (coordinator: TestSessionCoordinator) => coordinator as unknown as {
+		owningDebugSessions: Record<string, string | undefined>;
+		debugSessionLookups: Record<string, unknown>;
+		suiteOutlineVisitors: Record<string, unknown>;
+		phantomGroupParents: Record<string, unknown>;
+	};
 
 	it("hides an in-progress suite load node if the session ends before testDone", async () => {
 		await openFile(helloWorldRenameTestFile);
@@ -55,6 +63,152 @@ hello_world
     test/rename_test.dart [0/1 passed] Unknown
         test 1 Unknown
 		`);
+	});
+
+	it("cleans up remaining suites and session maps without throwing when a suite is deleted mid-run", () => {
+		const model = new TestModel(nullLogger, privateApi.workspaceContext, { dynamicTestTracking: false, showSkippedTests: true }, () => [], () => undefined);
+		const coordinator = new TestSessionCoordinator(nullLogger, model, { getOutlineFor: () => undefined });
+		defer("Dispose test coordinator", () => coordinator.dispose());
+		const maps = getMaps(coordinator);
+
+		const cwd = fsPath(helloWorldFolder);
+		const deletedSuitePath = path.join(fsPath(helloWorldTestFolder), "deleted_test.dart");
+		const deletedDir = path.join(fsPath(helloWorldTestFolder), "deleted_dir");
+		const dirDeletedSuitePath = path.join(deletedDir, "nested_test.dart");
+		const remainingSuitePath = path.join(fsPath(helloWorldTestFolder), "remaining_test.dart");
+
+		// Pre-populate a dynamic Result test on the remaining suite so suiteDone must prune it.
+		const remainingSuite = model.suiteDiscovered("prior-session", remainingSuitePath);
+		model.testDiscovered("prior-session", remainingSuitePath, TestSource.Result, 1, "stale dynamic", undefined, remainingSuitePath, undefined, undefined, false);
+		model.flagSuiteStart(remainingSuite, true);
+
+		const sessionID = "session-deleted-suite";
+		const debugSessionID = "dbg-deleted-suite";
+		coordinator.handleDebugSessionStart(debugSessionID, sessionID, cwd);
+		for (const evt of [
+			{ suite: { id: 0, path: deletedSuitePath, platform: "vm" }, time: 0, type: "suite" },
+			{ suite: { id: 1, path: dirDeletedSuitePath, platform: "vm" }, time: 1, type: "suite" },
+			{ suite: { id: 2, path: remainingSuitePath, platform: "vm" }, time: 2, type: "suite" },
+			{ group: { id: 10, name: "", parentID: undefined, suiteID: 2, testCount: 1 }, time: 3, type: "group" },
+			{ test: { groupIDs: [], id: 11, name: `loading ${remainingSuitePath}`, suiteID: 2 }, time: 4, type: "testStart" },
+			{ test: { groupIDs: [10], id: 12, name: "still running", suiteID: 2 }, time: 5, type: "testStart" },
+		])
+			coordinator.handleDebugSessionCustomEvent(debugSessionID, sessionID, "dart.testNotification", evt);
+
+		assert.ok(sessionID in maps.debugSessionLookups);
+		assert.ok(sessionID in maps.phantomGroupParents);
+		assert.ok(deletedSuitePath in maps.suiteOutlineVisitors);
+		assert.ok(dirDeletedSuitePath in maps.suiteOutlineVisitors);
+		assert.ok(remainingSuitePath in maps.suiteOutlineVisitors);
+
+		// Delete both an individual suite file and a parent directory mid-run.
+		model.clearSuiteOrDirectory(deletedSuitePath);
+		model.clearSuiteOrDirectory(deletedDir);
+
+		assert.doesNotThrow(() => coordinator.handleDebugSessionEnd(debugSessionID, sessionID));
+
+		// Remaining suite still went through suiteDone cleanup.
+		const remainingTests = remainingSuite.getAllTests();
+		const staleTest = remainingTests.find((t) => t.name === "stale dynamic");
+		const runningTest = remainingTests.find((t) => t.name === "still running");
+		const loadingTest = remainingTests.find((t) => t.isSyntheticLoadingTest);
+		assert.equal(staleTest, undefined);
+		assert.equal(runningTest?.status, TestStatus.Unknown);
+		assert.equal(loadingTest?.hidden, true);
+
+		assert.deepStrictEqual(Object.keys(maps.owningDebugSessions), []);
+		assert.deepStrictEqual(Object.keys(maps.suiteOutlineVisitors), []);
+		assert.deepStrictEqual(Object.keys(maps.debugSessionLookups), []);
+		assert.deepStrictEqual(Object.keys(maps.phantomGroupParents), []);
+
+		// Ended session's cwd must no longer be used for normalization.
+		const relSuiteEvt: SuiteNotification = {
+			suite: { id: 9, path: "test/rel_test.dart", platform: "vm" },
+			time: 9,
+			type: "suite",
+		};
+		const normalized = coordinator.normalizeNotification(sessionID, relSuiteEvt) as SuiteNotification;
+		assert.equal(normalized.suite.path, "test/rel_test.dart");
+
+		// Ended session's phantom group ID (10) must not remap a later group in a reused session ID.
+		coordinator.handleDebugSessionStart("dbg-reused", sessionID, cwd);
+		for (const evt of [
+			{ suite: { id: 0, path: remainingSuitePath, platform: "vm" }, time: 10, type: "suite" },
+			{ group: { id: 10, name: "real group", parentID: undefined, suiteID: 0, testCount: 1 }, time: 11, type: "group" },
+			{ test: { groupIDs: [10], id: 13, name: "real group child", suiteID: 0 }, time: 12, type: "testStart" },
+		])
+			coordinator.handleDebugSessionCustomEvent("dbg-reused", sessionID, "dart.testNotification", evt);
+		const reusedChild = remainingSuite.getCurrentTest(sessionID, 13);
+		assert.equal(reusedChild?.parent?.label, "real group");
+
+		coordinator.handleDebugSessionEnd("dbg-reused", sessionID);
+		assert.deepStrictEqual(Object.keys(maps.owningDebugSessions), []);
+		assert.deepStrictEqual(Object.keys(maps.suiteOutlineVisitors), []);
+		assert.deepStrictEqual(Object.keys(maps.debugSessionLookups), []);
+		assert.deepStrictEqual(Object.keys(maps.phantomGroupParents), []);
+	});
+
+	it("cleans up untagged and non-test sessions and preserves suites owned by another session", () => {
+		const model = new TestModel(nullLogger, privateApi.workspaceContext, { dynamicTestTracking: false, showSkippedTests: true }, () => [], () => undefined);
+		const coordinator = new TestSessionCoordinator(nullLogger, model, { getOutlineFor: () => undefined });
+		defer("Dispose test coordinator", () => coordinator.dispose());
+		const maps = getMaps(coordinator);
+
+		const cwd = fsPath(helloWorldFolder);
+		const sharedSuitePath = path.join(fsPath(helloWorldTestFolder), "shared_test.dart");
+		const untaggedSuitePath = path.join(fsPath(helloWorldTestFolder), "untagged_test.dart");
+
+		// Untagged session (undefined dartCodeDebugSessionID) normalizes its key on end too.
+		const untaggedKey = "untagged-session-dbg-untagged";
+		coordinator.handleDebugSessionStart("dbg-untagged", undefined, cwd);
+		coordinator.handleDebugSessionCustomEvent("dbg-untagged", undefined, "dart.testNotification", {
+			suite: { id: 0, path: untaggedSuitePath, platform: "vm" },
+			time: 0,
+			type: "suite",
+		});
+		coordinator.handleDebugSessionCustomEvent("dbg-untagged", undefined, "dart.testNotification", {
+			group: { id: 5, name: "", parentID: undefined, suiteID: 0, testCount: 1 },
+			time: 1,
+			type: "group",
+		});
+		assert.ok(untaggedKey in maps.debugSessionLookups);
+		assert.ok(untaggedKey in maps.phantomGroupParents);
+		coordinator.handleDebugSessionEnd("dbg-untagged", undefined);
+		assert.equal(untaggedKey in maps.debugSessionLookups, false);
+		assert.equal(untaggedKey in maps.phantomGroupParents, false);
+		assert.equal(untaggedSuitePath in maps.owningDebugSessions, false);
+		assert.equal(untaggedSuitePath in maps.suiteOutlineVisitors, false);
+
+		// Non-test session lookup is also removed on end.
+		coordinator.handleDebugSessionStart("dbg-non-test", "session-non-test", cwd);
+		assert.ok("session-non-test" in maps.debugSessionLookups);
+		coordinator.handleDebugSessionEnd("dbg-non-test", "session-non-test");
+		assert.equal("session-non-test" in maps.debugSessionLookups, false);
+
+		// Concurrent ownership: ending session A must not remove suiteOutlineVisitors owned by session B.
+		coordinator.handleDebugSessionStart("dbg-a", "session-a", cwd);
+		coordinator.handleDebugSessionCustomEvent("dbg-a", "session-a", "dart.testNotification", {
+			suite: { id: 0, path: sharedSuitePath, platform: "vm" },
+			time: 0,
+			type: "suite",
+		});
+		coordinator.handleDebugSessionStart("dbg-b", "session-b", cwd);
+		coordinator.handleDebugSessionCustomEvent("dbg-b", "session-b", "dart.testNotification", {
+			suite: { id: 0, path: sharedSuitePath, platform: "vm" },
+			time: 1,
+			type: "suite",
+		});
+
+		coordinator.handleDebugSessionEnd("dbg-a", "session-a");
+		assert.equal("session-a" in maps.debugSessionLookups, false);
+		assert.equal(maps.owningDebugSessions[sharedSuitePath], "dbg-b");
+		assert.ok(sharedSuitePath in maps.suiteOutlineVisitors);
+
+		coordinator.handleDebugSessionEnd("dbg-b", "session-b");
+		assert.deepStrictEqual(Object.keys(maps.owningDebugSessions), []);
+		assert.deepStrictEqual(Object.keys(maps.suiteOutlineVisitors), []);
+		assert.deepStrictEqual(Object.keys(maps.debugSessionLookups), []);
+		assert.deepStrictEqual(Object.keys(maps.phantomGroupParents), []);
 	});
 
 	it("surfaces out-of-band suite load errors emitted after initial hidden testDone", async () => {
