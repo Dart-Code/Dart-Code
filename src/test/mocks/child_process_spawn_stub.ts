@@ -190,6 +190,17 @@ export class ChildProcessSpawnStub {
 		return new ChildProcessSpawnStub((bin, args) => ChildProcessSpawnStub.isExecutable(bin, executableNames.dart) && ChildProcessSpawnStub.includesArg(args, "doc"));
 	}
 
+	/** Fakes `dart info` invocations. */
+	static dartInfo(options?: FakeSpawnResult | (() => FakeSpawnResult)) {
+		return new ChildProcessSpawnStub((bin, args) => {
+			if (!ChildProcessSpawnStub.isExecutable(bin, executableNames.dart) || !ChildProcessSpawnStub.includesArg(args, "info"))
+				return undefined;
+			if (typeof options === "function")
+				return options();
+			return options ?? {};
+		});
+	}
+
 	static dartLanguageServer() {
 		return new ChildProcessSpawnStub((bin, args) => ChildProcessSpawnStub.isExecutable(bin, executableNames.dart) && ChildProcessSpawnStub.includesArg(args, "language-server"));
 	}
@@ -235,11 +246,14 @@ export class ChildProcessSpawnStub {
 		return new ChildProcessSpawnStub((bin, args) => ChildProcessSpawnStub.isExecutable(bin, executableNames.flutter) && ChildProcessSpawnStub.includesArg(args, "clean"));
 	}
 
-	static flutterDoctor(options?: { stdout?: string, exitCode?: number }) {
-		return new ChildProcessSpawnStub(
-			(bin, args) => ChildProcessSpawnStub.isExecutable(bin, executableNames.flutter) && ChildProcessSpawnStub.includesArg(args, "doctor"),
-			options,
-		);
+	static flutterDoctor(options?: FakeSpawnResult | (() => FakeSpawnResult)) {
+		return new ChildProcessSpawnStub((bin, args) => {
+			if (!ChildProcessSpawnStub.isExecutable(bin, executableNames.flutter) || !ChildProcessSpawnStub.includesArg(args, "doctor"))
+				return undefined;
+			if (typeof options === "function")
+				return options();
+			return options ?? {};
+		});
 	}
 
 	static flutterHelp(onRun?: () => void) {
