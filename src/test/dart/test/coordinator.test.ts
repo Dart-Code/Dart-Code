@@ -673,6 +673,135 @@ hello_world
 		}
 	});
 
+	it("resolves relative suite.path against cwd when custom events arrive before handleDebugSessionStart", async () => {
+		await openFile(helloWorldRenameTestFile);
+		await setTestContent(`
+import "package:test/test.dart";
+
+void main() {
+  group("my group", () {
+    test("my test", () {});
+  });
+}
+		`.trim());
+
+		await getExpectedOutline();
+		privateApi.testDiscoverer.forceUpdate(helloWorldRenameTestFile);
+
+		const cwd = fsPath(helloWorldFolder);
+		const suitePath = fsPath(helloWorldRenameTestFile);
+		const suiteUri = vs.Uri.file(suitePath).toString();
+		const initialSuiteCount = privateApi.testModel.suites.size;
+		const coordinator = privateApi.testCoordinator;
+		const sessionID = "session-early-relative-suite";
+		const debugSessionID = "dbg-early-relative-suite";
+		defer("End test coordinator session", () => {
+			coordinator.handleDebugSessionEnd(debugSessionID, sessionID);
+			privateApi.testController?.handleDebugSessionEnd({ configuration: { dartCodeDebugSessionID: sessionID } } as unknown as vs.DebugSession);
+		});
+
+		// Deliver suite, group, and test notifications before handleDebugSessionStart fires.
+		coordinator.handleDebugSessionCustomEvent(debugSessionID, sessionID, "dart.testNotification", {
+			suite: { id: 0, path: path.relative(cwd, suitePath), platform: "vm" },
+			time: 0,
+			type: "suite",
+		}, cwd);
+		coordinator.handleDebugSessionCustomEvent(debugSessionID, sessionID, "dart.testNotification", {
+			group: { id: 2, name: "", parentID: undefined, suiteID: 0, testCount: 1 },
+			time: 1,
+			type: "group",
+		}, cwd);
+		coordinator.handleDebugSessionCustomEvent(debugSessionID, sessionID, "dart.testNotification", {
+			group: { column: 3, id: 4, line: 4, name: "my group", parentID: 2, suiteID: 0, testCount: 1, url: suiteUri },
+			time: 2,
+			type: "group",
+		}, cwd);
+		coordinator.handleDebugSessionCustomEvent(debugSessionID, sessionID, "dart.testNotification", {
+			test: {
+				column: 5,
+				groupIDs: [2, 4],
+				id: 5,
+				line: 5,
+				name: "my group my test",
+				root_column: 5, // eslint-disable-line camelcase
+				root_line: 5, // eslint-disable-line camelcase
+				root_url: suiteUri, // eslint-disable-line camelcase
+				suiteID: 0,
+				url: suiteUri,
+			},
+			time: 3,
+			type: "testStart",
+		}, cwd);
+
+		// Late handleDebugSessionStart must preserve suite/test lookups and already-resolved session state.
+		coordinator.handleDebugSessionStart(debugSessionID, sessionID, cwd);
+
+		coordinator.handleDebugSessionCustomEvent(debugSessionID, sessionID, "dart.testNotification", {
+			hidden: false,
+			result: "success",
+			skipped: false,
+			testID: 5,
+			time: 4,
+			type: "testDone",
+		}, cwd);
+		coordinator.handleDebugSessionEnd(debugSessionID, sessionID);
+		privateApi.testController?.handleDebugSessionEnd({ configuration: { dartCodeDebugSessionID: sessionID } } as unknown as vs.DebugSession);
+
+		assert.equal(privateApi.testModel.suites.size, initialSuiteCount);
+		const suiteItem = findSuiteNode(suitePath);
+		const groupItem = suiteItem.children.get(`GROUP:${suitePath}:my group`)!;
+		const testItem = groupItem.children.get(`TEST:${suitePath}:my group my test`)!;
+		assert.ok(testItem);
+		assert.equal(testItem.range?.start.line, 4);
+		checkTreeNodeResults(makeTestTextTree({ uriFilter: helloWorldRenameTestFile }).join("\n"), `
+hello_world
+    test/rename_test.dart [1/1 passed] Passed
+        my group [1/1 passed] Passed
+            my test Passed
+		`);
+	});
+
+	it("normalizes Windows cwd from early custom events and preserves existing cwd across partial updates", () => {
+		sb.stub(constants, "isWin").value(true);
+		const model = new TestModel(nullLogger, privateApi.workspaceContext, { dynamicTestTracking: false, showSkippedTests: true }, () => [], () => undefined);
+		const winCoordinator = new TestSessionCoordinator(nullLogger, model, { getOutlineFor: () => undefined });
+		defer("Dispose test coordinator", () => winCoordinator.dispose());
+
+		// Non-test custom events arriving before start should not populate session lookups.
+		winCoordinator.handleDebugSessionCustomEvent("d1", "s1", "dart.log", { message: "early log" }, "d:/workspace/proj");
+		const beforeTestEventSuite: SuiteNotification = {
+			suite: { id: 0, path: "test/my_test.dart", platform: "vm" },
+			time: 0,
+			type: "suite",
+		};
+		const afterNonTestEvent = winCoordinator.normalizeNotification("s1", beforeTestEventSuite) as SuiteNotification;
+		assert.equal(afterNonTestEvent.suite.path, "test\\my_test.dart");
+
+		winCoordinator.handleDebugSessionCustomEvent("d1", "s1", "dart.testNotification", beforeTestEventSuite, "d:/workspace/proj");
+		assert.ok(model.suites.getForPath("D:\\workspace\\proj\\test\\my_test.dart"));
+		assert.equal(model.suites.size, 1);
+
+		// A late session start with undefined cwd must not clear the cwd recorded from the custom event.
+		winCoordinator.handleDebugSessionStart("d1", "s1", undefined);
+		const lateSuiteEvt: SuiteNotification = {
+			suite: { id: 1, path: "test\\other_test.dart", platform: "vm" },
+			time: 1,
+			type: "suite",
+		};
+		const lateNormalized = winCoordinator.normalizeNotification("s1", lateSuiteEvt) as SuiteNotification;
+		assert.equal(lateNormalized.suite.path, "D:\\workspace\\proj\\test\\other_test.dart");
+
+		// A custom event without cwd must also preserve the cwd recorded at session start.
+		winCoordinator.handleDebugSessionStart("d2", "s2", "e:/workspace/proj2");
+		winCoordinator.handleDebugSessionCustomEvent("d2", "s2", "dart.testNotification", {
+			suite: { id: 0, path: "test/a_test.dart", platform: "vm" },
+			time: 0,
+			type: "suite",
+		});
+		assert.ok(model.suites.getForPath("E:\\workspace\\proj2\\test\\a_test.dart"));
+		assert.equal(model.suites.size, 2);
+	});
+
 	it("resolves mixed uppercase and lowercase Windows drive letters end-to-end", async function () {
 		if (!constants.isWin)
 			this.skip();
