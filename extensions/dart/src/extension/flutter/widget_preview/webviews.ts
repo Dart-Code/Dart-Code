@@ -381,29 +381,88 @@ class WidgetPreviewSidebarViewProvider implements vs.WebviewViewProvider {
 			void this.webviewView.webview.postMessage({ command: "showMessage", dartCodeHostToken: this.hostToken, message });
 	}
 
+	private isResolveActive(webviewView: vs.WebviewView, token: vs.CancellationToken): boolean {
+		return !this.isDisposed && this.webviewView === webviewView && !token.isCancellationRequested;
+	}
+
+	private unavailableMessage(body: string): WebViewMessage {
+		return {
+			title: "Flutter Widget Preview Unavailable",
+			body,
+			showRetry: true,
+		};
+	}
+
+	/**
+	 * Attaches message and dispose listeners to a new `WebviewView`, replacing any previously bound view.
+	 */
+	private attachWebviewView(webviewView: vs.WebviewView): void {
+		if (this.webviewView === webviewView)
+			return;
+
+		disposeAll(this.webviewViewDisposables);
+		if (this.webviewView)
+			this.notifyPendingChanged();
+		this.webviewView = webviewView;
+		this.webviewViewDisposables.push(webviewView.webview.onDidReceiveMessage((message: unknown) => {
+			if (!this.isDisposed && this.webviewView === webviewView && message && typeof message === "object" && "command" in message && message.command === "retry")
+				this.onDidRetryEmitter.fire();
+		}));
+		this.webviewViewDisposables.push(webviewView.onDidDispose(() => {
+			if (this.webviewView === webviewView) {
+				this.webviewView = undefined;
+				this.isHtmlRendered = false;
+				disposeAll(this.webviewViewDisposables);
+			}
+		}));
+	}
+
+	/**
+	 * Waits for any in-flight `pendingUrls` promise(s) to settle while `webviewView` and `token` remain active.
+	 */
+	private async waitForPendingUrls(webviewView: vs.WebviewView, token: vs.CancellationToken): Promise<void> {
+		const abortedCompleter = new PromiseCompleter<undefined>();
+		const cancelSubscription = token.onCancellationRequested(() => abortedCompleter.resolve(undefined));
+		const viewDisposeSubscription = webviewView.onDidDispose(() => abortedCompleter.resolve(undefined));
+		try {
+			while (this.pendingUrls && this.isResolveActive(webviewView, token)) {
+				const pending: Promise<WebViewUrls | undefined> = this.pendingUrls;
+				const pendingChangedCompleter = this.pendingChangedCompleter;
+				let result: { urls: WebViewUrls | undefined } | { error: unknown };
+				try {
+					result = { urls: await Promise.race([pending, pendingChangedCompleter.promise, this.disposeCompleter.promise, abortedCompleter.promise]) };
+				} catch (error) {
+					result = { error };
+				}
+				if (!this.isResolveActive(webviewView, token))
+					return;
+				if (("urls" in result && this.pendingChangedCompleter !== pendingChangedCompleter) || this.pendingUrls !== pending)
+					continue;
+
+				this.pendingUrls = undefined;
+				if ("urls" in result && result.urls) {
+					this.currentUrls = result.urls;
+					this.currentMessage = undefined;
+				} else {
+					this.currentUrls = undefined;
+					const body = "error" in result
+						? `Failed to start Flutter Widget Preview: ${errorMessage(result.error)}`
+						: "The Flutter Widget Preview server failed to start.";
+					this.currentMessage = this.unavailableMessage(body);
+				}
+			}
+		} finally {
+			cancelSubscription.dispose();
+			viewDisposeSubscription.dispose();
+		}
+	}
+
 	public async resolveWebviewView(webviewView: vs.WebviewView, _context: vs.WebviewViewResolveContext<unknown>, token: vs.CancellationToken): Promise<void> {
 		if (this.isDisposed || token.isCancellationRequested)
 			return;
 
 		this.isHtmlRendered = false;
-		if (this.webviewView !== webviewView) {
-			disposeAll(this.webviewViewDisposables);
-			if (this.webviewView)
-				this.notifyPendingChanged();
-			this.webviewView = webviewView;
-			this.webviewViewDisposables.push(webviewView.webview.onDidReceiveMessage((message: unknown) => {
-				if (!this.isDisposed && this.webviewView === webviewView && message && typeof message === "object" && "command" in message && message.command === "retry")
-					this.onDidRetryEmitter.fire();
-			}));
-			this.webviewViewDisposables.push(webviewView.onDidDispose(() => {
-				if (this.webviewView === webviewView) {
-					this.webviewView = undefined;
-					this.isHtmlRendered = false;
-					disposeAll(this.webviewViewDisposables);
-				}
-			}));
-		}
-
+		this.attachWebviewView(webviewView);
 		this.onDidResolveEmitter.fire();
 		this.showProgressIfRequired();
 
@@ -412,63 +471,15 @@ class WidgetPreviewSidebarViewProvider implements vs.WebviewViewProvider {
 			localResourceRoots: [],
 		};
 
-		const abortedCompleter = new PromiseCompleter<undefined>();
-		const cancelSubscription = token.onCancellationRequested(() => abortedCompleter.resolve(undefined));
-		const viewDisposeSubscription = webviewView.onDidDispose(() => abortedCompleter.resolve(undefined));
-		try {
-			while (this.pendingUrls && !this.isDisposed && this.webviewView === webviewView && !token.isCancellationRequested) {
-				const pending = this.pendingUrls;
-				const pendingChangedCompleter = this.pendingChangedCompleter;
-				try {
-					const urls = await Promise.race([pending, pendingChangedCompleter.promise, this.disposeCompleter.promise, abortedCompleter.promise]);
-					if (this.isDisposed || this.webviewView !== webviewView || token.isCancellationRequested)
-						return;
-					if (this.pendingChangedCompleter !== pendingChangedCompleter)
-						continue;
-					if (this.pendingUrls === pending) {
-						this.pendingUrls = undefined;
-						if (urls) {
-							this.currentUrls = urls;
-							this.currentMessage = undefined;
-						} else {
-							this.currentUrls = undefined;
-							this.currentMessage = {
-								title: "Flutter Widget Preview Unavailable",
-								body: "The Flutter Widget Preview server failed to start.",
-								showRetry: true,
-							};
-						}
-					}
-				} catch (e) {
-					if (this.isDisposed || this.webviewView !== webviewView || token.isCancellationRequested)
-						return;
-					if (this.pendingUrls === pending) {
-						this.pendingUrls = undefined;
-						this.currentUrls = undefined;
-						this.currentMessage = {
-							title: "Flutter Widget Preview Unavailable",
-							body: `Failed to start Flutter Widget Preview: ${errorMessage(e)}`,
-							showRetry: true,
-						};
-					}
-				}
-			}
-		} finally {
-			cancelSubscription.dispose();
-			viewDisposeSubscription.dispose();
-		}
-
-		if (this.isDisposed || this.webviewView !== webviewView || token.isCancellationRequested)
+		if (this.pendingUrls)
+			await this.waitForPendingUrls(webviewView, token);
+		if (!this.isResolveActive(webviewView, token))
 			return;
 
 		const initialState: WidgetPreviewInitialState = this.currentUrls
 			? { urls: this.currentUrls }
 			: {
-				message: this.currentMessage ?? {
-					title: "Flutter Widget Preview Unavailable",
-					body: "The Flutter Widget Preview server is not available.",
-					showRetry: true,
-				},
+				message: this.currentMessage ?? this.unavailableMessage("The Flutter Widget Preview server is not available."),
 			};
 
 		this.hostToken = generateWebviewToken();
