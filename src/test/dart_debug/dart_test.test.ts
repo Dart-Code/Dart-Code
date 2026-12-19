@@ -831,6 +831,79 @@ test/empty_test.dart
 		);
 	});
 
+	it("discovers, runs by name, and matches triple-quoted interpolated test and group names end-to-end", async () => {
+		// https://github.com/Dart-Code/Dart-Code/issues/6709
+		defer("Restore empty_test.dart", async () => {
+			writeFileSync(fsPath(helloWorldTestEmptyFile), "");
+			await vs.commands.executeCommand("workbench.action.files.revert");
+		});
+		writeFileSync(fsPath(helloWorldTestEmptyFile), "");
+		await openFile(helloWorldTestEmptyFile);
+		await setTestContent(`
+import 'package:test/test.dart';
+
+void main() {
+  const x = 1;
+
+  test('''hello $x''', () {
+    expect(1, 1);
+  });
+
+  group("""grp $x""", () {
+    test('inner', () {
+      expect(1, 1);
+    });
+  });
+
+  test('''
+  multiline $x
+''', () {
+    expect(1, 1);
+  });
+}
+		`.trim());
+		await currentEditor().document.save();
+		await getExpectedOutline();
+		privateApi.testDiscoverer?.forceUpdate(helloWorldTestEmptyFile);
+
+		checkTreeNodeResults(makeTestTextTree({ uriFilter: helloWorldTestEmptyFile }).join("\n"), `
+hello_world
+    test/empty_test.dart [0/2 passed] Unknown
+        hello $x Unknown
+        grp $x
+        multiline $x Unknown
+		`);
+
+		// Whole-suite run matches and re-parents runtime results under the outline nodes without duplicates.
+		const controller = privateApi.testController!;
+		const suiteItem = findSuiteNode(fsPath(helloWorldTestEmptyFile));
+		await controller.runTests(false, false, new vs.TestRunRequest([suiteItem]), fakeCancellationToken);
+
+		checkTreeNodeResults(makeTestTextTree({ uriFilter: helloWorldTestEmptyFile }).join("\n"), `
+hello_world
+    test/empty_test.dart [3/3 passed] Passed
+        hello $x [1/1 passed] Passed
+            hello 1 Passed
+        grp $x [1/1 passed] Passed
+            grp 1 [1/1 passed] Passed
+                inner Passed
+        multiline $x [1/1 passed] Passed
+            multiline 1 Passed
+		`);
+
+		// Running individual triple-quoted interpolated tests and groups by name must match and pass.
+		await setConfigForTest("dart", "testInvocationMode", "name");
+		await checkRunSingleTestFromCodeLens(helloWorldTestEmptyFile, `test^('''hello $x'''`, "hello $x");
+		await checkRunSingleTestFromCodeLens(helloWorldTestEmptyFile, `test^('''\n  multiline`, "  multiline $x\n");
+
+		const grpOutlineItem = suiteItem.children.get(`GROUP:${fsPath(helloWorldTestEmptyFile)}:grp $x`);
+		assert.ok(grpOutlineItem, "Expected triple-quoted dynamic group item in test tree");
+		const groupEvents = await captureDebugSessionCustomEvents(() =>
+			controller.runTests(false, false, new vs.TestRunRequest([grpOutlineItem]), fakeCancellationToken),
+		);
+		assert.equal(groupEvents.filter(isTestDoneSuccessNotification).length, 1);
+	});
+
 	it("populates runtime groups and tests under dynamic groups without phantom duplicates", async () => {
 		// https://github.com/Dart-Code/Dart-Code/issues/3910
 		defer("Restore empty_test.dart", async () => {

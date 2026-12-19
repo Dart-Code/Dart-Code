@@ -188,6 +188,43 @@ void main() {
 	};
 }
 
+const tripleQuoteDelimiters = ["'''", "\"\"\""] as const;
+const singleQuoteDelimiters = ["'", "\""] as const;
+
+/**
+ * Strips matching Dart string delimiters (`'''...'''`, `"""..."""`, `'...'`, `"..."`)
+ * from an Outline description.
+ *
+ * Outline descriptions are either the evaluated string value for constant strings
+ * (which may itself contain literal quotes) or the raw `toSource()` text for
+ * interpolated/non-constant expressions.
+ */
+function stripSourceQuotes(elementName: string): string {
+	for (const quote of tripleQuoteDelimiters) {
+		if (elementName.startsWith(quote) && elementName.endsWith(quote) && elementName.length >= quote.length * 2) {
+			// Dart normalizes raw line breaks in multiline strings to \n and ignores a whitespace-only first line.
+			return elementName.substring(quote.length, elementName.length - quote.length).replace(/\r\n|\r/g, "\n").replace(/^[ \t]*\n/, "");
+		}
+	}
+
+	// Inputs can still reach here starting or ending with a triple quote if the loop above
+	// did not match both delimiters with length >= 6:
+	// - Short literal constant strings of 3-5 quotes (for example, `'''` or `'''''`).
+	// - Asymmetric inputs such as a constant string `'''foo'` or adjacent interpolated
+	//   literals like `'''a $x''' 'b'`.
+	// Return unchanged so they do not fall through to the single-quote loop below, which
+	// would strip one quote from each end (e.g., `'''` -> `'`, `'''a $x''' 'b'` -> `''a $x''' 'b`).
+	if (tripleQuoteDelimiters.some((quote) => elementName.startsWith(quote) || elementName.endsWith(quote)))
+		return elementName;
+
+	for (const quote of singleQuoteDelimiters) {
+		if (elementName.startsWith(quote) && elementName.endsWith(quote) && elementName.length >= quote.length * 2)
+			return elementName.substring(quote.length, elementName.length - quote.length);
+	}
+
+	return elementName;
+}
+
 export function parseTestNameFromOutline(elementName: string): TestNameSegment | undefined {
 	if (!elementName)
 		return;
@@ -218,8 +255,7 @@ export function parseTestNameFromOutline(elementName: string): TestNameSegment |
 	const minQuotedLength = unparenthesized.startsWith("r") ? 3 : 2;
 	const hasSourceQuotes = startsWithQuote && endsWithQuote && unparenthesized.length >= minQuotedLength;
 
-	if ((elementName.startsWith("'") || elementName.startsWith("\"")) && (elementName.endsWith("'") || elementName.endsWith("\"")) && elementName.length >= 2)
-		elementName = elementName.substring(1, elementName.length - 1);
+	elementName = stripSourceQuotes(elementName);
 
 	return {
 		isDynamic: hasSourceQuotes && dartInterpolationPattern.test(elementName),

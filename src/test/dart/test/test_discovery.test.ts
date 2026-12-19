@@ -5,9 +5,10 @@ import * as vs from "vscode";
 import { NodeDidChangeEvent, TestSource } from "../../../shared/test/test_model";
 import { fsPath } from "../../../shared/utils/fs";
 import { waitFor } from "../../../shared/utils/promises";
+import { TestOutlineVisitor } from "../../../shared/utils/outline";
 import { suiteLoadTestName } from "../../../shared/utils/test";
-import { captureTestDebugConfiguration, captureTestDebugConfigurationForItems, captureTestDebugConfigurations } from "../../debug_helpers";
-import { activate, checkTreeNodeResults, clearTestTree, defer, delay, fakeCancellationToken, findProjectNode, findSuiteNode, getCodeLens, getExpectedOutline, getExpectedResults, getPackages, helloWorldExampleSubFolder, helloWorldExampleSubFolderProjectTestFile, helloWorldFolder, helloWorldRenameTestFile, helloWorldTestDiscoveryFile, helloWorldTestDiscoveryLargeFile, helloWorldTestFolder, helloWorldTestMainFile, makeTestTextTree, openFile, positionOf, privateApi, sb, setConfigForTest, setTestContent, tryDelete, waitForResult } from "../../helpers";
+import { captureStartDebuggingConfigs, captureTestDebugConfiguration, captureTestDebugConfigurationForItems, captureTestDebugConfigurations } from "../../debug_helpers";
+import { activate, checkTreeNodeResults, clearTestTree, defer, delay, fakeCancellationToken, findProjectNode, findSuiteNode, getCodeLens, getExpectedOutline, getExpectedResults, getPackages, helloWorldExampleSubFolder, helloWorldExampleSubFolderProjectTestFile, helloWorldFolder, helloWorldRenameTestFile, helloWorldTestDiscoveryFile, helloWorldTestDiscoveryLargeFile, helloWorldTestFolder, helloWorldTestMainFile, logger, makeTestTextTree, openFile, positionOf, privateApi, sb, setConfigForTest, setTestContent, tryDelete, waitForResult } from "../../helpers";
 
 describe("dart tests", () => {
 	before("get packages", () => getPackages());
@@ -486,6 +487,69 @@ $n'''.trim()} end \${other}", () {
 
 		const expectedPattern = "^phase .* end .*";
 		assert.deepStrictEqual(treeNodeConfig.toolArgs, ["--name", expectedPattern]);
+	});
+
+	it("discovers and builds name filters for triple-quoted interpolated test and group names without stray quotes", async () => {
+		// https://github.com/Dart-Code/Dart-Code/issues/6709
+		await setConfigForTest("dart", "testInvocationMode", "name");
+		await openFile(helloWorldRenameTestFile);
+		await setTestContent(`
+import "package:test/test.dart";
+
+void main() {
+  const x = 1;
+
+  test('''hello $x''', () {});
+
+  group("""grp $x""", () {
+    test('inner', () {});
+  });
+
+  test('''
+  multiline $x
+''', () {});
+}
+		`.trim());
+
+		const outline = await getExpectedOutline();
+		privateApi.testDiscoverer.forceUpdate(helloWorldRenameTestFile);
+
+		checkTreeNodeResults(makeTestTextTree({ uriFilter: helloWorldRenameTestFile }).join("\n"), `
+hello_world
+    test/rename_test.dart [0/2 passed] Unknown
+        hello $x Unknown
+        grp $x
+        multiline $x Unknown
+		`);
+
+		const visitor = new TestOutlineVisitor(logger, fsPath(helloWorldRenameTestFile));
+		visitor.visit(outline);
+		const helloTest = visitor.tests.find((test) => !test.isGroup && test.fullName === "hello $x");
+		const grpGroup = visitor.tests.find((test) => test.isGroup && test.fullName === "grp $x");
+		const innerTest = visitor.tests.find((test) => !test.isGroup && test.fullName === "grp $x inner");
+		assert.ok(helloTest);
+		assert.ok(grpGroup);
+		assert.ok(innerTest);
+
+		const suiteNode = findSuiteNode(fsPath(helloWorldRenameTestFile));
+		const multilineItem = Array.from(suiteNode.children, ([, item]) => item).find((item) => item.label === "multiline $x");
+		assert.ok(multilineItem, "Expected multiline triple-quoted test item in test tree");
+		const controller = privateApi.testController;
+		assert.ok(controller);
+
+		const configs = await captureStartDebuggingConfigs(async () => {
+			await vs.commands.executeCommand("_dart.startWithoutDebuggingTestFromOutline", helloTest, undefined);
+			await vs.commands.executeCommand("_dart.startWithoutDebuggingTestFromOutline", grpGroup, undefined);
+			await vs.commands.executeCommand("_dart.startWithoutDebuggingTestFromOutline", innerTest, undefined);
+			await controller.runTests(false, false, new vs.TestRunRequest([multilineItem]), fakeCancellationToken);
+		});
+
+		assert.deepStrictEqual(configs.map((config) => config.toolArgs), [
+			["--name", "^hello .*( \\(variant: .*\\))?$", "--run-skipped"],
+			["--name", "^grp .*", "--run-skipped"],
+			["--name", "^grp .* inner( \\(variant: .*\\))?$", "--run-skipped"],
+			["--name", "^  multiline .*\\n( \\(variant: .*\\))?$", "--run-skipped"],
+		]);
 	});
 
 	it("hides dynamic groups and tests when showSkippedTests is false before running and all runtime children are skipped", async () => {
