@@ -196,7 +196,7 @@ export class AddDependencyCommand extends BaseSdkCommands {
 				case "GIT":
 					packageInfo = await this.promptForGitPackageInfo();
 					break;
-				default:
+				case undefined:
 					packageInfo = selectedOption;
 					break;
 			}

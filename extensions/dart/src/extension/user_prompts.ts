@@ -318,6 +318,9 @@ export async function checkForLargeNumberOfTodos(diagnostics: vs.DiagnosticColle
 			case keepEnabled:
 				void config.setShowTodos(true, vs.ConfigurationTarget.Global);
 				break;
+			case undefined:
+				// User dismissed the prompt.
+				break;
 		}
 	}
 }

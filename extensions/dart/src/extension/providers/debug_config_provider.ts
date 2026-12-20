@@ -745,6 +745,10 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 			case DebuggerType.FlutterTest:
 				this.addFlutterTestToolArgs(args, debugConfig, conf);
 				break;
+			case DebuggerType.Web:
+			case DebuggerType.WebTest:
+				// Web debuggers do not add tool arguments here.
+				break;
 		}
 
 		return args;
