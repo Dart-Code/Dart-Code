@@ -88,7 +88,7 @@ export abstract class DartDebugSession extends DebugSession {
 		this.threadManager = new ThreadManager(this.logger, this);
 	}
 
-	protected initializeRequest(
+	protected override initializeRequest(
 		response: DebugProtocol.InitializeResponse,
 		args: DebugProtocol.InitializeRequestArguments,
 	): void {
@@ -108,7 +108,7 @@ export abstract class DartDebugSession extends DebugSession {
 		this.sendResponse(response);
 	}
 
-	protected async launchRequest(response: DebugProtocol.LaunchResponse, args: DartLaunchArgs & DebugProtocol.LaunchRequestArguments): Promise<void> {
+	protected override async launchRequest(response: DebugProtocol.LaunchResponse, args: DartLaunchArgs & DebugProtocol.LaunchRequestArguments): Promise<void> {
 		if (!args || !args.dartSdkPath || (this.requiresProgram && !args.program)) {
 			this.logToUser("Unable to restart debugging. Please try ending the debug session and starting again.\n");
 			this.sendEvent(new TerminatedEvent());
@@ -203,7 +203,7 @@ export abstract class DartDebugSession extends DebugSession {
 		this.toolEnv = args.toolEnv;
 	}
 
-	protected abstract attachRequest(response: DebugProtocol.AttachResponse, args: DartLaunchArgs & DebugProtocol.AttachRequestArguments): Promise<void>;
+	protected abstract override attachRequest(response: DebugProtocol.AttachResponse, args: DartLaunchArgs & DebugProtocol.AttachRequestArguments): Promise<void>;
 
 	protected sourceFileForArgs(args: DartLaunchArgs): string {
 		return args.cwd ? path.relative(args.cwd, args.program!) : args.program!;
@@ -487,7 +487,7 @@ export abstract class DartDebugSession extends DebugSession {
 		}
 	}
 
-	protected async terminateRequest(
+	protected override async terminateRequest(
 		response: DebugProtocol.TerminateResponse,
 		args: DebugProtocol.TerminateArguments,
 	): Promise<void> {
@@ -518,7 +518,7 @@ export abstract class DartDebugSession extends DebugSession {
 		}
 	}
 
-	protected async disconnectRequest(
+	protected override async disconnectRequest(
 		response: DebugProtocol.DisconnectResponse,
 		args: DebugProtocol.DisconnectArguments,
 	): Promise<void> {
@@ -540,7 +540,7 @@ export abstract class DartDebugSession extends DebugSession {
 		super.disconnectRequest(response, args);
 	}
 
-	protected async setBreakPointsRequest(
+	protected override async setBreakPointsRequest(
 		response: DebugProtocol.SetBreakpointsResponse,
 		args: DebugProtocol.SetBreakpointsArguments,
 	): Promise<void> {
@@ -572,7 +572,7 @@ export abstract class DartDebugSession extends DebugSession {
 		}
 	}
 
-	protected async setExceptionBreakPointsRequest(
+	protected override async setExceptionBreakPointsRequest(
 		response: DebugProtocol.SetExceptionBreakpointsResponse,
 		args: DebugProtocol.SetExceptionBreakpointsArguments,
 	): Promise<void> {
@@ -593,7 +593,7 @@ export abstract class DartDebugSession extends DebugSession {
 		this.sendResponse(response);
 	}
 
-	protected configurationDoneRequest(
+	protected override configurationDoneRequest(
 		response: DebugProtocol.ConfigurationDoneResponse,
 		args: DebugProtocol.ConfigurationDoneArguments,
 	): void {
@@ -602,7 +602,7 @@ export abstract class DartDebugSession extends DebugSession {
 		this.threadManager.receivedConfigurationDone();
 	}
 
-	protected pauseRequest(response: DebugProtocol.PauseResponse, args: DebugProtocol.PauseArguments): void {
+	protected override pauseRequest(response: DebugProtocol.PauseResponse, args: DebugProtocol.PauseArguments): void {
 		const thread = this.threadManager.getThreadInfoFromNumber(args.threadId);
 
 		if (!thread) {
@@ -622,7 +622,7 @@ export abstract class DartDebugSession extends DebugSession {
 			.catch((error) => this.errorResponse(response, `${error}`));
 	}
 
-	protected sourceRequest(response: DebugProtocol.SourceResponse, args: DebugProtocol.SourceArguments): void {
+	protected override sourceRequest(response: DebugProtocol.SourceResponse, args: DebugProtocol.SourceArguments): void {
 		const sourceReference = args.sourceReference;
 		const data = this.threadManager.getStoredData(sourceReference);
 		const scriptRef: VMScriptRef = data.data as VMScriptRef;
@@ -638,12 +638,12 @@ export abstract class DartDebugSession extends DebugSession {
 		}).catch((error) => this.errorResponse(response, `${error}`));
 	}
 
-	protected threadsRequest(response: DebugProtocol.ThreadsResponse): void {
+	protected override threadsRequest(response: DebugProtocol.ThreadsResponse): void {
 		response.body = { threads: this.threadManager.getThreads() };
 		this.sendResponse(response);
 	}
 
-	protected async stackTraceRequest(response: DebugProtocol.StackTraceResponse, args: DebugProtocol.StackTraceArguments): Promise<void> {
+	protected override async stackTraceRequest(response: DebugProtocol.StackTraceResponse, args: DebugProtocol.StackTraceArguments): Promise<void> {
 		const stackFrameBatch = 20;
 		const thread = this.threadManager.getThreadInfoFromNumber(args.threadId);
 		const startFrame = args.startFrame || 0;
@@ -818,7 +818,7 @@ export abstract class DartDebugSession extends DebugSession {
 		return true;
 	}
 
-	protected scopesRequest(response: DebugProtocol.ScopesResponse, args: DebugProtocol.ScopesArguments): void {
+	protected override scopesRequest(response: DebugProtocol.ScopesResponse, args: DebugProtocol.ScopesArguments): void {
 		const frameId = args.frameId;
 		const data = this.threadManager.getStoredData(frameId);
 		const frame: VMFrame = data.data as VMFrame;
@@ -838,7 +838,7 @@ export abstract class DartDebugSession extends DebugSession {
 		this.sendResponse(response);
 	}
 
-	protected async variablesRequest(response: DebugProtocol.VariablesResponse, args: DebugProtocol.VariablesArguments): Promise<void> {
+	protected override async variablesRequest(response: DebugProtocol.VariablesResponse, args: DebugProtocol.VariablesArguments): Promise<void> {
 		if (!this.vmService) {
 			this.errorResponse(response, `No VM service connection`);
 			return;
@@ -1098,11 +1098,11 @@ export abstract class DartDebugSession extends DebugSession {
 		}
 	}
 
-	protected setVariableRequest(response: DebugProtocol.SetVariableResponse, args: DebugProtocol.SetVariableArguments): void {
+	protected override setVariableRequest(response: DebugProtocol.SetVariableResponse, args: DebugProtocol.SetVariableArguments): void {
 		this.errorResponse(response, "not supported");
 	}
 
-	protected continueRequest(response: DebugProtocol.ContinueResponse, args: DebugProtocol.ContinueArguments): void {
+	protected override continueRequest(response: DebugProtocol.ContinueResponse, args: DebugProtocol.ContinueArguments): void {
 		const thread = this.threadManager.getThreadInfoFromNumber(args.threadId);
 		if (!thread) {
 			this.errorResponse(response, `No thread with id ${args.threadId}`);
@@ -1114,7 +1114,7 @@ export abstract class DartDebugSession extends DebugSession {
 		}).catch((error) => this.errorResponse(response, `${error}`));
 	}
 
-	protected nextRequest(response: DebugProtocol.NextResponse, args: DebugProtocol.NextArguments): void {
+	protected override nextRequest(response: DebugProtocol.NextResponse, args: DebugProtocol.NextArguments): void {
 		const thread = this.threadManager.getThreadInfoFromNumber(args.threadId);
 		if (!thread) {
 			this.errorResponse(response, `No thread with id ${args.threadId}`);
@@ -1126,7 +1126,7 @@ export abstract class DartDebugSession extends DebugSession {
 		}).catch((error) => this.errorResponse(response, `${error}`));
 	}
 
-	protected stepInRequest(response: DebugProtocol.StepInResponse, args: DebugProtocol.StepInArguments): void {
+	protected override stepInRequest(response: DebugProtocol.StepInResponse, args: DebugProtocol.StepInArguments): void {
 		const thread = this.threadManager.getThreadInfoFromNumber(args.threadId);
 		if (!thread) {
 			this.errorResponse(response, `No thread with id ${args.threadId}`);
@@ -1137,7 +1137,7 @@ export abstract class DartDebugSession extends DebugSession {
 		}).catch((error) => this.errorResponse(response, `${error}`));
 	}
 
-	protected stepOutRequest(response: DebugProtocol.StepOutResponse, args: DebugProtocol.StepOutArguments): void {
+	protected override stepOutRequest(response: DebugProtocol.StepOutResponse, args: DebugProtocol.StepOutArguments): void {
 		const thread = this.threadManager.getThreadInfoFromNumber(args.threadId);
 		if (!thread) {
 			this.errorResponse(response, `No thread with id ${args.threadId}`);
@@ -1148,7 +1148,7 @@ export abstract class DartDebugSession extends DebugSession {
 		}).catch((error) => this.errorResponse(response, `${error}`));
 	}
 
-	protected restartFrameRequest(response: DebugProtocol.RestartFrameResponse, args: DebugProtocol.RestartFrameArguments): void {
+	protected override restartFrameRequest(response: DebugProtocol.RestartFrameResponse, args: DebugProtocol.RestartFrameArguments): void {
 		const frameId = args.frameId;
 
 		if (!frameId) {
@@ -1165,12 +1165,12 @@ export abstract class DartDebugSession extends DebugSession {
 		}).catch((error) => this.errorResponse(response, `${error}`));
 	}
 
-	protected reverseContinueRequest(response: DebugProtocol.ReverseContinueResponse, args: DebugProtocol.ReverseContinueArguments): void {
+	protected override reverseContinueRequest(response: DebugProtocol.ReverseContinueResponse, args: DebugProtocol.ReverseContinueArguments): void {
 		this.logToUser("Reverse continue is not supported\n");
 		this.errorResponse(response, `Reverse continue is not supported for the Dart debugger`);
 	}
 
-	protected async evaluateRequest(response: DebugProtocol.EvaluateResponse, args: DebugProtocol.EvaluateArguments): Promise<void> {
+	protected override async evaluateRequest(response: DebugProtocol.EvaluateResponse, args: DebugProtocol.EvaluateArguments): Promise<void> {
 		const isClipboardContext = args.context === "clipboard";
 		const isWatchContext = args.context === "watch";
 		const expression: string = args.expression.replace(trailingSemicolonPattern, "");
@@ -1334,7 +1334,7 @@ export abstract class DartDebugSession extends DebugSession {
 		this.sendEvent(new Event("dart.progressEnd", { progressId, message }));
 	}
 
-	protected async customRequest(request: string, response: DebugProtocol.Response, args: any): Promise<void> {
+	protected override async customRequest(request: string, response: DebugProtocol.Response, args: any): Promise<void> {
 		try {
 			switch (request) {
 				case "callService":
