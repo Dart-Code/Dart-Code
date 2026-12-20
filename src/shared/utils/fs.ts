@@ -517,41 +517,58 @@ export async function findProjectFolders(logger: Logger, roots: string[], exclud
 	return results.map((r) => r.folder);
 }
 
+/**
+ * Reads and validates the Flutter SDK version from `bin/cache/flutter.version.json`,
+ * logging an error and returning `undefined` on malformed content so callers can fall back to the legacy `version` file.
+ */
+function getFlutterJsonSdkVersion(logger: Logger, sdkRoot: string): string | undefined {
+	// Try to read the new JSON file for Flutter. Don't use exist checks as it races,
+	// just try to read and see if we get contents.
+	const jsonVersionFile = path.join(sdkRoot, "bin", "cache", "flutter.version.json");
+	let jsonVersionFileContent: string;
+	try {
+		jsonVersionFileContent = fs.readFileSync(jsonVersionFile, "utf8").trim();
+	} catch {
+		return undefined;
+	}
+	if (!jsonVersionFileContent)
+		return undefined;
+
+	let versionData: { flutterVersion?: unknown } | undefined;
+	try {
+		versionData = JSON.parse(jsonVersionFileContent) as { flutterVersion?: unknown } | undefined;
+	} catch (e) {
+		logger.error(`${jsonVersionFile} existed, but could not be parsed as JSON (${String(e)}): ${jsonVersionFileContent}, falling back to legacy file`);
+		return undefined;
+	}
+	if (!versionData)
+		return undefined;
+
+	const flutterVersion = versionData.flutterVersion;
+	if (typeof flutterVersion !== "string") {
+		logger.error(`${jsonVersionFile} did not contain a "flutterVersion": ${jsonVersionFileContent}, falling back to legacy file`);
+		return undefined;
+	}
+
+	const validVersion = nullToUndefined(semver.valid(flutterVersion));
+	if (!validVersion)
+		logger.error(`${jsonVersionFile} did not contain a valid "flutterVersion": ${jsonVersionFileContent}, falling back to legacy file`);
+
+	return validVersion;
+}
+
+/**
+ * Reads and validates the Dart or Flutter SDK version from `sdkRoot`, checking
+ * `bin/cache/flutter.version.json` first for Flutter SDKs before falling back to the legacy `version` file.
+ */
 export function getSdkVersion(logger: Logger, { sdkRoot, isFlutter = true }: { sdkRoot?: string; isFlutter?: boolean }): string | undefined {
 	if (!sdkRoot)
 		return undefined;
 
 	if (isFlutter) {
-		// Try to read the new JSON file for Flutter. Don't use exist checks as it races,
-		// just try to read and see if we get contents.
-		const jsonVersionFile = path.join(sdkRoot, "bin", "cache", "flutter.version.json");
-		let jsonVersionFileContent: string | undefined;
-		try {
-			jsonVersionFileContent = fs.readFileSync(jsonVersionFile, "utf8").trim();
-		} catch {
-		}
-
-		if (jsonVersionFileContent) {
-			let versionData: { flutterVersion?: unknown } | undefined;
-			try {
-				versionData = JSON.parse(jsonVersionFileContent) as { flutterVersion?: unknown } | undefined;
-			} catch (e) {
-				logger.error(`${jsonVersionFile} existed, but could not be parsed as JSON (${String(e)}): ${jsonVersionFileContent}, falling back to legacy file`);
-			}
-
-			if (versionData) {
-				const flutterVersion = versionData.flutterVersion;
-				if (typeof flutterVersion === "string") {
-					const validVersion = nullToUndefined(semver.valid(flutterVersion));
-					if (validVersion)
-						return validVersion;
-					else
-						logger.error(`${jsonVersionFile} did not contain a valid "flutterVersion": ${jsonVersionFileContent}, falling back to legacy file`);
-				} else {
-					logger.error(`${jsonVersionFile} did not contain a "flutterVersion": ${jsonVersionFileContent}, falling back to legacy file`);
-				}
-			}
-		}
+		const jsonVersion = getFlutterJsonSdkVersion(logger, sdkRoot);
+		if (jsonVersion)
+			return jsonVersion;
 	}
 
 	const versionFile = path.join(sdkRoot, "version");
@@ -564,8 +581,7 @@ export function getSdkVersion(logger: Logger, { sdkRoot, isFlutter = true }: { s
 					.readFileSync(versionFile, "utf8")
 					.trim()
 					.split("\n")
-					.filter((l) => l)
-					.filter((l) => l.trim().substr(0, 1) !== "#")
+					.filter((l) => l && !l.trim().startsWith("#"))
 					.join("\n")
 					.trim()
 			)
