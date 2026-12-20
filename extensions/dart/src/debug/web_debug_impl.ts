@@ -39,7 +39,7 @@ export class WebDebugSession extends DartDebugSession {
 		this.logCategory = LogCategory.WebDaemon;
 	}
 
-	protected initializeRequest(
+	protected override initializeRequest(
 		response: DebugProtocol.InitializeResponse,
 		args: DebugProtocol.InitializeRequestArguments,
 	): void {
@@ -147,7 +147,7 @@ export class WebDebugSession extends DartDebugSession {
 			await this.initDebugger(this.vmServiceUri);
 	}
 
-	protected async terminate(force: boolean): Promise<void> {
+	protected override async terminate(force: boolean): Promise<void> {
 		if (!this.appHasBeenToldToStopOrDetach) {
 			this.appHasBeenToldToStopOrDetach = true;
 			try {
@@ -169,7 +169,7 @@ export class WebDebugSession extends DartDebugSession {
 		await super.terminate(force);
 	}
 
-	protected async restartRequest(
+	protected override async restartRequest(
 		response: DebugProtocol.RestartResponse,
 		args: DebugProtocol.RestartArguments,
 	): Promise<void> {
@@ -205,7 +205,7 @@ export class WebDebugSession extends DartDebugSession {
 		}
 	}
 
-	protected async customRequest(request: string, response: DebugProtocol.Response, args: any): Promise<void> {
+	protected override async customRequest(request: string, response: DebugProtocol.Response, args: any): Promise<void> {
 		try {
 			switch (request) {
 				case "hotReload":
@@ -237,7 +237,7 @@ export class WebDebugSession extends DartDebugSession {
 		}
 	}
 
-	protected async handleInspectEvent(event: VMEvent): Promise<void> {
+	protected override async handleInspectEvent(event: VMEvent): Promise<void> {
 		if (!this.runDaemon || !this.currentRunningAppId)
 			return;
 

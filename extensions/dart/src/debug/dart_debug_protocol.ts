@@ -338,7 +338,7 @@ class RPCError extends Error {
 		return this.data ? this.data.details as string : undefined;
 	}
 
-	public toString(): string {
+	public override toString(): string {
 		return `${this.code} ${this.message}`;
 	}
 }

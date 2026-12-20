@@ -24,7 +24,7 @@ export class WebRun extends StdIOService<UnknownNotification> {
 		return message.startsWith("[{") && message.endsWith("}]");
 	}
 
-	protected async processUnhandledMessage(message: string): Promise<void> {
+	protected override async processUnhandledMessage(message: string): Promise<void> {
 		await this.notify(this.unhandledMessageSubscriptions, message);
 	}
 
@@ -33,7 +33,7 @@ export class WebRun extends StdIOService<UnknownNotification> {
 		return this.subscribe(this.unhandledMessageSubscriptions, subscriber);
 	}
 
-	protected async handleRequest(method: string, params: any): Promise<any> {
+	protected override async handleRequest(method: string, params: any): Promise<any> {
 		switch (method) {
 			case "app.exposeUrl":
 				return this.urlExposer(params.url as string);
