@@ -256,7 +256,7 @@ export class DartDebugClient extends DebugClient {
 		return this.stoppingAdapterPromise;
 	}
 
-	public send<T extends DebugProtocol.Response>(command: string, args?: unknown): Promise<T> {
+	public override send<T extends DebugProtocol.Response>(command: string, args?: unknown): Promise<T> {
 		for (const tracker of this.currentTrackers) {
 			if (tracker.onWillReceiveMessage)
 				tracker.onWillReceiveMessage({ command, arguments: args });
@@ -264,7 +264,7 @@ export class DartDebugClient extends DebugClient {
 		return super.send(command, args) as Promise<T>;
 	}
 
-	public start(port?: number): Promise<void> {
+	public override start(port?: number): Promise<void> {
 		this.hasStarted = true;
 		this._isStopping = false;
 		this.stoppingAdapterPromise = undefined;
@@ -299,7 +299,7 @@ export class DartDebugClient extends DebugClient {
 		});
 	}
 
-	public async launch(launchArgs: DartVsCodeLaunchArgs & DebugProtocol.LaunchRequestArguments): Promise<void> {
+	public override async launch(launchArgs: DartVsCodeLaunchArgs & DebugProtocol.LaunchRequestArguments): Promise<void> {
 		const configuration = Object.assign(
 			{
 				name: "Dart & Flutter",

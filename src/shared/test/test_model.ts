@@ -109,7 +109,7 @@ export class WorkspaceFolderNode extends TreeNode {
 		this.path = folderPath;
 	}
 
-	get label(): string { return this.name; }
+	override get label(): string { return this.name; }
 }
 
 export class ProjectNode extends TreeNode {
@@ -125,7 +125,7 @@ export class ProjectNode extends TreeNode {
 		this.path = projectPath;
 	}
 
-	get label(): string { return this.name; }
+	override get label(): string { return this.name; }
 }
 
 export abstract class RunnableTreeNode extends TreeNode {
@@ -201,17 +201,17 @@ export class TestNode extends RunnableTreeNode {
 			return this.children.every((c) => (c as TestNode).isSkipped);
 	}
 
-	get isStale(): boolean {
+	override get isStale(): boolean {
 		if (this.children.length)
 			return !!this.children.find((c) => c.isStale);
 		return super.isStale;
 	}
 
-	set isStale(value: boolean) {
+	override set isStale(value: boolean) {
 		super.isStale = value;
 	}
 
-	get label(): string | undefined {
+	override get label(): string | undefined {
 		if (this.isSyntheticLoadingTest)
 			return this.status === TestStatus.Failed ? "Failed to load" : "Loading...";
 		return super.label;

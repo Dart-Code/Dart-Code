@@ -21,7 +21,7 @@ export class FakeProcessStdIOService<T> extends StdIOService<T> {
 		return message.startsWith("{") && message.trim().endsWith("}");
 	}
 
-	protected processUnhandledMessage(message: string): void {
+	protected override processUnhandledMessage(message: string): void {
 		this.unhandledMessages.push(message);
 	}
 
@@ -38,7 +38,7 @@ export class FakeProcessStdIOService<T> extends StdIOService<T> {
 		super.handleExit(code, signal);
 	}
 
-	protected createProcess() {
+	protected override createProcess() {
 		// Don't really spawn a process.
 	}
 

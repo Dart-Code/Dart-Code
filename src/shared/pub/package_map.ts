@@ -91,10 +91,10 @@ export class MissingPackageMap extends PackageMap {
 	public get packages(): Record<string, string> {
 		return {};
 	}
-	public getPackagePath(_name: string): string | undefined {
+	public override getPackagePath(_name: string): string | undefined {
 		return undefined;
 	}
-	public resolvePackageUri(_uri: string): string | undefined {
+	public override resolvePackageUri(_uri: string): string | undefined {
 		return undefined;
 	}
 	public reload() { }
@@ -188,18 +188,18 @@ class PackageConfigJsonPackageMap extends PackageMap {
 		return Object.assign({}, this.map);
 	}
 
-	public get flutterRootPath(): string | undefined {
+	public override get flutterRootPath(): string | undefined {
 		const flutterRootUri = this.config?.flutterRoot;
 		return flutterRootUri ? this.getPathForUri(flutterRootUri) : undefined;
 	}
 
-	public get generatorVersion(): string | undefined {
+	public override get generatorVersion(): string | undefined {
 		return typeof this.config?.generatorVersion === "string"
 			? this.config.generatorVersion
 			: undefined;
 	}
 
-	public getPackagePath(name: string): string | undefined {
+	public override getPackagePath(name: string): string | undefined {
 		this.ensureMapLoaded();
 		return this.map[name];
 	}
