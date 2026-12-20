@@ -152,7 +152,7 @@ export class TestOutlineVisitor extends OutlineVisitor {
 	private topLevelMain: Outline | undefined;
 	private isInsideTopLevelMain = false;
 
-	public visit(outline: Outline) {
+	public override visit(outline: Outline) {
 		this.tests.length = 0;
 		this.segments.length = 0;
 		this.topLevelMain = undefined;
@@ -163,14 +163,14 @@ export class TestOutlineVisitor extends OutlineVisitor {
 		super.visit(outline);
 	}
 
-	protected visitCompilationUnit(outline: Outline) {
+	protected override visitCompilationUnit(outline: Outline) {
 		this.topLevelMain = outline.children?.find(
 			(child) => child.element.kind === "FUNCTION" && child.element.name === "main",
 		);
 		super.visitCompilationUnit(outline);
 	}
 
-	protected visitFunction(outline: Outline) {
+	protected override visitFunction(outline: Outline) {
 		const wasInsideTopLevelMain = this.isInsideTopLevelMain;
 		this.isInsideTopLevelMain = outline === this.topLevelMain;
 		try {
@@ -180,10 +180,10 @@ export class TestOutlineVisitor extends OutlineVisitor {
 		}
 	}
 
-	protected visitUnitTestTest(outline: Outline) {
+	protected override visitUnitTestTest(outline: Outline) {
 		this.addTest(outline, super.visitUnitTestTest.bind(this));
 	}
-	protected visitUnitTestGroup(outline: Outline) {
+	protected override visitUnitTestGroup(outline: Outline) {
 		this.addTest(outline, super.visitUnitTestGroup.bind(this));
 	}
 
@@ -232,12 +232,12 @@ export interface TestOutlineInfo {
 
 export class ClassOutlineVisitor extends OutlineVisitor {
 	public readonly classes: ClassInfo[] = [];
-	protected visitClass(outline: Outline) {
+	protected override visitClass(outline: Outline) {
 		this.addClass(outline);
 		super.visitClass(outline);
 	}
 
-	protected visitMixin(outline: Outline) {
+	protected override visitMixin(outline: Outline) {
 		this.addClass(outline);
 		super.visitMixin(outline);
 	}

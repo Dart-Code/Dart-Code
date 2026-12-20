@@ -449,7 +449,7 @@ class DartToolingDaemonProcess extends StdIOService<UnknownNotification> {
 		this.createProcess(workingDirectory, executable, daemonArgs, { toolEnv: getToolEnv() });
 	}
 
-	protected handleExit(code: number | null, signal: NodeJS.Signals | null) {
+	protected override handleExit(code: number | null, signal: NodeJS.Signals | null) {
 		this.hasTerminated = true;
 		super.handleExit(code, signal);
 		this.dtdUriCompleter.resolve(undefined);
@@ -466,7 +466,7 @@ class DartToolingDaemonProcess extends StdIOService<UnknownNotification> {
 		// We never get here because shouldHandleMessage is always false.
 	}
 
-	protected processUnhandledMessage(message: string): void {
+	protected override processUnhandledMessage(message: string): void {
 		message = message.trim();
 		if (!this.hasReceivedConnectionInfo && message.startsWith("{") && message.endsWith("}")) {
 			try {

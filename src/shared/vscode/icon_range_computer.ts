@@ -32,7 +32,7 @@ class FlutterOutlineIconVisitorLsp extends FlutterOutlineVisitorLsp {
 	private readonly materialIconValuePattern = new RegExp("^Icons\\.([\\w_]+)$");
 	private readonly cupertinoIconValuePattern = new RegExp("^CupertinoIcons\\.([\\w_]+)$");
 
-	protected visitAttribute(attribute: lsp.FlutterOutlineAttribute) {
+	protected override visitAttribute(attribute: lsp.FlutterOutlineAttribute) {
 		if (attribute.label && attribute.valueRange) {
 			let match = this.materialIconValuePattern.exec(attribute.label);
 			if (match)
