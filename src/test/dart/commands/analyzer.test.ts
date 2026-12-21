@@ -370,7 +370,8 @@ describe("analyzer", () => {
 			) as Array<Record<string, unknown>>;
 
 			assert.ok(Array.isArray(results));
-			assert.equal(results[0].maxCompletionItems, 1000);
+			const expectedDefaultMaxCompletionItems = privateApi.dartCapabilities.hasInvertedCompletionTruncationIssue ? 100000 : 1000;
+			assert.equal(results[0].maxCompletionItems, expectedDefaultMaxCompletionItems);
 			assert.equal(results[0].documentation, "full");
 			assert.equal(typeof results[0].enableSnippets, "boolean");
 
@@ -379,6 +380,57 @@ describe("analyzer", () => {
 			assert.equal(typeof results[1].enableSnippets, "boolean");
 
 			assert.deepEqual(results[2], { formatOnSave: true });
+		});
+
+		it("detects Dart SDK versions affected by inverted completion truncation", () => {
+			const cases: Array<[string, boolean]> = [
+				["0.0.0", false],
+				["3.6.9", false],
+				["3.7.0-79.0.dev", false],
+				["3.7.0-80.0.dev", true],
+				["3.7.0", true],
+				["3.8.0", true],
+				["3.9.4", true],
+				["3.10.0-279.0.dev", true],
+				["3.10.0-280.0.dev", false],
+				["3.10.0-290.1.beta", false],
+				["3.10.0", false],
+				["3.14.3", false],
+			];
+
+			for (const [version, expected] of cases)
+				assert.equal(new DartCapabilities(version).hasInvertedCompletionTruncationIssue, expected, `Expected ${expected} for Dart ${version}`);
+		});
+
+		it("keeps a high default maxCompletionItems on affected Dart SDKs while preserving explicit overrides", async () => {
+			const middleware = getMiddleware();
+			const params: ls.ConfigurationParams = {
+				items: [
+					{ section: "dart" },
+					{ section: "dart" },
+				],
+			};
+
+			const cases: Array<[string, number]> = [
+				["3.6.9", 1000],
+				["3.9.4", 100000],
+				["3.10.0", 1000],
+			];
+
+			for (const [version, expectedDefault] of cases) {
+				sb.stub(privateApi.dartCapabilities, "version").value(version);
+				const results = await middleware.workspace!.configuration!(
+					params,
+					fakeCancellationToken,
+					() => [
+						{},
+						{ maxCompletionItems: 50 },
+					],
+				) as Array<Record<string, unknown>>;
+
+				assert.equal(results[0].maxCompletionItems, expectedDefault, `Expected default ${expectedDefault} for Dart ${version}`);
+				assert.equal(results[1].maxCompletionItems, 50, `Expected explicit override to win for Dart ${version}`);
+			}
 		});
 	});
 
