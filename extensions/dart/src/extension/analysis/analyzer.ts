@@ -375,9 +375,12 @@ export class LspAnalyzer extends Analyzer {
 								// Replace any instance of enableSnippets with the value of enableServerSnippets.
 								result.enableSnippets = config.enableServerSnippets;
 
-								// We currently set an explicit default here so we can more quickly change if we see regressions from
+								// Keep a high default on Dart SDKs affected by the inverted completion truncation bug
+								// (see https://github.com/Dart-Code/Dart-Code/issues/6775 and https://github.com/dart-lang/sdk/issues/61676).
+								// Otherwise set an explicit default here so we can more quickly change if we see regressions from
 								// isIncomplete=true (see https://github.com/Dart-Code/Dart-Code/issues/3894).
-								result.maxCompletionItems = result.maxCompletionItems ?? 1000;
+								const defaultMaxCompletionItems = this.dartCapabilities.hasInvertedCompletionTruncationIssue ? 100000 : 1000;
+								result.maxCompletionItems = result.maxCompletionItems ?? defaultMaxCompletionItems;
 								// We also default to no docs in remote sessions because they can be huge and slow across remote connections.
 								if (isRunningLocally) {
 									result.documentation = result.documentation ?? "full";

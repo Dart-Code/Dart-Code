@@ -57,6 +57,11 @@ export class DartCapabilities {
 	// https://github.com/Dart-Code/Dart-Code/issues/5652
 	get hasOverrideCompletionIssue() { return !versionIsAtLeast(this.version, "3.10.0-205"); }
 
+	// Dart SDK 3.7–3.9 sorted completion relevance ascending in SuggestionCollector.finalize before truncating
+	// (https://github.com/dart-lang/sdk/issues/61676), dropping high-relevance items when truncated.
+	// Workaround for https://github.com/Dart-Code/Dart-Code/issues/6775.
+	get hasInvertedCompletionTruncationIssue() { return versionIsAtLeast(this.version, "3.7.0-80.0.dev") && !versionIsAtLeast(this.version, "3.10.0-280.0.dev"); }
+
 	// Dart SDKs prior to 3.15.0-247.0.dev re-parsed Windows argv via CommandLineToArgvW (fixed in https://github.com/flutter/flutter/issues/197991),
 	// which exits quoted mode on `""` when invoked through `.bat` `%*` forwarding.
 	get hasWindowsBatQuoteIssue() { return !versionIsAtLeast(this.version, "3.15.0-247.0.dev"); }
