@@ -909,6 +909,10 @@ describe("getSdkVersion", () => {
 		return sdkRoot;
 	}
 
+	it("returns undefined when sdkRoot is undefined", () => {
+		assert.equal(getSdkVersion(nullLogger, { sdkRoot: undefined }), undefined);
+	});
+
 	it("skips flutter.version.json when isFlutter is false", () => {
 		const sdkRoot = createTempSdk({
 			flutterVersionJson: JSON.stringify({ flutterVersion: "3.24.0" }),
@@ -935,5 +939,76 @@ describe("getSdkVersion", () => {
 			versionFile: "3.19.0\n",
 		});
 		assert.equal(getSdkVersion(nullLogger, { sdkRoot, isFlutter: true }), "3.19.0");
+	});
+
+	it("falls back silently when flutter.version.json is empty or null", () => {
+		const testLogger = new EmittingLogger();
+		const errorSpy = sb.spy(testLogger, "error");
+
+		const emptyJsonSdk = createTempSdk({
+			flutterVersionJson: "   \n",
+			versionFile: "3.19.0\n",
+		});
+		assert.equal(getSdkVersion(testLogger, { sdkRoot: emptyJsonSdk, isFlutter: true }), "3.19.0");
+
+		const nullJsonSdk = createTempSdk({
+			flutterVersionJson: "null",
+			versionFile: "3.20.0\n",
+		});
+		assert.equal(getSdkVersion(testLogger, { sdkRoot: nullJsonSdk, isFlutter: true }), "3.20.0");
+
+		assert.equal(errorSpy.callCount, 0);
+	});
+
+	it("logs an error and falls back to version file when flutter.version.json is malformed", () => {
+		const testLogger = new EmittingLogger();
+		const errorSpy = sb.spy(testLogger, "error");
+
+		const invalidJsonSdk = createTempSdk({
+			flutterVersionJson: "{not json",
+			versionFile: "3.19.0\n",
+		});
+		assert.equal(getSdkVersion(testLogger, { sdkRoot: invalidJsonSdk, isFlutter: true }), "3.19.0");
+		assert.ok(String(errorSpy.lastCall.args[0]).includes("could not be parsed as JSON"));
+
+		const missingFieldSdk = createTempSdk({
+			flutterVersionJson: JSON.stringify({ flutterVersion: 123 }),
+			versionFile: "3.20.0\n",
+		});
+		assert.equal(getSdkVersion(testLogger, { sdkRoot: missingFieldSdk, isFlutter: true }), "3.20.0");
+		assert.ok(String(errorSpy.lastCall.args[0]).includes(`did not contain a "flutterVersion"`));
+
+		const invalidSemverSdk = createTempSdk({
+			flutterVersionJson: JSON.stringify({ flutterVersion: "not-a-version" }),
+			versionFile: "3.21.0\n",
+		});
+		assert.equal(getSdkVersion(testLogger, { sdkRoot: invalidSemverSdk, isFlutter: true }), "3.21.0");
+		assert.ok(String(errorSpy.lastCall.args[0]).includes(`did not contain a valid "flutterVersion"`));
+
+		assert.equal(errorSpy.callCount, 3);
+	});
+
+	it("ignores comments and blank lines in the legacy version file", () => {
+		const sdkRoot = createTempSdk({
+			versionFile: "# comment\n\n  # indented comment\n3.19.0\n",
+		});
+		assert.equal(getSdkVersion(nullLogger, { sdkRoot, isFlutter: false }), "3.19.0");
+	});
+
+	it("returns undefined for invalid semver in the legacy version file", () => {
+		const sdkRoot = createTempSdk({
+			versionFile: "not-a-version\n",
+		});
+		assert.equal(getSdkVersion(nullLogger, { sdkRoot, isFlutter: false }), undefined);
+	});
+
+	it("logs an error and returns undefined when the legacy version file cannot be read", () => {
+		const testLogger = new EmittingLogger();
+		const errorSpy = sb.spy(testLogger, "error");
+		const sdkRoot = createTempSdk({});
+		mkDirRecursive(path.join(sdkRoot, "version"));
+
+		assert.equal(getSdkVersion(testLogger, { sdkRoot, isFlutter: false }), undefined);
+		assert.equal(errorSpy.callCount, 1);
 	});
 });
