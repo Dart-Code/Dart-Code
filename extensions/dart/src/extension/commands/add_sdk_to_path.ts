@@ -142,7 +142,10 @@ export class AddSdkToPath {
 		if (!isMac && !isLinux)
 			return undefined;
 
-		const shell = process.env.SHELL ? path.basename(process.env.SHELL) : undefined;
+		if (!process.env.SHELL)
+			return undefined;
+
+		const shell = path.basename(process.env.SHELL);
 		switch (shell) {
 			case "bash":
 				return isMac ? ".bash_profile" : ".bashrc";

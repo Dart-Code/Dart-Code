@@ -551,6 +551,10 @@ export class FlutterDeviceManager implements IAmDisposable {
 				break;
 			case "desktop":
 				icon = "$(device-desktop) ";
+				break;
+			case null:
+			case undefined:
+				break;
 		}
 		const name = this.friendlyNameForDevice(device);
 		return withIcon ? `${icon ?? ""}${name}` : name;

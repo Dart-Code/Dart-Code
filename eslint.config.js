@@ -227,6 +227,7 @@ export default defineConfig([
 			"@typescript-eslint/prefer-for-of": "error",
 			"@typescript-eslint/prefer-function-type": "error",
 			"@typescript-eslint/prefer-includes": "error",
+			"@typescript-eslint/switch-exhaustiveness-check": "error",
 			"@typescript-eslint/triple-slash-reference": [
 				"error",
 				{

@@ -173,6 +173,8 @@ describe("SdkManager", () => {
 			path.join(currentDart, dartVMPath),
 		].includes(filePath));
 		sb.stub(fsUtils, "getSdkVersion").callsFake((_logger, sdk) => {
+			if (!sdk.sdkRoot)
+				return undefined;
 			switch (sdk.sdkRoot) {
 				case currentDart: return "3.1.0";
 				case dart300: return "3.0.0";

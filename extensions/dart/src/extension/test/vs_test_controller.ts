@@ -614,7 +614,9 @@ export class VsCodeTestController implements TestEventListener, IAmDisposable {
 				case "success":
 					run.passed(item, node.duration);
 					break;
-				default: {
+				case "failure":
+				case "error":
+				case undefined: {
 					const outputEvents = node.outputEvents;
 					const output = outputEvents.map((outputEvent) => this.formatNotification(outputEvent)).join("\n");
 					const outputMessage = formatForTerminal(output);

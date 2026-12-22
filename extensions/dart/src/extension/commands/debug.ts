@@ -704,7 +704,9 @@ export class DebugCommands implements IAmDisposable {
 				case LogSeverity.Error:
 					this.logger.error(logMessage, category);
 					break;
+				case LogSeverity.Info:
 				default:
+					// DAP event payloads are untyped at runtime, so omitted or unknown severities default to info.
 					this.logger.info(logMessage, category);
 			}
 		} else if (event === "dart.hotRestartRequest") {
