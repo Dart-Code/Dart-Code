@@ -8,7 +8,7 @@
 		"build:coverage": "webpack --mode development --env coverage --stats errors-only",
 		"watch": "webpack --mode development --watch",
 		"build-tests": "tsc -p ./tsconfig.build.json",
-		"build-tests:coverage": "npm run build-tests && nyc instrument --compact false --in-place extensions/dart/out/src/shared",
+		"build-tests:coverage": "npm run build-tests && nyc instrument --compact false --exclude \"**/*.d.ts\" --in-place extensions/dart/out/src/shared",
 		"watch-non-ext": "tsc -p ./tsconfig.build.json --watch --extendedDiagnostics",
 		"lint": "eslint",
 		"lint:fix": "eslint --fix",
