@@ -1024,4 +1024,172 @@ hello_world
 			`Could not find test 1 for session ${sessionID}`,
 		]);
 	});
+
+	it("resolves test and group locations from root_url, url, or discards invalid locations", () => {
+		const model = new TestModel(nullLogger, privateApi.workspaceContext, { dynamicTestTracking: false, showSkippedTests: true }, () => [], () => undefined);
+		const coordinator = new TestSessionCoordinator(nullLogger, model, { getOutlineFor: () => undefined });
+		defer("Dispose test coordinator", () => coordinator.dispose());
+
+		const sessionID = "session-locations";
+		const debugSessionID = "dbg-locations";
+		const suitePath = path.join(fsPath(helloWorldTestFolder), "locations_test.dart");
+		const helperPath = path.join(fsPath(helloWorldTestFolder), "helper.dart");
+		const suiteUri = vs.Uri.file(suitePath).toString();
+		const helperUri = vs.Uri.file(helperPath).toString();
+
+		coordinator.handleDebugSessionStart(debugSessionID, sessionID, fsPath(helloWorldFolder));
+		coordinator.handleDebugSessionCustomEvent(debugSessionID, sessionID, "dart.testNotification", {
+			suite: { id: 0, path: suitePath, platform: "vm" },
+			time: 0,
+			type: "suite",
+		});
+
+		const notifications: Array<GroupNotification | TestStartNotification> = [
+			{
+				test: {
+					column: 3,
+					groupIDs: [],
+					id: 1,
+					line: 2,
+					name: "normal prefers root",
+					root_column: 5, // eslint-disable-line camelcase
+					root_line: 10, // eslint-disable-line camelcase
+					root_url: suiteUri, // eslint-disable-line camelcase
+					suiteID: 0,
+					url: helperUri,
+				},
+				time: 1,
+				type: "testStart",
+			},
+			{
+				test: {
+					column: 3,
+					groupIDs: [],
+					id: 2,
+					line: 2,
+					name: "(setUpAll)",
+					root_column: 5, // eslint-disable-line camelcase
+					root_line: 10, // eslint-disable-line camelcase
+					root_url: suiteUri, // eslint-disable-line camelcase
+					suiteID: 0,
+					url: helperUri,
+				},
+				time: 2,
+				type: "testStart",
+			},
+			{
+				test: {
+					column: 6,
+					groupIDs: [],
+					id: 3,
+					line: 4,
+					name: "incomplete root falls back to url",
+					root_column: undefined, // eslint-disable-line camelcase
+					root_line: 10, // eslint-disable-line camelcase
+					root_url: suiteUri, // eslint-disable-line camelcase
+					suiteID: 0,
+					url: helperUri,
+				},
+				time: 3,
+				type: "testStart",
+			},
+			{
+				test: {
+					column: undefined,
+					groupIDs: [],
+					id: 4,
+					line: 7,
+					name: "incomplete url discarded",
+					root_column: undefined, // eslint-disable-line camelcase
+					root_line: undefined, // eslint-disable-line camelcase
+					root_url: undefined, // eslint-disable-line camelcase
+					suiteID: 0,
+					url: helperUri,
+				},
+				time: 4,
+				type: "testStart",
+			},
+			{
+				test: {
+					column: 2,
+					groupIDs: [],
+					id: 5,
+					line: 8,
+					name: "non-file root discarded",
+					root_column: 5, // eslint-disable-line camelcase
+					root_line: 10, // eslint-disable-line camelcase
+					root_url: "package:foo/bar.dart", // eslint-disable-line camelcase
+					suiteID: 0,
+					url: helperUri,
+				},
+				time: 5,
+				type: "testStart",
+			},
+			{
+				test: {
+					column: 2,
+					groupIDs: [],
+					id: 6,
+					line: 8,
+					name: "non-file url discarded",
+					root_column: undefined, // eslint-disable-line camelcase
+					root_line: undefined, // eslint-disable-line camelcase
+					root_url: undefined, // eslint-disable-line camelcase
+					suiteID: 0,
+					url: "package:foo/bar.dart",
+				},
+				time: 6,
+				type: "testStart",
+			},
+			{
+				group: {
+					column: 2,
+					id: 10,
+					line: 1,
+					name: "group prefers root",
+					root_column: 3, // eslint-disable-line camelcase
+					root_line: 12, // eslint-disable-line camelcase
+					root_url: suiteUri, // eslint-disable-line camelcase
+					suiteID: 0,
+					testCount: 0,
+					url: helperUri,
+				},
+				time: 7,
+				type: "group",
+			},
+		];
+
+		for (const evt of notifications)
+			coordinator.handleDebugSessionCustomEvent(debugSessionID, sessionID, "dart.testNotification", evt);
+
+		const suiteData = model.suites.getForPath(suitePath)!;
+
+		const normalTest = suiteData.getCurrentTest(sessionID, 1)!;
+		assert.equal(normalTest.path, suitePath);
+		assert.deepStrictEqual(normalTest.range?.start, { line: 9, character: 4 });
+
+		const setUpAllTest = suiteData.getCurrentTest(sessionID, 2)!;
+		assert.equal(setUpAllTest.path, helperPath);
+		assert.deepStrictEqual(setUpAllTest.range?.start, { line: 1, character: 2 });
+
+		const fallbackTest = suiteData.getCurrentTest(sessionID, 3)!;
+		assert.equal(fallbackTest.path, helperPath);
+		assert.deepStrictEqual(fallbackTest.range?.start, { line: 3, character: 5 });
+
+		const incompleteUrlTest = suiteData.getCurrentTest(sessionID, 4)!;
+		assert.equal(incompleteUrlTest.path, suitePath);
+		assert.equal(incompleteUrlTest.range, undefined);
+
+		const nonFileRootTest = suiteData.getCurrentTest(sessionID, 5)!;
+		assert.equal(nonFileRootTest.path, suitePath);
+		assert.equal(nonFileRootTest.range, undefined);
+
+		const nonFileUrlTest = suiteData.getCurrentTest(sessionID, 6)!;
+		assert.equal(nonFileUrlTest.path, suitePath);
+		assert.equal(nonFileUrlTest.range, undefined);
+
+		const groupNode = suiteData.getMyGroup(sessionID, 10)!;
+		assert.equal(groupNode.path, suitePath);
+		assert.deepStrictEqual(groupNode.range?.start, { line: 11, character: 2 });
+	});
 });
