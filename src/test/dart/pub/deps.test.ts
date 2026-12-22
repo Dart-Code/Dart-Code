@@ -1,6 +1,10 @@
 import { strict as assert } from "assert";
+import * as fs from "fs";
+import * as path from "path";
+import { flutterPath } from "../../../shared/constants";
 import { PubDeps, PubDepsJson, PubDepsTree, PubDepsTreePackageDependency, PubDepsTreePackageTransitiveDependency } from "../../../shared/pub/deps";
-import { activate, privateApi } from "../../helpers";
+import { activate, createTempPubPackage, fixPath, privateApi, sb } from "../../helpers";
+import { ChildProcessSpawnStub } from "../../mocks/child_process_spawn_stub";
 
 export const fakePreWorkspacePubDepsJsonBasic: PubDepsJson = {
 	packages: [
@@ -211,6 +215,172 @@ my_package_2 (2.2.3)
 	transitive dependencies:
 		transitive4 (1.2.3) (direct4 -> transitive4)
 			`.trim());
+		});
+
+		it("deduplicates transitive traversal for packages appearing in both direct and dev dependencies", () => {
+			const deps = new PubDeps(privateApi.logger, privateApi.workspaceContext);
+			const json: PubDepsJson = {
+				packages: [
+					{
+						name: "my_package",
+						version: "1.2.3",
+						kind: "root",
+						dependencies: ["shared_dep"],
+						directDependencies: ["shared_dep"],
+						devDependencies: ["shared_dep"],
+					},
+					{ name: "shared_dep", version: "1.2.3", kind: "direct", dependencies: ["transitive1"], directDependencies: ["transitive1"] },
+					{ name: "transitive1", version: "1.2.3", kind: "transitive", dependencies: [], directDependencies: [] },
+				],
+			};
+			const dependenciesTree = deps.buildTree(json, "my_package");
+			assert.equal(makeTextTree(dependenciesTree), `
+my_package (1.2.3)
+	direct dependencies:
+		shared_dep (1.2.3)
+	dev dependencies:
+		shared_dep (1.2.3)
+	transitive dependencies:
+		transitive1 (1.2.3) (shared_dep -> transitive1)
+			`.trim());
+		});
+	});
+
+	describe("getJson and getTree", () => {
+		const fakeFlutterSdk = fixPath("/fake/flutter-sdk");
+
+		function createTempFlutterPubPackage(packageName: string): string {
+			const packageFolder = createTempPubPackage(packageName);
+			fs.writeFileSync(
+				path.join(packageFolder, "pubspec.yaml"),
+				`name: ${packageName}\ndependencies:\n  flutter:\n    sdk: flutter\n`,
+			);
+			return packageFolder;
+		}
+
+		it("getJson returns undefined without spawning when disableAutomaticPub is true", async () => {
+			const projectDir = createTempPubPackage("my_package");
+			sb.stub(privateApi.workspaceContext, "config").value({ ...privateApi.workspaceContext.config, disableAutomaticPub: true });
+			const dartSpawn = ChildProcessSpawnStub.dartPub();
+			const flutterSpawn = ChildProcessSpawnStub.flutterPub();
+
+			const deps = new PubDeps(privateApi.logger, privateApi.workspaceContext);
+			const result = await deps.getJson(projectDir);
+
+			assert.equal(result, undefined);
+			dartSpawn.assertCalls([]);
+			flutterSpawn.assertCalls([]);
+		});
+
+		it("getJson runs dart pub deps --json for a Dart project", async () => {
+			const projectDir = createTempPubPackage("my_package");
+			const spawn = ChildProcessSpawnStub.dartPub({ stdout: JSON.stringify(fakePreWorkspacePubDepsJsonBasic) });
+
+			const deps = new PubDeps(privateApi.logger, privateApi.workspaceContext);
+			const result = await deps.getJson(projectDir);
+
+			assert.deepEqual(result, fakePreWorkspacePubDepsJsonBasic);
+			spawn.assertDartCalls([{ cwd: projectDir, args: ["pub", "deps", "--json"] }]);
+		});
+
+		it("getJson runs flutter pub deps --json for a Flutter project when a Flutter SDK is configured", async () => {
+			const projectDir = createTempFlutterPubPackage("my_flutter_package");
+			sb.stub(privateApi.workspaceContext, "sdks").value({ ...privateApi.workspaceContext.sdks, flutter: fakeFlutterSdk });
+			const spawn = ChildProcessSpawnStub.flutterPub({ stdout: JSON.stringify(fakePreWorkspacePubDepsJsonBasic) });
+
+			const deps = new PubDeps(privateApi.logger, privateApi.workspaceContext);
+			const result = await deps.getJson(projectDir);
+
+			assert.deepEqual(result, fakePreWorkspacePubDepsJsonBasic);
+			spawn.assertCalls([{ cwd: projectDir, bin: path.join(fakeFlutterSdk, flutterPath), args: ["pub", "deps", "--json"] }]);
+		});
+
+		it("getJson falls back to dart pub deps --json for a Flutter project when no Flutter SDK is configured", async () => {
+			const projectDir = createTempFlutterPubPackage("my_flutter_package");
+			sb.stub(privateApi.workspaceContext, "sdks").value({ ...privateApi.workspaceContext.sdks, flutter: undefined });
+			const spawn = ChildProcessSpawnStub.dartPub({ stdout: JSON.stringify(fakePreWorkspacePubDepsJsonBasic) });
+
+			const deps = new PubDeps(privateApi.logger, privateApi.workspaceContext);
+			const result = await deps.getJson(projectDir);
+
+			assert.deepEqual(result, fakePreWorkspacePubDepsJsonBasic);
+			spawn.assertDartCalls([{ cwd: projectDir, args: ["pub", "deps", "--json"] }]);
+		});
+
+		it("getJson trims leading banner output before the JSON payload", async () => {
+			const projectDir = createTempPubPackage("my_package");
+			const spawn = ChildProcessSpawnStub.dartPub({ stdout: `Welcome to Flutter!\n\n${JSON.stringify(fakePreWorkspacePubDepsJsonBasic)}` });
+
+			const deps = new PubDeps(privateApi.logger, privateApi.workspaceContext);
+			const result = await deps.getJson(projectDir);
+
+			assert.deepEqual(result, fakePreWorkspacePubDepsJsonBasic);
+			spawn.assertDartCalls([{ cwd: projectDir, args: ["pub", "deps", "--json"] }]);
+		});
+
+		it("getJson logs an error and returns undefined on non-zero exit code", async () => {
+			const projectDir = createTempPubPackage("my_package");
+			const loggerError = sb.spy(privateApi.logger, "error");
+			const spawn = ChildProcessSpawnStub.dartPub({ exitCode: 1, stdout: "some stdout", stderr: "pub failed" });
+
+			const deps = new PubDeps(privateApi.logger, privateApi.workspaceContext);
+			const result = await deps.getJson(projectDir);
+
+			assert.equal(result, undefined);
+			spawn.assertDartCalls([{ cwd: projectDir, args: ["pub", "deps", "--json"] }]);
+			assert.ok(loggerError.getCalls().some((call) => {
+				const message = String(call.args[0]);
+				return message.includes("returned exit code 1") && message.includes("pub failed");
+			}));
+		});
+
+		it("getJson logs an error and returns undefined on invalid JSON output", async () => {
+			const projectDir = createTempPubPackage("my_package");
+			const loggerError = sb.spy(privateApi.logger, "error");
+			const spawn = ChildProcessSpawnStub.dartPub({ stdout: "not valid json" });
+
+			const deps = new PubDeps(privateApi.logger, privateApi.workspaceContext);
+			const result = await deps.getJson(projectDir);
+
+			assert.equal(result, undefined);
+			spawn.assertDartCalls([{ cwd: projectDir, args: ["pub", "deps", "--json"] }]);
+			assert.ok(loggerError.getCalls().some((call) => String(call.args[0]).includes("returned invalid JSON")));
+		});
+
+		it("getTree builds a tree for the package named in pubspec.yaml", async () => {
+			const projectDir = createTempPubPackage("my_package_1");
+			const spawn = ChildProcessSpawnStub.dartPub({ stdout: JSON.stringify(fakePostWorkspacePubDepsJsonSinglePackage) });
+
+			const deps = new PubDeps(privateApi.logger, privateApi.workspaceContext);
+			const tree = await deps.getTree(projectDir);
+
+			assert.ok(tree);
+			spawn.assertDartCalls([{ cwd: projectDir, args: ["pub", "deps", "--json"] }]);
+			assert.equal(makeTextTree(tree), `
+my_package_1 (1.2.3)
+	direct dependencies:
+		direct1 (1.2.3)
+		direct2 (1.2.3)
+		direct3 (1.2.3)
+	dev dependencies:
+		dev1 (1.2.3)
+	transitive dependencies:
+		transitive1 (1.2.3) (direct2 -> transitive1)
+		transitive2 (1.2.3) (direct3 -> transitive2)
+		transitive3 (1.2.3) (direct3 -> transitive2 -> transitive3)
+			`.trim());
+		});
+
+		it("getTree returns undefined when getJson returns undefined", async () => {
+			const projectDir = createTempPubPackage("my_package_1");
+			sb.stub(privateApi.workspaceContext, "config").value({ ...privateApi.workspaceContext.config, disableAutomaticPub: true });
+			const dartSpawn = ChildProcessSpawnStub.dartPub();
+
+			const deps = new PubDeps(privateApi.logger, privateApi.workspaceContext);
+			const tree = await deps.getTree(projectDir);
+
+			assert.equal(tree, undefined);
+			dartSpawn.assertCalls([]);
 		});
 	});
 });
