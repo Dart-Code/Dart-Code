@@ -224,7 +224,7 @@ export class TestSessionCoordinator implements IAmDisposable {
 
 		const { path: testPath, line, character } = this.getLocation(evt.test, isSetupOrTeardownTestName(localTestName));
 
-		const range = this.getRangeForNode(suite, testPath, line ?? undefined, character ?? undefined);
+		const range = this.getRangeForNode(suite, testPath, line, character);
 
 		this.data.testDiscovered(dartCodeDebugSessionID, suite.path, TestSource.Result, evt.test.id, testName, groupID, testPath, range, evt.time, true);
 	}
@@ -236,30 +236,17 @@ export class TestSessionCoordinator implements IAmDisposable {
 	 * https://github.com/Dart-Code/Dart-Code/issues/4681#issuecomment-1671191742
 	 */
 	private getLocation(item: TestItem, isSetupOrTeardown = false): { path?: string, line?: number, character?: number } {
-		const useRootLocation = !isSetupOrTeardown && !!item.root_url && !!item.root_line && !!item.root_column;
+		const { url, line, character } = !isSetupOrTeardown && item.root_url && item.root_line && item.root_column
+			? { url: item.root_url, line: item.root_line, character: item.root_column }
+			: { url: item.url, line: item.line, character: item.column };
 
-		const url = useRootLocation
-			? item.root_url ?? undefined
-			: item.url ?? undefined;
+		// If we don't have a file URI and line/column, don't use any.
+		if (!url?.startsWith("file:") || !line || !character)
+			return {};
 
-		let filePath: string | undefined;
-		let line: number | undefined;
-		let character: number | undefined;
-		if (url?.startsWith("file:")) {
-			filePath = fsPath(URI.parse(url));
-			if (useRootLocation) {
-				line = item.root_line ?? undefined;
-				character = item.root_column ?? undefined;
-			} else {
-				line = item.line ?? undefined;
-				character = item.column ?? undefined;
-			}
-		}
-
-		// If we don't have them all, don't use any.
-		if (!filePath || !line || !character) {
-			filePath = line = character = undefined;
-		}
+		const filePath = fsPath(URI.parse(url));
+		if (!filePath)
+			return {};
 
 		return { path: filePath, line, character };
 	}
@@ -313,7 +300,7 @@ export class TestSessionCoordinator implements IAmDisposable {
 
 		const { path: groupPath, line, character } = this.getLocation(evt.group);
 
-		const range = this.getRangeForNode(suite, groupPath, line ?? undefined, character ?? undefined);
+		const range = this.getRangeForNode(suite, groupPath, line, character);
 		this.data.groupDiscovered(dartCodeDebugSessionID, suite.path, TestSource.Result, evt.group.id, evt.group.name, this.getRealGroupId(dartCodeDebugSessionID, evt.group.parentID), groupPath, range, true);
 	}
 
