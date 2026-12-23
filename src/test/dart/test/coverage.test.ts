@@ -69,16 +69,7 @@ end_of_record
 		const tempFolder = getRandomTempFolder();
 		defer("delete temp folder", () => tryDelete(tempFolder));
 		const lcovPath = path.join(tempFolder, "lcov.info");
-		const content = [
-			"TN:my_test",
-			"SF:lib/main.dart",
-			"DA:1,1,checksum",
-			"BRDA:2,0,0,-",
-			"BRDA:3,0,0,1",
-			"end_of_record",
-			"",
-		].join("\r\n");
-		fs.writeFileSync(lcovPath, content);
+		fs.writeFileSync(lcovPath, "SF:lib/main.dart\nDA:1,1\nend_of_record\n");
 
 		const loggerError = sb.spy(privateApi.logger, "error");
 		const parser = new CoverageParser(privateApi.logger);
@@ -87,8 +78,8 @@ end_of_record
 		assert.equal(loggerError.notCalled, true);
 		assert.equal(results.length, 1);
 		assert.equal(results[0].sourceFilePath, "lib/main.dart");
-		assert.deepStrictEqual(results[0].coverableLines, new Set<number>([1, 2, 3]));
-		assert.deepStrictEqual(results[0].coveredLines, new Set<number>([1, 3]));
+		assert.deepStrictEqual(results[0].coverableLines, new Set<number>([1]));
+		assert.deepStrictEqual(results[0].coveredLines, new Set<number>([1]));
 	});
 
 	it("logs an error and returns empty results when reading a missing LCOV file", () => {
@@ -102,10 +93,8 @@ end_of_record
 
 		assert.deepStrictEqual(results, []);
 		assert.equal(loggerError.calledOnce, true);
-		assert.equal(
-			String(loggerError.firstCall.args[0]).startsWith(`Failed to read expected coverage file "${missingPath}": `),
-			true,
-		);
+		const message = String(loggerError.firstCall.args[0]);
+		assert.ok(message.startsWith(`Failed to read expected coverage file "${missingPath}": `), message);
 	});
 
 	it("ignores TN test name lines, unknown fields, and CRLF line endings", () => {
@@ -117,6 +106,9 @@ end_of_record
 			"BRDA:2,0,0,-",
 			"BRDA:3,0,0,1",
 			"end_of_record",
+			"SF:lib/other.dart",
+			"DA:4,0",
+			"end_of_record",
 			"",
 		].join("\r\n");
 
@@ -125,10 +117,13 @@ end_of_record
 		const results = parser.parseLcovContent(content);
 
 		assert.equal(loggerError.notCalled, true);
-		assert.equal(results.length, 1);
+		assert.equal(results.length, 2);
 		assert.equal(results[0].sourceFilePath, "lib/main.dart");
 		assert.deepStrictEqual(results[0].coverableLines, new Set<number>([1, 2, 3]));
 		assert.deepStrictEqual(results[0].coveredLines, new Set<number>([1, 3]));
+		assert.equal(results[1].sourceFilePath, "lib/other.dart");
+		assert.deepStrictEqual(results[1].coverableLines, new Set<number>([4]));
+		assert.deepStrictEqual(results[1].coveredLines, new Set<number>([]));
 	});
 
 	it("logs an error and skips malformed lines without a colon", () => {
