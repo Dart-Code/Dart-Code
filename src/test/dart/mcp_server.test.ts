@@ -3,9 +3,10 @@ import * as path from "path";
 import * as sinon from "sinon";
 import * as vs from "vscode";
 import { DartCapabilities } from "../../shared/capabilities/dart";
+import { dartVMPath } from "../../shared/constants";
 import { fsPath } from "../../shared/utils/fs";
 import { McpTools } from "../../shared/vscode/mcp";
-import { activate, activateWithoutAnalysis, closeAllOpenFiles, currentDoc, defer, emptyFile, fakeCancellationToken, helloWorldFolder, helloWorldPubspec, validateExpectedEnv as ensureExpectedEnvVariables, privateApi, sb, setConfigForTest } from "../helpers";
+import { activate, activateWithoutAnalysis, closeAllOpenFiles, currentDoc, defer, emptyFile, fakeCancellationToken, getRandomTempFolder, helloWorldFolder, helloWorldPubspec, validateExpectedEnv as ensureExpectedEnvVariables, privateApi, sb, setConfigForTest, tryDelete, waitForResult } from "../helpers";
 
 /** Extracts all string values from `LanguageModelTextPart` entries in a tool result. */
 function getToolResultText(result: vs.LanguageModelToolResult | undefined): string[] {
@@ -80,6 +81,93 @@ describe("MCP server", () => {
 		const servers = await provider.provideMcpServerDefinitions(new vs.CancellationTokenSource().token);
 		const excludedTools = getExcludedTools(servers![0]);
 		assert.deepStrictEqual(excludedTools, ["analyze_files", "dart_fix", "dart_format", "tool1"]);
+	});
+
+	/** Calls the active MCP server definition provider and returns its definitions. */
+	async function getMcpServers(): Promise<vs.McpServerDefinition[]> {
+		const provider = privateApi.mcpServerProvider;
+		assert.ok(provider);
+		const servers = await provider.provideMcpServerDefinitions(fakeCancellationToken);
+		assert.ok(servers);
+		return servers;
+	}
+
+	/** Calls the active MCP server definition provider and asserts it returns a single stdio server. */
+	async function getSingleMcpServer(): Promise<vs.McpStdioServerDefinition> {
+		const servers = await getMcpServers();
+		assert.equal(servers.length, 1);
+		const server = servers[0];
+		assert.ok(server instanceof vs.McpStdioServerDefinition);
+		return server;
+	}
+
+	it("returns no servers when Dart SDK does not support MCP server", async () => {
+		privateApi.dartCapabilities.version = "3.9.0-162";
+
+		assert.deepStrictEqual(await getMcpServers(), []);
+	});
+
+	it("returns no servers when dart.mcpServer is disabled", async () => {
+		privateApi.dartCapabilities.version = "3.10.0";
+		await setConfigForTest("dart", "mcpServer", false);
+
+		assert.deepStrictEqual(await getMcpServers(), []);
+	});
+
+	it("passes --experimental-mcp-server only on SDK versions that require it", async () => {
+		const dartSdk = privateApi.workspaceContext.sdks.dart;
+		assert.ok(dartSdk);
+
+		privateApi.dartCapabilities.version = "3.9.0-200";
+		const experimentalServer = await getSingleMcpServer();
+		assert.equal(experimentalServer.command, path.join(dartSdk, dartVMPath));
+		assert.deepStrictEqual(experimentalServer.args, ["mcp-server", "--experimental-mcp-server"]);
+
+		privateApi.dartCapabilities.version = "3.9.0-293";
+		const server = await getSingleMcpServer();
+		assert.deepStrictEqual(server.args, ["mcp-server"]);
+	});
+
+	it("passes --log-file when configured and supported by the SDK", async () => {
+		const tempFolder = getRandomTempFolder();
+		defer("Delete temp folder", () => tryDelete(tempFolder));
+		const logFile = path.join(tempFolder, "mcp.log");
+		await setConfigForTest("dart", "mcpServerLogFile", logFile);
+
+		privateApi.dartCapabilities.version = "3.10.0";
+		const server = await getSingleMcpServer();
+		const logFileIndex = server.args.indexOf("--log-file");
+		assert.notEqual(logFileIndex, -1);
+		assert.equal(server.args[logFileIndex + 1], logFile);
+
+		privateApi.dartCapabilities.version = "3.9.0-300";
+		const olderServer = await getSingleMcpServer();
+		assert.equal(olderServer.args.includes("--log-file"), false);
+	});
+
+	it("fires onDidChangeMcpServerDefinitions only when MCP settings change", async () => {
+		const provider = privateApi.mcpServerProvider;
+		assert.ok(provider);
+		const onDidChange = provider.onDidChangeMcpServerDefinitions;
+		assert.ok(onDidChange);
+		let changeCount = 0;
+		const sub = onDidChange(() => changeCount++);
+		defer("Dispose MCP change listener", () => sub.dispose());
+
+		const tempFolder = getRandomTempFolder();
+		defer("Delete temp folder", () => tryDelete(tempFolder));
+
+		await setConfigForTest("dart", "mcpServer", false);
+		await waitForResult(() => changeCount === 1);
+
+		await setConfigForTest("dart", "mcpServerLogFile", path.join(tempFolder, "mcp.log"));
+		await waitForResult(() => changeCount === 2);
+
+		await setConfigForTest("dart", "mcpServerTools", { tool1: false });
+		await waitForResult(() => changeCount === 3);
+
+		await setConfigForTest("dart", "lineLength", 100);
+		assert.equal(changeCount, 3);
 	});
 
 	it("does not pass --exclude-tool when unsupported", async () => {
