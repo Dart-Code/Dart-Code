@@ -21,50 +21,42 @@ export class DartDebugAdapterDescriptorFactory implements DebugAdapterDescriptor
 		const debuggerName = getDebugAdapterName(debuggerType);
 		this.logger.info(`Using ${debuggerName} debugger for ${DebuggerType[debuggerType]}`);
 
-		const isDartOrDartTest = debuggerType === DebuggerType.Dart || debuggerType === DebuggerType.DartTest;
-		const isFlutterOrFlutterTest = debuggerType === DebuggerType.Flutter || debuggerType === DebuggerType.FlutterTest;
-		const isDartTestOrFlutterTest = debuggerType === DebuggerType.DartTest || debuggerType === DebuggerType.FlutterTest;
-		const isDartTest = debuggerType === DebuggerType.DartTest;
-		const isFlutterTest = debuggerType === DebuggerType.FlutterTest;
+		const isDart = debuggerType === DebuggerType.Dart || debuggerType === DebuggerType.DartTest;
+		const isFlutter = debuggerType === DebuggerType.Flutter || debuggerType === DebuggerType.FlutterTest;
+		const isTest = debuggerType === DebuggerType.DartTest || debuggerType === DebuggerType.FlutterTest;
 
-		const useSdkDap = !!this.workspaceContext.config.forceFlutterWorkspace || isDartOrDartTest || isFlutterOrFlutterTest;
+		const useSdkDap = !!this.workspaceContext.config.forceFlutterWorkspace || isDart || isFlutter;
 		this.logger.info(`SDK DAP setting is ${useSdkDap} for debugger ${debuggerType}`);
 
-		const analytics = this.analytics;
-		function logDebuggerStart(sdkDap: boolean) {
-			analytics.logDebuggerStart(
-				DebuggerType[debuggerType],
-				noDebug ? "Run" : "Debug",
-				sdkDap,
-			);
-		}
+		const logDebuggerStart = (sdkDap: boolean) => this.analytics.logDebuggerStart(
+			DebuggerType[debuggerType],
+			noDebug ? "Run" : "Debug",
+			sdkDap,
+		);
 
-		const toolEnv = getToolEnv();
 		const executableOptions: DebugAdapterExecutableOptions = {
-			env: toolEnv,
+			env: getToolEnv(),
 		};
 
-		if (config.customDartDapPath && isDartOrDartTest) {
-			const args = [config.customDartDapPath, "debug_adapter"];
-			if (isDartTest)
+		const customDapPath = isDart
+			? config.customDartDapPath
+			: isFlutter
+				? config.customFlutterDapPath
+				: undefined;
+		if (customDapPath) {
+			const args = [customDapPath, "debug_adapter"];
+			if (isTest)
 				args.push("--test");
 
-			this.logger.info(`Running custom Dart debugger using Dart VM with args ${args.join("    ")} and options ${JSON.stringify(executableOptions)}`);
+			const dapType = isDart ? "Dart" : "Flutter";
+			this.logger.info(`Running custom ${dapType} debugger using Dart VM with args ${args.join("    ")} and options ${JSON.stringify(executableOptions)}`);
 			return new DebugAdapterExecutable(path.join(this.sdks.dart, dartVMPath), args, executableOptions);
-		} else if (config.customFlutterDapPath && isFlutterOrFlutterTest) {
-			const args = [config.customFlutterDapPath, "debug_adapter"];
-			if (isFlutterTest)
-				args.push("--test");
+		}
 
-			this.logger.info(`Running custom Flutter debugger using Dart VM with args ${args.join("    ")} and options ${JSON.stringify(executableOptions)}`);
-			return new DebugAdapterExecutable(path.join(this.sdks.dart, dartVMPath), args, executableOptions);
-		} else if (useSdkDap) {
-			const executable = isDartOrDartTest
-				? path.join(this.sdks.dart, dartVMPath)
-				: this.workspaceContext.config.flutterToolsScript?.script ?? (this.sdks.flutter ? path.join(this.sdks.flutter, flutterPath) : executableNames.flutter);
-
+		if (useSdkDap) {
+			const executable = this.getSdkDapExecutable(isDart);
 			const args = ["debug_adapter"];
-			if (isDartTestOrFlutterTest)
+			if (isTest)
 				args.push("--test");
 
 			if (this.workspaceContext.config.flutterSdkHome)
@@ -79,5 +71,16 @@ export class DartDebugAdapterDescriptorFactory implements DebugAdapterDescriptor
 		this.logger.info(`Running legacy debug adapter via node with ${args.join("    ")}`);
 		logDebuggerStart(false);
 		return new DebugAdapterExecutable("node", args);
+	}
+
+	/**
+	 * Resolves the executable path for an SDK DAP adapter (the Dart VM for Dart
+	 * debuggers, or the configured Flutter tools script / SDK executable otherwise).
+	 */
+	private getSdkDapExecutable(isDart: boolean): string {
+		if (isDart)
+			return path.join(this.sdks.dart, dartVMPath);
+		return this.workspaceContext.config.flutterToolsScript?.script
+			?? (this.sdks.flutter ? path.join(this.sdks.flutter, flutterPath) : executableNames.flutter);
 	}
 }
