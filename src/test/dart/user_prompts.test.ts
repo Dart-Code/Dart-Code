@@ -700,8 +700,9 @@ describe("Startup user prompts", () => {
 
 	function fastForwardFlutterInstallPromptDelay(): void {
 		const origSetTimeout = global.setTimeout;
-		// Only shorten the 20s startup delay in showUserPrompts; faking all timers
-		// traps VS Code's internal Memento.update() flush timers needed by clearAllContext.
+		// Only shorten the 20s startup delay in showUserPrompts (extensions/dart/src/extension/user_prompts.ts);
+		// faking all timers traps VS Code's internal Memento.update() flush timers needed by clearAllContext.
+		// Update this threshold if the delay in showUserPrompts changes.
 		sb.stub(global, "setTimeout").callsFake(((fn: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) =>
 			origSetTimeout(fn, ms === 20000 ? 0 : ms, ...args)
 		) as typeof global.setTimeout);

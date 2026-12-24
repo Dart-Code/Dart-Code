@@ -2,7 +2,7 @@ import { strict as assert } from "assert";
 import * as sinon from "sinon";
 import * as vs from "vscode";
 import { noThanksAction } from "../../../shared/constants";
-import { activate, ext, privateApi, sb } from "../../helpers";
+import { activate, ext, privateApi, sb, waitForResult } from "../../helpers";
 
 describe("devtools extensions recommendations", () => {
 	beforeEach("activate", () => activate());
@@ -59,7 +59,13 @@ describe("devtools extensions recommendations", () => {
 		await privateApi.devTools.start();
 		await privateApi.devTools.promptForExtensionRecommendations();
 
+		// DevToolsManager pre-filters ignored extensions before calling promoteExtension(),
+		// so this verifies the end-to-end ignore flow (including trimmed, case-insensitive matching).
 		assert.equal(installExtensionPrompt.calledOnce, true);
+		await waitForResult(
+			() => privateApi.context.profileState.getIgnoredExtensionRecommendationIdentifiers().includes("ms-vscode.hexeditor"),
+			"Expected rejected recommendation to be recorded as ignored",
+		);
 		assert.deepEqual(privateApi.context.profileState.getIgnoredExtensionRecommendationIdentifiers(), ["ms-vscode.hexeditor"]);
 		assert.equal(installExtension.called, false);
 
@@ -87,6 +93,8 @@ describe("devtools extensions recommendations", () => {
 			.withArgs("A third-party extension is available for package:my_package", sinon.match.any, sinon.match.any)
 			.resolves("Install/Enable ms-vscode.hexeditor");
 
+		// Stub getExtension rather than vs.extensions.all so the request reaches
+		// ExtensionRecommentations.promoteExtension() and exercises its installed check.
 		sb.stub(vs.extensions, "getExtension").callThrough().withArgs("ms-vscode.hexeditor").returns(ext);
 
 		await privateApi.devTools.start();
