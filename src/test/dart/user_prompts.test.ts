@@ -2,13 +2,13 @@ import { strict as assert } from "assert";
 import * as sinon from "sinon";
 import * as vs from "vscode";
 import { DartCapabilities } from "../../shared/capabilities/dart";
-import { CommandSource, alwaysOpenAction, doNotAskAgainAction, flutterSurveyDataUrl, iUnderstandAction, installFlutterExtensionPromptKey, longRepeatPromptThreshold, moreInfoAction, noAction, noRepeatPromptThreshold, notTodayAction, openAction, sdkDeprecationInformationUrl, skipThisSurveyAction, takeSurveyAction, twoHoursInMs, useRecommendedSettingsPromptKey, wantToTryDevToolsPrompt } from "../../shared/constants";
+import { CommandSource, ExtensionRestartReason, alwaysOpenAction, doNotAskAgainAction, flutterExtensionIdentifier, flutterSurveyDataUrl, iUnderstandAction, installFlutterExtensionPromptKey, longRepeatPromptThreshold, moreInfoAction, noAction, noRepeatPromptThreshold, notTodayAction, openAction, sdkDeprecationInformationUrl, skipThisSurveyAction, takeSurveyAction, twoHoursInMs, useRecommendedSettingsPromptKey, wantToTryDevToolsPrompt } from "../../shared/constants";
 import { Analytics, Logger } from "../../shared/interfaces";
 import { nullLogger } from "../../shared/logging";
 import { waitFor } from "../../shared/utils/promises";
 import { showDevToolsNotificationIfAppropriate, showFlutterSurveyNotificationIfAppropriate, showSdkDeprecationNoticeIfAppropriate } from "../../shared/vscode/user_prompts";
 import * as vsUtils from "../../shared/vscode/utils";
-import { activateWithoutAnalysis, clearAllContext, flutterTestSurveyID, logger, privateApi, sb } from "../helpers";
+import { activateWithoutAnalysis, clearAllContext, flutterTestSurveyID, logger, privateApi, sb, waitForResult } from "../helpers";
 
 describe("DevTools notification", () => {
 	beforeEach("activate", () => activateWithoutAnalysis());
@@ -696,6 +696,64 @@ describe("Startup user prompts", () => {
 
 		assert.equal(showInformationMessage.calledOnce, true);
 		assert.equal(showInformationMessage.firstCall.args[0], "Would you like to install the Dart and Flutter MCP server?");
+	});
+
+	function fastForwardFlutterInstallPromptDelay(): void {
+		const origSetTimeout = global.setTimeout;
+		// Only shorten the 20s startup delay in showUserPrompts (extensions/dart/src/extension/user_prompts.ts);
+		// faking all timers traps VS Code's internal Memento.update() flush timers needed by clearAllContext.
+		// Update this threshold if the delay in showUserPrompts changes.
+		sb.stub(global, "setTimeout").callsFake(((fn: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) =>
+			origSetTimeout(fn, ms === 20000 ? 0 : ms, ...args)
+		) as typeof global.setTimeout);
+	}
+
+	it("prompts to install the Flutter extension for Flutter projects and reloads when accepted", async () => {
+		privateApi.context.profileState.setHasPrompted(installFlutterExtensionPromptKey, false);
+		sb.stub(privateApi.workspaceContext, "hasAnyFlutterProjects").value(true);
+		showInformationMessage.resolves("Install Flutter Extension");
+
+		const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
+		const installExtension = executeCommand.withArgs("workbench.extensions.installExtension", sinon.match.any, sinon.match.any).resolves();
+		const reloadExtension = executeCommand.withArgs("_dart.reloadExtension", sinon.match.any, sinon.match.any).resolves();
+		const setHasPromptedSpy = sb.spy(privateApi.context.profileState, "setHasPrompted");
+
+		fastForwardFlutterInstallPromptDelay();
+		await privateApi.showUserPrompts();
+
+		await waitForResult(
+			() => reloadExtension.calledOnce && setHasPromptedSpy.calledWithExactly(installFlutterExtensionPromptKey, false),
+			"Expected Flutter extension install and reload",
+		);
+
+		assert.ok(showInformationMessage.calledOnceWithExactly("The Flutter extension is required to work with Flutter projects.", "Install Flutter Extension"));
+		assert.ok(installExtension.calledOnceWithExactly("workbench.extensions.installExtension", flutterExtensionIdentifier, { enable: true }));
+		assert.ok(reloadExtension.calledOnceWithExactly("_dart.reloadExtension", ExtensionRestartReason.AfterFlutterExtensionInstall, undefined));
+		assert.equal(privateApi.context.profileState.getHasPrompted(installFlutterExtensionPromptKey), false);
+	});
+
+	it("does not install or reload when the Flutter extension prompt is dismissed", async () => {
+		privateApi.context.profileState.setHasPrompted(installFlutterExtensionPromptKey, false);
+		sb.stub(privateApi.workspaceContext, "hasAnyFlutterProjects").value(true);
+		showInformationMessage.resolves(undefined);
+
+		const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
+		const installExtension = executeCommand.withArgs("workbench.extensions.installExtension", sinon.match.any, sinon.match.any).resolves();
+		const reloadExtension = executeCommand.withArgs("_dart.reloadExtension", sinon.match.any, sinon.match.any).resolves();
+		const setHasPromptedSpy = sb.spy(privateApi.context.profileState, "setHasPrompted");
+
+		fastForwardFlutterInstallPromptDelay();
+		await privateApi.showUserPrompts();
+
+		await waitForResult(
+			() => setHasPromptedSpy.calledWithExactly(installFlutterExtensionPromptKey, false),
+			"Expected Flutter extension prompt to settle",
+		);
+
+		assert.ok(showInformationMessage.calledOnceWithExactly("The Flutter extension is required to work with Flutter projects.", "Install Flutter Extension"));
+		assert.equal(installExtension.called, false);
+		assert.equal(reloadExtension.called, false);
+		assert.equal(privateApi.context.profileState.getHasPrompted(installFlutterExtensionPromptKey), false);
 	});
 });
 
