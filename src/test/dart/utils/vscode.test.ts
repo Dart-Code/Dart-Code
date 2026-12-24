@@ -35,11 +35,19 @@ describe("buildHostKind", () => {
 		verify("Foo", "server-distro-my-ide.foo", "", "server-distro");
 		verify("Foo", "server-distro-my-ide.foo", undefined, "server-distro");
 		verify("Foo", "server-distro-my-ide.foo", "my-ide.foo", "server-distro");
+		verify("Foo", "web", "server-distro-my-ide", "server-distro");
 	});
 
 	it("retains known server-distro hostnames", () => {
 		verify("Foo", "server-distro", "my-flutter-app.cluster-12345.cloudworkstations.dev", "cloudworkstations.dev");
 		verify("Foo", "server-distro-my-ide.foo", "my-flutter-app.cluster-12345.cloudworkstations.dev", "cloudworkstations.dev");
+		verify("Foo", "my.coder.app", "other", "coder.app");
+		verify("Foo", "foo.server-distro", "bar", "server-distro");
+	});
+
+	it("deduplicates identical appHost and remoteName values", () => {
+		verify("Foo", "web", "web", "web");
+		verify("Foo", "web-1.2", "web:8080", "web");
 	});
 
 	it("removes local hosts", () => {

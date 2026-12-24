@@ -559,76 +559,72 @@ function getHostKind(): string | undefined {
 }
 
 
-/// Builds a string for analytics/logging purposes that describes the environment that the extension is running in.
-///
-/// appName is passed only to detect cloud IDEs and is not part of the string, since that is reported separately.
-///
-/// The returned string is essentially `$appHost-$remoteName` but with some cleanup to avoid redundant or duplicated values, and to
-/// shorten domains to top-levels.
-export function buildHostKind({ appName, appHost, remoteName }: { appName?: string, appHost?: string, remoteName?: string }): string | undefined {
-	const topLevelDomainRegex = new RegExp(".*\\.(.*\\..*)$");
-	const withoutNumbersRegex = new RegExp("(.*?)[\\d.\\-:]*$");
-	const regexes = [topLevelDomainRegex, withoutNumbersRegex];
+/**
+ * Cleans up a host or remote name to only its top-level domain without ports,
+ * version numbers, local domains, or the default "desktop" value.
+ */
+function cleanHostPart(input: string | undefined): string | undefined {
+	if (!input)
+		return undefined;
 
+	// Strip subdomains down to the top-level domain, then drop trailing ports/version numbers.
+	const cleanupRegexes = [
+		/.*\.(.*\..*)$/,
+		/(.*?)[\d.\-:]*$/,
+	];
+	for (const regex of cleanupRegexes) {
+		const match = regex.exec(input);
+		if (match)
+			input = match[1];
+	}
+
+	if (!input || input.endsWith(".local") || input.endsWith("localhost") || input === "desktop")
+		return undefined;
+
+	return input;
+}
+
+/**
+ * Builds a string for analytics/logging purposes that describes the environment that the extension is running in.
+ *
+ * `appName` is passed only to detect cloud IDEs and is not part of the string, since that is reported separately.
+ *
+ * The returned string is essentially `$appHost-$remoteName` but with some cleanup to avoid redundant or duplicated values, and to
+ * shorten domains to top-levels.
+ */
+export function buildHostKind({ appName, appHost, remoteName }: { appName?: string, appHost?: string, remoteName?: string }): string | undefined {
 	// Fix any known cloud IDEs incorrectly using the default "desktop" value.
 	if (isKnownCloudIde(appName) && appHost === "desktop")
 		appHost = "web";
 
-	/// Clean up domains to only top level domains without ports and no
-	/// local domains.
-	function cleanString(input: string | undefined): string | undefined {
-		if (!input)
-			return input;
+	const hostParts = [cleanHostPart(appHost), cleanHostPart(remoteName)].filter(notUndefined);
+	if (!hostParts.length)
+		return undefined;
 
-		for (const regex of regexes) {
-			const match = regex.exec(input);
-			if (match)
-				input = match[1];
-		}
-
-		if (input.endsWith(".local") || input.endsWith("localhost")) {
-			input = undefined;
-		}
-
-		// Assume desktop by default.
-		if (input === "desktop")
-			input = undefined;
-
-		return input;
-	}
-
-	remoteName = cleanString(remoteName);
-	appHost = cleanString(appHost);
-
-	// Handle some white-listed strings as suffixes or prefixes so known cloud IDEs like
+	// Handle some allow-listed strings as suffixes or prefixes so known cloud IDEs like
 	// Firebase Studio show up better.
 	const hostAllowlist = [
-		"cloudworkstations.dev", // Firebase Studio / IDX
+		"cloudworkstations.dev", // Firebase Studio / IDX.
 		"cloudshell.dev",
 		"coder.app",
 		"coding.net",
-		"server-distro", // Always after other values
+		"server-distro", // Always after other values.
 	];
-
-	for (const allowedHost of hostAllowlist) {
-		if (appHost === allowedHost || appHost?.endsWith(`.${allowedHost}`) || remoteName === allowedHost || remoteName?.endsWith(`.${allowedHost}`))
-			return allowedHost;
-	}
+	const allowlistedHost = hostAllowlist.find((allowedHost) =>
+		hostParts.some((host) => host === allowedHost || host.endsWith(`.${allowedHost}`)),
+	);
+	if (allowlistedHost)
+		return allowlistedHost;
 
 	// There are a lot of uses of "server-distro" that have domains suffixed.
 	// We don't care too much about the specific domains for these, we should
 	// just group them all as "server-distro".
-	if (appHost?.startsWith("server-distro") || remoteName?.startsWith("server-distro"))
+	if (hostParts.some((host) => host.startsWith("server-distro")))
 		return "server-distro";
 
-	if (appHost && remoteName && appHost !== remoteName)
-		return `${appHost}-${remoteName}`;
-	else if (appHost)
-		return appHost;
-	else if (remoteName)
-		return remoteName;
-	else
-		return undefined;
+	return hostParts.length === 2 && hostParts[0] === hostParts[1]
+		? hostParts[0]
+		: hostParts.join("-");
 }
 
 /**
