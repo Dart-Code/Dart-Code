@@ -103,4 +103,17 @@ void missing() {${functionBody}}
 
 		await getCodeActions({ title: "Add 'abc' to dependencies", requireExactlyOne: true }, rangeOf("pack||age"));
 	});
+
+	it("deduplicates missing dependency quick fixes across multiple imports in range", async () => {
+		await openFile(emptyFile);
+		await waitForNextAnalysis(() => setTestContent(`
+import 'package:abc/one.dart';
+import 'package:abc/two.dart';
+import 'package:xyz/three.dart';
+		`));
+
+		const fullRange = new vs.Range(currentDoc().positionAt(0), currentDoc().positionAt(currentDoc().getText().length));
+		await getCodeActions({ title: "Add 'abc' to dependencies", requireExactlyOne: true }, fullRange);
+		await getCodeActions({ title: "Add 'xyz' to dependencies", requireExactlyOne: true }, fullRange);
+	});
 });

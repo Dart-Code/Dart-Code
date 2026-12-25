@@ -3,7 +3,6 @@ import { ClientCapabilities, FeatureState, StaticFeature } from "vscode-language
 import { LanguageClient } from "vscode-languageclient/node";
 import * as YAML from "yaml";
 import { PubPackage } from "../../../../../src/shared/pub/pub_add";
-import { flatMap } from "../../../../../src/shared/utils";
 import { fsPath, tryReadPubspecContent } from "../../../../../src/shared/utils/fs";
 import { locateBestProjectRoot } from "../../../../../src/shared/vscode/project";
 import { isAnalyzableAndInWorkspace } from "../utils";
@@ -53,17 +52,11 @@ export class AddDependencyCodeActionProvider implements CodeActionProvider {
 		if (context?.only && !CodeActionKind.QuickFix.contains(context.only))
 			return;
 
-		if (!context?.diagnostics?.length)
+		if (!context?.diagnostics?.length || !isAnalyzableAndInWorkspace(document))
 			return;
 
-		if (!isAnalyzableAndInWorkspace(document))
-			return;
-
-		let diagnosticsWithPackageNames = context.diagnostics
-			.filter((d) => d.range.intersection(range) && d.source === "dart")
-			.map((diagnostic) => ({ diagnostic, packageName: this.extractPackageNameForUriNotFoundDiagnostic(document, diagnostic) }))
-			.filter((d) => d.packageName);
-		if (!diagnosticsWithPackageNames.length)
+		const missingPackageDiagnostics = this.getMissingPackageDiagnostics(document, range, context.diagnostics);
+		if (!missingPackageDiagnostics.size)
 			return;
 
 		const projectRoot = locateBestProjectRoot(fsPath(document.uri));
@@ -72,35 +65,35 @@ export class AddDependencyCodeActionProvider implements CodeActionProvider {
 
 		const includeDevDependencies = !(document.uri.path.includes("/lib/") || document.uri.path.includes("/bin/"));
 
-		// Next, filter out any already in pubspec, as that suggests the URI is incorrect
+		// Filter out any already in pubspec, as that suggests the URI is incorrect
 		// for another reason (and we wouldn't want to try to add something that exists).
 		const existingPackageNames = this.getDependenciesForPubspec(projectRoot, { includeDevDependencies });
-		if (!existingPackageNames) // undefined = failed to parse, don't show any fixes
+		if (!existingPackageNames) // undefined = failed to parse, don't show any fixes.
 			return;
-		diagnosticsWithPackageNames = diagnosticsWithPackageNames
-			.filter((obj) => obj.packageName && !existingPackageNames.has(obj.packageName));
 
-		// Next, remove any diagnostics that have the same package name and overlap with the same range.
-		// https://github.com/Dart-Code/Dart-Code/issues/4896
-		for (let i = 0; i < diagnosticsWithPackageNames.length; i++) {
-			const packageName = diagnosticsWithPackageNames[i].packageName;
-			const diagnosticRange = diagnosticsWithPackageNames[i].diagnostic.range;
+		const actions = Array.from(missingPackageDiagnostics)
+			.filter(([packageName]) => !existingPackageNames.has(packageName))
+			.flatMap(([packageName, diagnostic]) => this.createActions(document, diagnostic, packageName, { includeDevDependencies }));
 
-			for (let j = i + 1; j < diagnosticsWithPackageNames.length; j++) {
-				const packageName2 = diagnosticsWithPackageNames[j].packageName;
-				const diagnosticRange2 = diagnosticsWithPackageNames[j].diagnostic.range;
+		return actions.length ? actions : undefined;
+	}
 
-				if (packageName === packageName2 && !diagnosticRange.intersection(diagnosticRange2)?.isEmpty) {
-					diagnosticsWithPackageNames.splice(j, 1);
-					j--;
-				}
-			}
+	/**
+	 * Collects the first matching Dart missing-package diagnostic per package name
+	 * intersecting `range`, so overlapping or repeated diagnostics do not produce
+	 * duplicate fixes (see https://github.com/Dart-Code/Dart-Code/issues/4896).
+	 */
+	private getMissingPackageDiagnostics(document: TextDocument, range: Range | Selection, diagnostics: readonly Diagnostic[]): Map<string, Diagnostic> {
+		const diagnosticByPackage = new Map<string, Diagnostic>();
+		for (const diagnostic of diagnostics) {
+			if (diagnostic.source !== "dart" || !diagnostic.range.intersection(range))
+				continue;
+
+			const packageName = this.extractPackageNameForUriNotFoundDiagnostic(document, diagnostic);
+			if (packageName && !diagnosticByPackage.has(packageName))
+				diagnosticByPackage.set(packageName, diagnostic);
 		}
-
-		if (!diagnosticsWithPackageNames.length)
-			return;
-
-		return flatMap(diagnosticsWithPackageNames, (item) => this.createActions(document, item.diagnostic, item.packageName!, { includeDevDependencies }));
+		return diagnosticByPackage;
 	}
 
 	private getDependenciesForPubspec(projectRoot: string, { includeDevDependencies }: { includeDevDependencies: boolean }): Set<string> | undefined {
