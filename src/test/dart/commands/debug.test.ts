@@ -443,6 +443,79 @@ describe("debug commands", () => {
 			assert.equal(unmatched.activeItem?.detail, "http://127.0.0.1:9999");
 			assert.equal(unmatched.result, "http://127.0.0.1:9999");
 		});
+
+		it("prefixes relative paths in multi-root workspaces and applies fallback labels", async () => {
+			const daemon = ensureToolingDaemon();
+
+			sb.stub(privateApi.dartCapabilities, "supportsDtdIncludeOtherDtds").get(() => true);
+			const secondFolderDir = path.join(os.tmpdir(), "app_two");
+			const subFolderDir = path.join(fsPath(helloWorldFolder), "example");
+			sb.stub(vs.workspace, "workspaceFolders").value([
+				{ index: 0, name: "app_one", uri: helloWorldFolder },
+				{ index: 1, name: "app_two", uri: vs.Uri.file(secondFolderDir) },
+			]);
+
+			const attachedNamedSession = startFakeDebugSession({ debuggerType: DebuggerType.Dart, id: "multi-root-attached-named", name: "Fallback Session" });
+			const attachedNamedDartSession = privateApi.debugSessions.find((s) => s.session.id === attachedNamedSession.id);
+			assert.ok(attachedNamedDartSession);
+			attachedNamedDartSession.vmServiceUri = "ws://127.0.0.1:43004/ws";
+
+			const attachedUnnamedSession = startFakeDebugSession({ debuggerType: DebuggerType.Dart, id: "multi-root-attached-unnamed", name: "   " });
+			const attachedUnnamedDartSession = privateApi.debugSessions.find((s) => s.session.id === attachedUnnamedSession.id);
+			assert.ok(attachedUnnamedDartSession);
+			attachedUnnamedDartSession.vmServiceUri = "ws://127.0.0.1:43005/ws";
+
+			sb.stub(daemon, "getVmServices").resolves([
+				{
+					name: "Subfolder App",
+					uri: "ws://127.0.0.1:43001/ws",
+					workingDirectory: vs.Uri.file(subFolderDir).toString(),
+				},
+				{
+					name: "Root App",
+					uri: "ws://127.0.0.1:43002/ws",
+					workingDirectory: helloWorldFolder.toString(),
+				},
+				{
+					uri: "ws://127.0.0.1:43003/ws",
+					workspaceRoots: [vs.Uri.file(secondFolderDir).toString()],
+				},
+				{
+					uri: "ws://127.0.0.1:43004/ws",
+				},
+				{
+					uri: "ws://127.0.0.1:43005/ws",
+				},
+			]);
+
+			const quickPick = new FakeQuickPick<vs.QuickPickItem & { vmServiceUri?: string }>();
+			sb.stub(vs.window, "createQuickPick").returns(quickPick);
+
+			const resultPromise = vs.commands.executeCommand<string | undefined>("dart.promptForVmService");
+			await waitForResult(() => quickPick.shown && !quickPick.busy, "QuickPick did not finish loading");
+
+			assert.deepStrictEqual(
+				quickPick.items.map((item) => ({
+					description: item.description,
+					detail: item.detail,
+					kind: item.kind,
+					label: item.label,
+				})),
+				[
+					{ description: undefined, detail: undefined, kind: vs.QuickPickItemKind.Separator, label: "Current Workspace" },
+					{ description: path.join("app_one", "example"), detail: "ws://127.0.0.1:43001/ws", kind: undefined, label: "Subfolder App" },
+					{ description: "app_one", detail: "ws://127.0.0.1:43002/ws", kind: undefined, label: "Root App" },
+					{ description: "app_two", detail: "ws://127.0.0.1:43003/ws", kind: undefined, label: path.basename(secondFolderDir) },
+					{ description: undefined, detail: undefined, kind: vs.QuickPickItemKind.Separator, label: "Already Attached" },
+					{ description: "Already attached in this window", detail: "ws://127.0.0.1:43004/ws", kind: undefined, label: "$(check) Fallback Session" },
+					{ description: "Already attached in this window", detail: undefined, kind: undefined, label: "$(check) ws://127.0.0.1:43005/ws" },
+				],
+			);
+
+			quickPick.hide();
+			assert.equal(await resultPromise, undefined);
+			assert.equal(quickPick.disposed, true);
+		});
 	});
 
 	it("dart.attach starts debugging with DebuggerType.Dart", async () => {
