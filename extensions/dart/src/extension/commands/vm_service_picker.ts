@@ -200,12 +200,16 @@ function createDiscoveredVmServiceItem(
 		.filter(notUndefined);
 
 	const matched = matchWorkspaceFolder(folderInfos, workingDirPath, workspaceRootPaths);
-	const rel = matched ? path.relative(matched.path, matched.targetPath) : undefined;
-	const locationLabel = matched
-		? !rel
-			? matched.folder.name
-			: folderInfos.length > 1 ? path.join(matched.folder.name, rel) : rel
-		: homeRelativePath(workspaceRootPaths[0] ?? workingDirPath);
+	let locationLabel: string | undefined;
+	if (matched) {
+		const rel = path.relative(matched.path, matched.targetPath);
+		if (!rel)
+			locationLabel = matched.folder.name;
+		else
+			locationLabel = folderInfos.length > 1 ? path.join(matched.folder.name, rel) : rel;
+	} else {
+		locationLabel = homeRelativePath(workspaceRootPaths[0] ?? workingDirPath);
+	}
 
 	const description = [nonEmpty(locationLabel), nonEmpty(info.ideName)].filter(notUndefined).join(" · ") || undefined;
 	const fallbackNamePath = workingDirPath ?? workspaceRootPaths[0];
