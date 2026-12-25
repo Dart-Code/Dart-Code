@@ -87,11 +87,11 @@ function stubWebviewApis() {
 	return { panels, providers };
 }
 
-function fakeView(rec: ReturnType<typeof createRecorder>): vs.WebviewView {
+function fakeView(rec: ReturnType<typeof createRecorder>, onDidDispose?: vs.Event<void>): vs.WebviewView {
 	return {
 		badge: undefined, description: undefined,
 		onDidChangeVisibility: new vs.EventEmitter<void>().event,
-		onDidDispose: new vs.EventEmitter<void>().event,
+		onDidDispose: onDidDispose ?? new vs.EventEmitter<void>().event,
 		show: () => undefined, title: undefined, viewType: "testView", visible: true, webview: rec.webview,
 	};
 }
@@ -724,5 +724,45 @@ describe("DevTools and Widget Preview webviews", () => {
 		side.showMessage("Flutter Widget Preview Unavailable", "Stopped", true);
 		await harness2.dispatchMessage({ data: rec2.postedMessages.at(-1), origin: "vscode-webview://host", source: null });
 		assert.equal(harness2.messageTitle.textContent, "Flutter Widget Preview Unavailable");
+	});
+
+	it("ignores superseded pendingUrls and aborts resolution when WebviewView is disposed", async () => {
+		const { providers } = stubWebviewApis();
+		assert.ok(privateApi.webViewsForTest);
+
+		const firstCompleter = new PromiseCompleter<{ authUrls: undefined; viewUrl: string } | undefined>();
+		const secondCompleter = new PromiseCompleter<{ authUrls: undefined; viewUrl: string } | undefined>();
+		const side = privateApi.webViewsForTest.createWidgetPreviewSidebarView(firstCompleter.promise);
+		defer("Dispose sidebar", () => side.dispose());
+		const provider = providers.get("sidebarWidgetPreview");
+		assert.ok(provider);
+
+		const rec = createRecorder();
+		const resolvePromise = provider.resolveWebviewView(fakeView(rec), { state: undefined }, fakeCancellationToken);
+
+		// Reject before replacing pendingUrls so the stale rejection wins Promise.race first.
+		firstCompleter.reject(new Error("stale failure"));
+		side.setPendingUrls(secondCompleter.promise);
+		secondCompleter.resolve({ authUrls: undefined, viewUrl: "http://127.0.0.1:9301/" });
+		await resolvePromise;
+
+		const harness = createHarness(rec.latestHtml, "widgetPreviewFrame");
+		await harness.triggerLoad();
+		assert.ok(harness.frame.src.startsWith("http://127.0.0.1:9301/?theme="));
+
+		// Disposing the WebviewView while awaiting pending URLs unblocks immediately without rendering HTML.
+		const neverResolves = new Promise<{ authUrls: undefined; viewUrl: string } | undefined>(() => undefined);
+		const disposeSide = privateApi.webViewsForTest.createWidgetPreviewSidebarView(neverResolves);
+		defer("Dispose second sidebar", () => disposeSide.dispose());
+		const disposeProvider = providers.get("sidebarWidgetPreview");
+		assert.ok(disposeProvider);
+
+		const disposeEmitter = new vs.EventEmitter<void>();
+		defer("Dispose view emitter", () => disposeEmitter.dispose());
+		const disposedRec = createRecorder();
+		const disposedResolvePromise = disposeProvider.resolveWebviewView(fakeView(disposedRec, disposeEmitter.event), { state: undefined }, fakeCancellationToken);
+		disposeEmitter.fire();
+		await disposedResolvePromise;
+		assert.equal(disposedRec.latestHtml, "");
 	});
 });

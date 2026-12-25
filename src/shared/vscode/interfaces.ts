@@ -323,6 +323,7 @@ export interface InternalExtensionApi {
 		createWidgetPreviewEmbeddedView(previewUrls: Promise<{ viewUrl: string; authUrls: string[] | undefined } | undefined>, pageTitle: string): IAmDisposable & { show(): void };
 		createWidgetPreviewSidebarView(previewUrls?: Promise<{ viewUrl: string; authUrls: string[] | undefined } | undefined>): IAmDisposable & {
 			show(): void;
+			setPendingUrls(previewUrls: Promise<{ viewUrl: string; authUrls: string[] | undefined } | undefined>): void;
 			setUrls(urls: { viewUrl: string; authUrls: string[] | undefined }): void;
 			showMessage(title: string, body: string, showRetry?: boolean): void;
 			readonly onDidRetry: Event<void>;
