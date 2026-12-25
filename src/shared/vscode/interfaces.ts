@@ -1,4 +1,4 @@
-import { BreakpointsChangeEvent, CancellationToken, DebugAdapterDescriptor, DebugAdapterTrackerFactory, DebugConfiguration, DebugConfigurationProvider, DebugSession, DebugSessionCustomEvent, DecorationOptions, Event, McpServerDefinitionProvider, OutputChannel, Progress, QuickPickItem, StatusBarItem, TestController, TestItem, TestRun, TestRunRequest, TextDocument, TextEditor, ThemeColor, TreeDataProvider, TreeItem, Uri } from "vscode";
+import { BreakpointsChangeEvent, CancellationToken, DebugAdapterDescriptor, DebugAdapterTrackerFactory, DebugConfiguration, DebugConfigurationProvider, DebugSession, DebugSessionCustomEvent, DecorationOptions, Event, McpServerDefinitionProvider, OutputChannel, Progress, QuickPickItem, StatusBarItem, TestController, TestItem, TestRun, TestRunProfile, TestRunRequest, TextDocument, TextEditor, ThemeColor, TreeDataProvider, TreeItem, Uri } from "vscode";
 import * as lsp from "../analysis/lsp/custom_protocol";
 import { Analyzer } from "../analyzer";
 import { DartCapabilities } from "../capabilities/dart";
@@ -256,10 +256,12 @@ export interface InternalExtensionApi {
 	showUserPrompts: () => Promise<void>;
 	testController: {
 		controller: TestController;
+		coverageProfile: TestRunProfile;
 		runTests(debug: boolean, includeCoverage: boolean, request: TestRunRequest, token: CancellationToken): Promise<void>;
 		registerTestRun(dartCodeDebugSessionID: string, run: TestRun, { wasStartedByTestRunner }: { wasStartedByTestRunner: boolean }): void;
 		appendOutputForSession(dartCodeDebugSessionID: string | undefined, message: string): void;
 		getLatestData(test: TestItem): TreeNode | undefined,
+		handleDebugSessionStart(e: DebugSession): void,
 		handleDebugSessionEnd(e: DebugSession): void,
 		coverageParser: CoverageParser,
 	} | undefined;
