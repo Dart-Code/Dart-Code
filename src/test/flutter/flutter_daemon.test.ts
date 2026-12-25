@@ -694,4 +694,82 @@ describe("flutter daemon", () => {
 		assert.equal(processKillStub.calledOnceWithExactly(91123), true);
 		assert.equal(procKillSpy.calledOnce, true);
 	});
+
+	describe("daemon message handler", () => {
+		async function sendDaemonNotification(event: string, params: Record<string, unknown>): Promise<void> {
+			await daemon.handleMessage(`${JSON.stringify([{ event, params }])}\n`);
+		}
+
+		it("routes daemon.log events to the flutter daemon output channel and only reveals it for known actionable errors", async () => {
+			const channel = privateApi.getOutputChannel("flutter daemon");
+			const appendLine = sb.spy(channel, "appendLine");
+			const show = sb.stub(channel, "show");
+
+			await sendDaemonNotification("daemon.log", { error: false, log: "Device scan complete" });
+			await sendDaemonNotification("daemon.log", { error: false, log: "Android emulator stderr ignored when not an error" });
+			await sendDaemonNotification("daemon.log", { error: true, log: "adb: device offline" });
+			await sendDaemonNotification("daemon.log", { error: true, log: "" });
+			assert.equal(show.called, false);
+
+			await sendDaemonNotification("daemon.log", { error: true, log: "Android emulator stderr: failed to start" });
+
+			assert.deepStrictEqual(
+				appendLine.getCalls().map((c) => c.args[0]),
+				[
+					"Device scan complete",
+					"Android emulator stderr ignored when not an error",
+					"[ERR] adb: device offline",
+					"",
+					"[ERR] Android emulator stderr: failed to start",
+				],
+			);
+			assert.equal(show.calledOnceWithExactly(true), true);
+		});
+
+		it("routes daemon.logMessage events with level prefixes and only reveals output for known actionable errors", async () => {
+			const channel = privateApi.getOutputChannel("flutter daemon");
+			const appendLine = sb.spy(channel, "appendLine");
+			const show = sb.stub(channel, "show");
+
+			await sendDaemonNotification("daemon.logMessage", { level: "info", message: "Daemon ready" });
+			await sendDaemonNotification("daemon.logMessage", { level: "warning", message: "Slow device response" });
+			await sendDaemonNotification("daemon.logMessage", { level: "error", message: "Transient tooling error" });
+			assert.equal(show.called, false);
+
+			await sendDaemonNotification("daemon.logMessage", { level: "error", message: "Emulator requires hardware acceleration" });
+			assert.equal(show.callCount, 1);
+
+			await sendDaemonNotification("daemon.logMessage", { level: "error", message: "Address these issues and try again." });
+
+			assert.deepStrictEqual(
+				appendLine.getCalls().map((c) => c.args[0]),
+				[
+					"Daemon ready",
+					"[WARN]Slow device response",
+					"[ERR] Transient tooling error",
+					"[ERR] Emulator requires hardware acceleration",
+					"[ERR] Address these issues and try again.",
+				],
+			);
+			assert.equal(show.callCount, 2);
+			assert.equal(show.alwaysCalledWithExactly(true), true);
+		});
+
+		it("displays daemon.showMessage notifications by level, formats titles, and warns on unexpected levels", async () => {
+			const showInfo = sb.stub(vs.window, "showInformationMessage").resolves(undefined);
+			const showWarning = sb.stub(vs.window, "showWarningMessage").resolves(undefined);
+			const showError = sb.stub(vs.window, "showErrorMessage").resolves(undefined);
+			const warnSpy = sb.spy(privateApi.logger, "warn");
+
+			await sendDaemonNotification("daemon.showMessage", { level: "info", title: "  Flutter update ", message: "Version 3.30 is available." });
+			await sendDaemonNotification("daemon.showMessage", { level: "warning", title: "Device warning. ", message: "Reconnect the cable." });
+			await sendDaemonNotification("daemon.showMessage", { level: "error", title: "Daemon failure", message: "Unable to connect." });
+			await sendDaemonNotification("daemon.showMessage", { level: "unexpected", title: "Ignored", message: "Unknown level." });
+
+			assert.equal(showInfo.calledOnceWithExactly("Flutter update. Version 3.30 is available."), true);
+			assert.equal(showWarning.calledOnceWithExactly("Device warning. Reconnect the cable."), true);
+			assert.equal(showError.calledOnceWithExactly("Daemon failure. Unable to connect."), true);
+			assert.equal(warnSpy.calledOnceWithExactly("Unexpected daemon.showMessage type: unexpected"), true);
+		});
+	});
 });
