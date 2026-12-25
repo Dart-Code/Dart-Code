@@ -141,6 +141,7 @@ export interface InternalExtensionApi {
 		allowAnalytics: boolean;
 		analyzerAdditionalArgs: string[];
 		analyzerPath: string | undefined;
+		analyzerSshHost: string | undefined;
 		analyzerVmAdditionalArgs: string[];
 		configChangeDebounceDelayMs: number;
 		customDartDapPath: string | undefined;

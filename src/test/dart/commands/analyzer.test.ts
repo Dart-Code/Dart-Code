@@ -1260,7 +1260,7 @@ describe("analyzer", () => {
 			assert.equal(busyAnalyzer.client.state, ls.State.Running);
 
 			await vs.commands.executeCommand("dart.restartAnalysisServer");
-			await waitForResult(() => privateApi.analyzer !== busyAnalyzer);
+			await waitForResult(() => !!privateApi.analyzer && privateApi.analyzer !== busyAnalyzer);
 			await privateApi.analyzer.onReady;
 
 			assert.equal(busyAnalyzer.isDisposed, true);

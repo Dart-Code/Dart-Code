@@ -279,7 +279,7 @@ describe("extension api", () => {
 		const initialAnalyzer = privateApi.analyzer;
 		await workspace.getConfiguration("dart").update("extensionLogFile", undefined, ConfigurationTarget.Global);
 		await workspace.getConfiguration("dart").update("analyzerLogFile", undefined, ConfigurationTarget.Global);
-		await waitForResult(() => privateApi.analyzer !== initialAnalyzer && !privateApi.analyzer.isDisposed);
+		await waitForResult(() => !!privateApi.analyzer && privateApi.analyzer !== initialAnalyzer && !privateApi.analyzer.isDisposed);
 	});
 
 	it("workspace.getOutline", async () => {
