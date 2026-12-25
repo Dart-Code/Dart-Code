@@ -1,7 +1,8 @@
 import { strict as assert } from "assert";
 import * as vs from "vscode";
 import { PromiseCompleter } from "../../../shared/utils";
-import { activate, defer, fakeCancellationToken, privateApi, sb, waitForResult } from "../../helpers";
+import { fsPath } from "../../../shared/utils/fs";
+import { activate, defer, fakeCancellationToken, flutterHelloWorldFolder, privateApi, sb, waitForResult } from "../../helpers";
 import { ChildProcessSpawnStub, FakeProcess } from "../../mocks/child_process_spawn_stub";
 
 describe("Flutter Widget Preview manager", () => {
@@ -10,7 +11,12 @@ describe("Flutter Widget Preview manager", () => {
 	/**
 	 * Stubs command registration and creates a `FlutterWidgetPreviewManager` for testing.
 	 */
-	function createManager(options: { location: "sidebar" | "beside"; behavior?: "startEagerly" | "startLazily" }) {
+	function createManager(options: {
+		location: "sidebar" | "beside";
+		behavior?: "startEagerly" | "startLazily";
+		dtdUri?: Promise<string | undefined>;
+		devtoolsServerUri?: Promise<string | undefined>;
+	}) {
 		const createWidgetPreviewManagerForTest = privateApi.createWidgetPreviewManagerForTest;
 		assert.ok(createWidgetPreviewManagerForTest, "Expected createWidgetPreviewManagerForTest to be defined");
 
@@ -24,8 +30,8 @@ describe("Flutter Widget Preview manager", () => {
 
 		const manager = createWidgetPreviewManagerForTest({
 			behavior: options.behavior ?? "startLazily",
-			devtoolsServerUri: Promise.resolve(undefined),
-			dtdUri: Promise.resolve(undefined),
+			devtoolsServerUri: options.devtoolsServerUri ?? Promise.resolve(undefined),
+			dtdUri: options.dtdUri ?? Promise.resolve(undefined),
 			location: options.location,
 		});
 		defer("Dispose Widget Preview manager", () => manager.dispose());
@@ -419,5 +425,121 @@ describe("Flutter Widget Preview manager", () => {
 
 		assert.equal(withProgress.called, false);
 		assert.ok(sidebar.html.includes("http://127.0.0.1:9123/"));
+	});
+
+	it("passes --dtd-url and --devtools-server-address flags and ignores non-JSON stdout", async () => {
+		const spawn = ChildProcessSpawnStub.flutterWidgetPreview({ manual: true });
+		const errorSpy = sb.spy(privateApi.logger, "error");
+		const { triggerShowPreview } = createManager({
+			devtoolsServerUri: Promise.resolve("http://127.0.0.1:9100/"),
+			dtdUri: Promise.resolve("ws://127.0.0.1:8123/dtd"),
+			location: "beside",
+		});
+
+		const showPromise = triggerShowPreview();
+		await waitForResult(() => spawn.processes.length === 1, "Expected Widget Preview server to spawn");
+
+		spawn.assertFlutterCalls([{
+			args: [
+				"widget-preview",
+				"start",
+				"--machine",
+				"--web-server",
+				"--dtd-url",
+				"ws://127.0.0.1:8123/dtd",
+				"--devtools-server-address",
+				"http://127.0.0.1:9100/",
+			],
+			cwd: fsPath(flutterHelloWorldFolder),
+		}]);
+
+		spawn.processes[0].stdout.emit("data", Buffer.from("Launching Flutter Widget Preview...\n"));
+		emitWidgetPreviewStarted(spawn.processes[0]);
+		await showPromise;
+
+		await waitForResult(() => findWidgetPreviewTabs().length === 1, "Expected Widget Preview tab to open");
+		assert.equal(errorSpy.called, false);
+	});
+
+	it("tracks and terminates the child PID reported by widget_preview.initializing on dispose", async () => {
+		const spawn = ChildProcessSpawnStub.flutterWidgetPreview({ manual: true });
+		const fakeChildPid = 999999;
+		const killStub = sb.stub(process, "kill").callThrough();
+		const fakePidKill = killStub.withArgs(fakeChildPid).returns(true);
+		const { manager, triggerShowPreview } = createManager({ location: "beside" });
+
+		const showPromise = triggerShowPreview();
+		await waitForResult(() => spawn.processes.length === 1, "Expected Widget Preview server to spawn");
+
+		spawn.processes[0].stdout.emit("data", Buffer.from(`${JSON.stringify([{ event: "widget_preview.initializing", params: {} }])}\n`));
+		spawn.processes[0].stdout.emit("data", Buffer.from(`${JSON.stringify([{ event: "widget_preview.initializing", params: { pid: fakeChildPid } }])}\n`));
+		emitWidgetPreviewStarted(spawn.processes[0]);
+		await showPromise;
+
+		manager.dispose();
+
+		assert.equal(fakePidKill.calledOnceWithExactly(fakeChildPid), true);
+	});
+
+	it("does not spawn the server if disposed before DTD and DevTools URIs resolve", async () => {
+		const spawn = ChildProcessSpawnStub.flutterWidgetPreview({ manual: true });
+		const createWebviewPanel = sb.spy(vs.window, "createWebviewPanel");
+		const showWarningMessage = sb.stub(vs.window, "showWarningMessage").resolves(undefined);
+		const errorSpy = sb.spy(privateApi.logger, "error");
+		const dtdUriCompleter = new PromiseCompleter<string | undefined>();
+		const devToolsUriCompleter = new PromiseCompleter<string | undefined>();
+		const { manager, triggerShowPreview } = createManager({
+			devtoolsServerUri: devToolsUriCompleter.promise,
+			dtdUri: dtdUriCompleter.promise,
+			location: "beside",
+		});
+
+		const showPromise = triggerShowPreview();
+		assert.equal(spawn.calls.length, 0);
+
+		manager.dispose();
+		dtdUriCompleter.resolve("ws://127.0.0.1:8123/dtd");
+		devToolsUriCompleter.resolve("http://127.0.0.1:9100/");
+		await showPromise;
+		// Flush the constructor's Promise.all().then(...) callback before checking spawn calls.
+		await Promise.all([dtdUriCompleter.promise, devToolsUriCompleter.promise]);
+		await Promise.resolve();
+		await Promise.resolve();
+
+		assert.equal(spawn.calls.length, 0);
+		assert.equal(createWebviewPanel.called, false);
+		assert.equal(showWarningMessage.called, false);
+		assert.equal(
+			errorSpy.getCalls().some((call) => String(call.args[0]).startsWith("Flutter Widget Preview:")),
+			false,
+		);
+	});
+
+	it("handles synchronous spawn errors without opening a blank tab and allows retrying", async () => {
+		ChildProcessSpawnStub.flutterWidgetPreview({ syncError: new Error("sync spawn failed") });
+		const createWebviewPanel = sb.spy(vs.window, "createWebviewPanel");
+		const showWarningMessage = sb.stub(vs.window, "showWarningMessage").resolves(undefined);
+		const errorSpy = sb.spy(privateApi.logger, "error");
+		const { triggerShowPreview } = createManager({ location: "beside" });
+
+		await triggerShowPreview();
+
+		assert.equal(createWebviewPanel.called, false);
+		assert.equal(findWidgetPreviewTabs().length, 0);
+		assert.equal(showWarningMessage.calledOnce, true);
+		assert.ok(String(showWarningMessage.firstCall.args[0]).includes("sync spawn failed"));
+		assert.equal(
+			errorSpy.getCalls().some((call) => String(call.args[0]).includes("Failed to spawn process!")),
+			true,
+		);
+
+		const retrySpawn = ChildProcessSpawnStub.flutterWidgetPreview({ manual: true });
+		const retryShow = triggerShowPreview();
+		await waitForResult(() => retrySpawn.processes.length === 1, "Expected Widget Preview server to respawn on retry");
+		emitWidgetPreviewStarted(retrySpawn.processes[0]);
+		await retryShow;
+
+		assert.equal(createWebviewPanel.callCount, 1);
+		await waitForResult(() => findWidgetPreviewTabs().length === 1, "Expected retried Widget Preview tab to open");
 	});
 });
