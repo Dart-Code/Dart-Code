@@ -2,12 +2,16 @@ import { strict as assert } from "assert";
 import * as fs from "fs";
 import * as path from "path";
 import { inspect } from "util";
-import { debug, Uri, workspace } from "vscode";
+import { debug, DebugConfiguration, DebugSession, EventEmitter, FileSystemWatcher, Uri, workspace } from "vscode";
+import * as sinon from "sinon";
 import * as ws from "ws";
-import { autoLaunchFilename, isWin } from "../../../shared/constants";
+import { autoLaunchFilename, isWin, thirtySecondsInMs } from "../../../shared/constants";
+import * as f from "../../../shared/flutter/daemon_interfaces";
+import { PromiseCompleter } from "../../../shared/utils";
 import { fsPath } from "../../../shared/utils/fs";
 import { waitFor } from "../../../shared/utils/promises";
 import { AutoLaunch } from "../../../shared/vscode/autolaunch";
+import { FlutterDeviceManager } from "../../../shared/vscode/device_manager";
 import { defer, delay, getRandomTempFolder, helloWorldMainFile, logger, sb, tryDelete } from "../../helpers";
 
 /// Use a unique named config folder so we don't trigger the built-in AutoLaunch for the main extension that's running.
@@ -16,6 +20,26 @@ const testDebounceDelayMs = 500; // Shorter debounce to use for faster tests.
 const debounceOffset = 50; // Time to wait in addition to the debounce time.
 
 describe("debug autolaunch", () => {
+	// Restore stubbed activeDebugSession and fake timers before the root afterEach
+	// waits for active debug sessions to end (which runs before defer() callbacks).
+	const beforeRootAfterEach: Array<() => void> = [];
+	afterEach(() => {
+		while (beforeRootAfterEach.length)
+			beforeRootAfterEach.pop()?.();
+	});
+
+	function useFakeTimersForTest() {
+		const clock = sb.useFakeTimers({ shouldClearNativeTimers: true, toFake: ["setTimeout", "clearTimeout"] });
+		beforeRootAfterEach.push(() => clock.restore());
+		return clock;
+	}
+
+	function stubActiveDebugSession(session: DebugSession) {
+		const stub = sb.stub(debug, "activeDebugSession").value(session);
+		beforeRootAfterEach.push(() => stub.restore());
+		return stub;
+	}
+
 	for (const alreadyExists of [true, false]) {
 
 		const groupName = alreadyExists ? "with existing file" : "with file created later";
@@ -119,6 +143,8 @@ describe("debug autolaunch", () => {
 
 		afterEach(async () => {
 			if (mockServer) {
+				for (const client of mockServer.clients)
+					client.terminate();
 				await new Promise<void>((resolve) => {
 					mockServer!.close(() => resolve());
 				});
@@ -183,6 +209,238 @@ describe("debug autolaunch", () => {
 			await waitFor(() => startDebugSession.called);
 			assertCalledOnceWith(startDebugSession, wf, launchConfig);
 		});
+
+		it("should abort launching if disposed while connecting to an available VM Service", async () => {
+			const { wf, startDebugSession } = createTestEnvironment();
+			const vmServiceUri = `ws://localhost:${serverPort}`;
+			const launchConfig = createLaunchConfig("VM Service Dispose On Connect Test", vmServiceUri, 5000);
+			const infoSpy = sb.spy(logger, "info");
+
+			await startMockServer();
+			const autoLaunch = createAutoLaunch();
+			const startPromise = autoLaunch.startDebugSession(wf, launchConfig);
+			void autoLaunch.dispose();
+			await startPromise;
+
+			assert.ok(infoSpy.getCalls().some((call) => String(call.args[0]).includes("Successfully connected to VM Service but we have disposed, so aborting!")));
+			assert.equal(startDebugSession.called, false);
+		});
+
+		it("should abort promptly if disposed after a failed VM Service connection attempt", async () => {
+			const { wf, startDebugSession } = createTestEnvironment();
+			const vmServiceUri = `ws://localhost:${serverPort}`;
+			const launchConfig = createLaunchConfig("VM Service Dispose On Failure Test", vmServiceUri, 5000);
+			const warnSpy = sb.spy(logger, "warn");
+
+			const autoLaunch = createAutoLaunch();
+			const startPromise = autoLaunch.startDebugSession(wf, launchConfig);
+			void autoLaunch.dispose();
+			await startPromise;
+
+			assert.equal(warnSpy.getCalls().some((call) => String(call.args[0]).includes("Failed to connect to VM Service")), false);
+			assert.equal(startDebugSession.called, false);
+		});
+	});
+
+	describe("configuration validation and malformed JSON", () => {
+		it("ignores invalid configurations with warnings and launches the valid one", async () => {
+			const { wf, filePath, startDebugSession } = createTestEnvironment();
+			const warnSpy = sb.spy(logger, "warn");
+			const validConfig = createLaunchConfig("Valid Config");
+			const configurations = [
+				{ program: fsPath(helloWorldMainFile), request: "launch", type: "dart" },
+				{ name: "Node Config", request: "launch", type: "node" },
+				{ name: "Invalid Request", request: "invalid", type: "dart" },
+				validConfig,
+			];
+
+			await fs.promises.writeFile(filePath, JSON.stringify({ configurations }), { flush: true });
+			createAutoLaunch(undefined, 1);
+
+			await waitFor(() => startDebugSession.called);
+			assertCalledOnceWith(startDebugSession, wf, validConfig);
+			const warnings = warnSpy.getCalls().map((call) => String(call.args[0]));
+			assert.ok(warnings.some((w) => w.includes("Ignoring configuration without name")));
+			assert.ok(warnings.some((w) => w.includes("Ignoring non-dart configuration")));
+			assert.ok(warnings.some((w) => w.includes("Ignoring configuration with invalid request (invalid)")));
+		});
+
+		it("logs a warning and does not launch when autolaunch JSON is malformed", async () => {
+			const { filePath, startDebugSession } = createTestEnvironment();
+			const warnSpy = sb.spy(logger, "warn");
+
+			await fs.promises.writeFile(filePath, "{ invalid json", { flush: true });
+			createAutoLaunch(undefined, 1);
+
+			await waitFor(() => warnSpy.getCalls().some((call) => String(call.args[0]).includes("Failed to process autolaunch file")));
+			assert.equal(startDebugSession.called, false);
+		});
+	});
+
+	describe("active debug session gating and URI filtering", () => {
+		it("does not launch on startup or watcher events while a debug session is active", async () => {
+			const { filePath, startDebugSession } = createTestEnvironment();
+			const watcher = stubFileSystemWatcher();
+			const clock = useFakeTimersForTest();
+			stubActiveDebugSession(createFakeDebugSession());
+
+			await writeAutoLaunch(filePath, createLaunchConfig("Active Session Test"));
+			createAutoLaunch(undefined, 1);
+			watcher.onDidCreateEmitter.fire(Uri.file(filePath));
+			watcher.onDidChangeEmitter.fire(Uri.file(filePath));
+			await clock.tickAsync(50);
+
+			assert.equal(startDebugSession.called, false);
+		});
+
+		it("ignores non-file URIs and still processes subsequent file URIs", async () => {
+			const emptyFolder = getRandomTempFolder();
+			defer(`delete ${emptyFolder}`, () => tryDelete(emptyFolder));
+			const { wf, filePath, startDebugSession } = createTestEnvironment();
+			const launchConfig = createLaunchConfig("Valid File URI Test");
+			const watcher = stubFileSystemWatcher();
+			const warnSpy = sb.spy(logger, "warn");
+			const launchStarted = new PromiseCompleter<void>();
+			startDebugSession.callsFake(() => {
+				launchStarted.resolve();
+				return Promise.resolve(true);
+			});
+			const clock = useFakeTimersForTest();
+
+			await writeAutoLaunch(filePath, launchConfig);
+			createAutoLaunch(emptyFolder, 1);
+			watcher.onDidChangeEmitter.fire(Uri.parse("untitled:/autolaunch.json"));
+			await clock.tickAsync(10);
+
+			assert.equal(startDebugSession.called, false);
+			assert.equal(warnSpy.called, false);
+
+			watcher.onDidChangeEmitter.fire(Uri.file(filePath));
+			await clock.tickAsync(10);
+			await launchStarted.promise;
+
+			assertCalledOnceWith(startDebugSession, wf, launchConfig);
+		});
+
+		it("aborts launching if a debug session becomes active while waiting for a device", async () => {
+			const { wf, startDebugSession } = createTestEnvironment();
+			const completer = new PromiseCompleter<f.Device | undefined>();
+			const fakeDevice = createFakeDevice("my-device");
+			const deviceManager = createStubDeviceManager({
+				findBestDevice: sb.stub().returns(fakeDevice),
+				waitForBestDevice: sb.stub().returns(completer.promise),
+			});
+			const autoLaunch = createAutoLaunch(undefined, 1, deviceManager);
+			const launchConfig: DebugConfiguration = { ...createLaunchConfig("Active Mid-Wait Test"), deviceId: "my-device" };
+
+			const startPromise = autoLaunch.startDebugSession(wf, launchConfig);
+			stubActiveDebugSession(createFakeDebugSession());
+			completer.resolve(fakeDevice);
+			await startPromise;
+
+			assert.ok(deviceManager.findBestDevice.calledOnceWithExactly("my-device"));
+			assert.equal(startDebugSession.called, false);
+		});
+	});
+
+	describe("device waiting", () => {
+		it("waits for the requested device and launches when found", async () => {
+			const { wf, startDebugSession } = createTestEnvironment();
+			const fakeDevice = createFakeDevice("my-device");
+			const deviceManager = createStubDeviceManager({
+				findBestDevice: sb.stub().returns(fakeDevice),
+				waitForBestDevice: sb.stub().resolves(fakeDevice),
+			});
+			const autoLaunch = createAutoLaunch(undefined, 1, deviceManager);
+			const launchConfig: DebugConfiguration = { ...createLaunchConfig("Device Found Test"), deviceId: "my-device" };
+
+			await autoLaunch.startDebugSession(wf, launchConfig);
+
+			assert.ok(deviceManager.waitForBestDevice.calledOnceWithExactly("my-device", thirtySecondsInMs));
+			assert.ok(deviceManager.findBestDevice.calledOnceWithExactly("my-device"));
+			assertCalledOnceWith(startDebugSession, wf, launchConfig);
+		});
+
+		it("logs a warning and does not launch when the requested device is not found", async () => {
+			const { wf, startDebugSession } = createTestEnvironment();
+			const warnSpy = sb.spy(logger, "warn");
+			const deviceManager = createStubDeviceManager({
+				findBestDevice: sb.stub().returns(undefined),
+				waitForBestDevice: sb.stub().resolves(undefined),
+			});
+			const autoLaunch = createAutoLaunch(undefined, 1, deviceManager);
+			const launchConfig: DebugConfiguration = { ...createLaunchConfig("Device Missing Test"), deviceId: "missing-device" };
+
+			await autoLaunch.startDebugSession(wf, launchConfig);
+
+			assert.ok(deviceManager.waitForBestDevice.calledOnceWithExactly("missing-device", thirtySecondsInMs));
+			assert.ok(deviceManager.findBestDevice.calledOnceWithExactly("missing-device"));
+			assert.ok(warnSpy.getCalls().some((call) => String(call.args[0]).includes("Failed to autolaunch because device missing-device was not found")));
+			assert.equal(startDebugSession.called, false);
+		});
+
+		it("aborts without checking findBestDevice or launching if disposed while waiting for a device", async () => {
+			const { wf, startDebugSession } = createTestEnvironment();
+			const completer = new PromiseCompleter<f.Device | undefined>();
+			const deviceManager = createStubDeviceManager({
+				findBestDevice: sb.stub().returns(createFakeDevice("my-device")),
+				waitForBestDevice: sb.stub().returns(completer.promise),
+			});
+			const autoLaunch = createAutoLaunch(undefined, 1, deviceManager);
+			const launchConfig: DebugConfiguration = { ...createLaunchConfig("Device Disposed Test"), deviceId: "my-device" };
+
+			const startPromise = autoLaunch.startDebugSession(wf, launchConfig);
+			void autoLaunch.dispose();
+			completer.resolve(createFakeDevice("my-device"));
+			await startPromise;
+
+			assert.equal(deviceManager.findBestDevice.called, false);
+			assert.equal(startDebugSession.called, false);
+		});
+	});
+
+	describe("disposal and error handling", () => {
+		it("returns immediately from startDebugSession when already disposed", async () => {
+			const { wf, startDebugSession } = createTestEnvironment();
+			const deviceManager = createStubDeviceManager({
+				findBestDevice: sb.stub().returns(undefined),
+				waitForBestDevice: sb.stub().resolves(undefined),
+			});
+			const autoLaunch = createAutoLaunch(undefined, 1, deviceManager);
+			void autoLaunch.dispose();
+
+			await autoLaunch.startDebugSession(wf, { ...createLaunchConfig("Already Disposed Test"), deviceId: "my-device" });
+
+			assert.equal(deviceManager.waitForBestDevice.called, false);
+			assert.equal(startDebugSession.called, false);
+		});
+
+		it("logs a warning without throwing when debug.startDebugging rejects", async () => {
+			const { wf, startDebugSession } = createTestEnvironment();
+			startDebugSession.rejects(new Error("Launch failed"));
+			const warnSpy = sb.spy(logger, "warn");
+			const autoLaunch = createAutoLaunch();
+
+			await autoLaunch.startDebugSession(wf, createLaunchConfig("Start Debugging Rejects Test"));
+
+			assert.ok(warnSpy.getCalls().some((call) => {
+				const message = String(call.args[0]);
+				return message.includes("Failed to start debugging session from autolaunch file") && message.includes("Launch failed");
+			}));
+		});
+
+		it("clears pending debounce timers on dispose", async () => {
+			const { filePath, startDebugSession } = createTestEnvironment();
+			stubFileSystemWatcher();
+			const clock = useFakeTimersForTest();
+
+			await writeAutoLaunch(filePath, createLaunchConfig("Clear Timer On Dispose Test"));
+			const autoLaunch = createAutoLaunch(undefined, 500);
+			void autoLaunch.dispose();
+			await clock.tickAsync(1000);
+
+			assert.equal(startDebugSession.called, false);
+		});
 	});
 });
 
@@ -241,9 +499,74 @@ async function writeAutoLaunch(filePath: string, launchConfig?: Record<string, u
 	await fs.promises.writeFile(filePath, JSON.stringify(launchConfigs), { flush: true });
 }
 
-function createAutoLaunch(overridePath?: string) {
-	const autoLaunch = new AutoLaunch(overridePath ?? testDartCodeConfigFolder, logger, undefined, testDebounceDelayMs);
+function createAutoLaunch(
+	overridePath?: string,
+	debounceDelayMs = testDebounceDelayMs,
+	deviceManager?: Pick<FlutterDeviceManager, "waitForBestDevice" | "findBestDevice">,
+): AutoLaunch {
+	const autoLaunch = new AutoLaunch(overridePath ?? testDartCodeConfigFolder, logger, deviceManager, debounceDelayMs);
 	defer("dispose AutoLaunch", () => autoLaunch.dispose());
+	return autoLaunch;
+}
+
+function stubFileSystemWatcher() {
+	const onDidCreateEmitter = new EventEmitter<Uri>();
+	const onDidChangeEmitter = new EventEmitter<Uri>();
+	const onDidDeleteEmitter = new EventEmitter<Uri>();
+	defer("dispose watcher emitters", () => {
+		onDidCreateEmitter.dispose();
+		onDidChangeEmitter.dispose();
+		onDidDeleteEmitter.dispose();
+	});
+
+	const watcher: FileSystemWatcher = {
+		dispose: () => undefined,
+		ignoreCreateEvents: false,
+		ignoreChangeEvents: false,
+		ignoreDeleteEvents: true,
+		onDidChange: onDidChangeEmitter.event,
+		onDidCreate: onDidCreateEmitter.event,
+		onDidDelete: onDidDeleteEmitter.event,
+	};
+	sb.stub(workspace, "createFileSystemWatcher").returns(watcher);
+
+	return { onDidChangeEmitter, onDidCreateEmitter, onDidDeleteEmitter };
+}
+
+function createFakeDebugSession(): DebugSession {
+	return {
+		configuration: { name: "Fake", request: "launch", type: "dart" },
+		customRequest: () => Promise.resolve(undefined),
+		getDebugProtocolBreakpoint: () => Promise.resolve(undefined),
+		id: "fake-session",
+		name: "Fake",
+		type: "dart",
+		workspaceFolder: undefined,
+	};
+}
+
+function createFakeDevice(id: string): f.Device {
+	return {
+		category: "mobile",
+		emulator: false,
+		emulatorId: undefined,
+		ephemeral: true,
+		id,
+		name: `Device ${id}`,
+		platform: "android-arm64",
+		platformType: "android",
+		type: "device",
+	};
+}
+
+function createStubDeviceManager(stubs: {
+	waitForBestDevice: sinon.SinonStub;
+	findBestDevice: sinon.SinonStub;
+}): {
+	waitForBestDevice: sinon.SinonStub;
+	findBestDevice: sinon.SinonStub;
+} {
+	return stubs;
 }
 
 async function triggerAutoLaunch(filePath: string, launchConfig?: Record<string, unknown>, overridePath?: string) {
