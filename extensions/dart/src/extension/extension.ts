@@ -479,7 +479,7 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 		const firstFlutterProject = workspaceContext.firstFlutterProject;
 		if (firstFlutterProject) {
 			const flutterProjectOrWorkspace = getPubWorkspaceFolderOrPackageFolderPath(firstFlutterProject);
-			context.subscriptions.push(new FlutterWidgetPreviewManager(logger, flutterSdk, dartToolingDaemon?.dtdUri, devTools?.devtoolsUrl, flutterProjectOrWorkspace, config.flutterWidgetPreviewLocation, flutterWidgetPreviewBehavior));
+			context.subscriptions.push(new FlutterWidgetPreviewManager(logger, flutterSdk, dartToolingDaemon?.dtdUri, () => workspaceContext.config.startDevToolsServerEagerly ? devTools?.devtoolsUrl : undefined, flutterProjectOrWorkspace, config.flutterWidgetPreviewLocation, flutterWidgetPreviewBehavior));
 		}
 	}
 
@@ -810,7 +810,7 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 						logger,
 						flutterSdkPath,
 						options.dtdUri ?? dartToolingDaemon?.dtdUri,
-						options.devtoolsServerUri ?? devTools?.devtoolsUrl,
+						options.getDevToolsServerUri ?? (() => options.devtoolsServerUri ?? (workspaceContext.config.startDevToolsServerEagerly ? devTools?.devtoolsUrl : undefined)),
 						options.tempWorkingDirectory ?? defaultWorkingDir,
 						options.location,
 						options.behavior,
