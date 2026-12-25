@@ -1,7 +1,8 @@
 import { strict as assert } from "assert";
 import * as vs from "vscode";
+import { Outline } from "../../../shared/analysis/lsp/custom_protocol";
 import { disposeAll } from "../../../shared/utils";
-import { activate, addLaunchConfigsForTest, extApi, getCodeLens, getPackages, helloWorldFolder, helloWorldTestFolder, helloWorldTestMainFile, openFile, positionOf, privateApi, waitForResult } from "../../helpers";
+import { activate, addLaunchConfigsForTest, extApi, getCodeLens, getExpectedOutline, getPackages, helloWorldFolder, helloWorldTestFolder, helloWorldTestMainFile, openFile, positionOf, privateApi, sb, waitForResult } from "../../helpers";
 
 describe("test_code_lens", () => {
 	before("get packages", () => getPackages());
@@ -252,5 +253,36 @@ describe("test_code_lens", () => {
 				disposable.dispose();
 			}
 		});
+	});
+
+	it("waits for updated outline instead of returning stale out-of-range CodeLenses after EOF deletion", async () => {
+		const editor = await openFile(helloWorldTestMainFile);
+		const freshOutline = await getExpectedOutline(editor.document);
+
+		const staleOutline = JSON.parse(JSON.stringify(freshOutline)) as Outline;
+		const deletedLine = editor.document.lineCount + 1;
+		staleOutline.range.end.line = deletedLine + 2;
+		staleOutline.range.end.character = 1;
+		const mainNode = staleOutline.children?.find((c) => c.element.name === "main");
+		assert.ok(mainNode?.children);
+		mainNode.children.push({
+			children: undefined,
+			codeRange: { start: { line: deletedLine, character: 2 }, end: { line: deletedLine + 1, character: 4 } },
+			element: {
+				kind: "UNIT_TEST_TEST",
+				name: "deleted test",
+				range: { start: { line: deletedLine, character: 2 }, end: { line: deletedLine, character: 10 } },
+			},
+			range: { start: { line: deletedLine, character: 2 }, end: { line: deletedLine + 1, character: 4 } },
+		});
+
+		const waitSpy = sb.spy(privateApi.fileTracker, "waitForOutlineWithLength");
+		let staleReads = 0;
+		sb.stub(privateApi.fileTracker, "getOutlineFor").callsFake(() => (!waitSpy.called || ++staleReads <= 2 ? staleOutline : freshOutline));
+
+		const fileCodeLens = await getCodeLens(editor.document);
+		assert.ok(staleReads >= 3, `Expected stale outlines to be rejected before returning CodeLenses (staleReads=${staleReads})`);
+		assert.ok(fileCodeLens.length > 0);
+		assert.ok(fileCodeLens.every((cl) => cl.range.start.line < editor.document.lineCount), "Returned out-of-range CodeLenses past EOF");
 	});
 });
