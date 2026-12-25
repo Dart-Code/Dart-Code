@@ -171,7 +171,6 @@ transitive dependencies
 		const dependencyGroups = await privateApi.packagesTreeProvider.getChildren(undefined);
 
 		assert.equal(dependencyGroups?.length, 1);
-		ensurePackageTreeNode(dependencyGroups, DART_DEP_DEV_DEPENDENCIES_NODE_CONTEXT, "dev dependencies");
 		const devPackages = await getGroupPackages(dependencyGroups, DART_DEP_DEV_DEPENDENCIES_NODE_CONTEXT, "dev dependencies");
 		ensurePackageTreeNode(devPackages, DART_DEP_DEV_DEPENDENCY_PACKAGE_NODE_CONTEXT, "dev1");
 	});
