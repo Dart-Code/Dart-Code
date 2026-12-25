@@ -20,6 +20,7 @@ describe("test coordinator", () => {
 		owningDebugSessions: Record<string, string | undefined>;
 		debugSessionLookups: Record<string, unknown>;
 		suiteOutlineVisitors: Record<string, unknown>;
+		groupRawNames: Record<string, unknown>;
 		phantomGroupParents: Record<string, unknown>;
 	};
 
@@ -96,6 +97,7 @@ hello_world
 			coordinator.handleDebugSessionCustomEvent(debugSessionID, sessionID, "dart.testNotification", evt);
 
 		assert.ok(sessionID in maps.debugSessionLookups);
+		assert.ok(sessionID in maps.groupRawNames);
 		assert.ok(sessionID in maps.phantomGroupParents);
 		assert.ok(deletedSuitePath in maps.suiteOutlineVisitors);
 		assert.ok(dirDeletedSuitePath in maps.suiteOutlineVisitors);
@@ -119,6 +121,7 @@ hello_world
 		assert.deepStrictEqual(Object.keys(maps.owningDebugSessions), []);
 		assert.deepStrictEqual(Object.keys(maps.suiteOutlineVisitors), []);
 		assert.deepStrictEqual(Object.keys(maps.debugSessionLookups), []);
+		assert.deepStrictEqual(Object.keys(maps.groupRawNames), []);
 		assert.deepStrictEqual(Object.keys(maps.phantomGroupParents), []);
 
 		// Ended session's cwd must no longer be used for normalization.
@@ -145,6 +148,7 @@ hello_world
 		assert.deepStrictEqual(Object.keys(maps.owningDebugSessions), []);
 		assert.deepStrictEqual(Object.keys(maps.suiteOutlineVisitors), []);
 		assert.deepStrictEqual(Object.keys(maps.debugSessionLookups), []);
+		assert.deepStrictEqual(Object.keys(maps.groupRawNames), []);
 		assert.deepStrictEqual(Object.keys(maps.phantomGroupParents), []);
 	});
 
@@ -172,9 +176,11 @@ hello_world
 			type: "group",
 		});
 		assert.ok(untaggedKey in maps.debugSessionLookups);
+		assert.ok(untaggedKey in maps.groupRawNames);
 		assert.ok(untaggedKey in maps.phantomGroupParents);
 		coordinator.handleDebugSessionEnd("dbg-untagged", undefined);
 		assert.equal(untaggedKey in maps.debugSessionLookups, false);
+		assert.equal(untaggedKey in maps.groupRawNames, false);
 		assert.equal(untaggedKey in maps.phantomGroupParents, false);
 		assert.equal(untaggedSuitePath in maps.owningDebugSessions, false);
 		assert.equal(untaggedSuitePath in maps.suiteOutlineVisitors, false);
@@ -208,6 +214,7 @@ hello_world
 		assert.deepStrictEqual(Object.keys(maps.owningDebugSessions), []);
 		assert.deepStrictEqual(Object.keys(maps.suiteOutlineVisitors), []);
 		assert.deepStrictEqual(Object.keys(maps.debugSessionLookups), []);
+		assert.deepStrictEqual(Object.keys(maps.groupRawNames), []);
 		assert.deepStrictEqual(Object.keys(maps.phantomGroupParents), []);
 	});
 
@@ -1191,5 +1198,183 @@ hello_world
 		const groupNode = suiteData.getMyGroup(sessionID, 10)!;
 		assert.equal(groupNode.path, suitePath);
 		assert.deepStrictEqual(groupNode.range?.start, { line: 11, character: 2 });
+	});
+
+	it("skips top-level and nested unnamed phantom groups via multi-hop resolution while keeping (setUpAll) file attribution", async () => {
+		await openFile(helloWorldRenameTestFile);
+		await setTestContent(`
+import "package:test/test.dart";
+
+void main() {
+  group("", () {
+    group("", () {
+      test("top unnamed test", () {});
+    });
+  });
+  group("named outer", () {
+    group("", () {
+      group("", () {
+        test("inner test", () {});
+      });
+    });
+  });
+}
+		`.trim());
+
+		await getExpectedOutline();
+		privateApi.testDiscoverer.forceUpdate(helloWorldRenameTestFile);
+
+		const suitePath = fsPath(helloWorldRenameTestFile);
+		const utilsPath = path.join(fsPath(helloWorldTestFolder), "utils.dart");
+		const suiteUri = vs.Uri.file(suitePath).toString();
+		const utilsUri = vs.Uri.file(utilsPath).toString();
+		const coordinator = privateApi.testCoordinator;
+		const sessionID = "session-nested-phantom";
+		const debugSessionID = "dbg-nested-phantom";
+		defer("End test coordinator session", () => {
+			coordinator.handleDebugSessionEnd(debugSessionID, sessionID);
+			privateApi.testController?.handleDebugSessionEnd({ configuration: { dartCodeDebugSessionID: sessionID } } as unknown as vs.DebugSession);
+		});
+
+		const makeTestStart = (id: number, name: string, groupIDs: number[], line: number, column: number, url = suiteUri, rootLine = line, rootColumn = column) => ({
+			test: {
+				column,
+				groupIDs,
+				id,
+				line,
+				name,
+				root_column: rootColumn, // eslint-disable-line camelcase
+				root_line: rootLine, // eslint-disable-line camelcase
+				root_url: suiteUri, // eslint-disable-line camelcase
+				suiteID: 0,
+				url,
+			},
+			time: id,
+			type: "testStart",
+		});
+
+		coordinator.handleDebugSessionStart(debugSessionID, sessionID, fsPath(helloWorldFolder));
+		for (const evt of [
+			{ suite: { id: 0, path: suitePath, platform: "vm" }, time: 0, type: "suite" },
+			// Implicit root group.
+			{ group: { id: 2, name: "", parentID: undefined, suiteID: 0, testCount: 2 }, time: 1, type: "group" },
+			// Top-level group("", ...).
+			{ group: { column: 3, id: 4, line: 4, name: "", parentID: 2, suiteID: 0, testCount: 1, url: suiteUri }, time: 2, type: "group" },
+			// Nested group("", ...) inside top-level group("", ...) arrives as " ".
+			{ group: { column: 5, id: 5, line: 5, name: " ", parentID: 4, suiteID: 0, testCount: 1, url: suiteUri }, time: 3, type: "group" },
+			makeTestStart(6, "  top unnamed test", [2, 4, 5], 6, 7),
+			{ hidden: false, result: "success", skipped: false, testID: 6, time: 5, type: "testDone" },
+			// Named group containing two nested unnamed groups.
+			{ group: { column: 3, id: 7, line: 9, name: "named outer", parentID: 2, suiteID: 0, testCount: 1, url: suiteUri }, time: 6, type: "group" },
+			{ group: { column: 5, id: 8, line: 10, name: "named outer ", parentID: 7, suiteID: 0, testCount: 1, url: suiteUri }, time: 7, type: "group" },
+			{ group: { column: 7, id: 9, line: 11, name: "named outer  ", parentID: 8, suiteID: 0, testCount: 1, url: suiteUri }, time: 8, type: "group" },
+			makeTestStart(10, "named outer   (setUpAll)", [2, 7, 8, 9], 4, 3, utilsUri, 10, 5),
+			{ hidden: true, result: "success", skipped: false, testID: 10, time: 10, type: "testDone" },
+			makeTestStart(11, "named outer   inner test", [2, 7, 8, 9], 10, 3, utilsUri, 12, 9),
+			{ hidden: false, result: "success", skipped: false, testID: 11, time: 12, type: "testDone" },
+		])
+			coordinator.handleDebugSessionCustomEvent(debugSessionID, sessionID, "dart.testNotification", evt);
+
+		coordinator.handleDebugSessionEnd(debugSessionID, sessionID);
+		privateApi.testController?.handleDebugSessionEnd({ configuration: { dartCodeDebugSessionID: sessionID } } as unknown as vs.DebugSession);
+
+		const suiteItem = findSuiteNode(suitePath);
+		const outerItem = suiteItem.children.get(`GROUP:${suitePath}:named outer`)!;
+		const setUpAllItem = outerItem.children.get(`TEST:${suitePath}:named outer   (setUpAll)`)!;
+		const innerItem = outerItem.children.get(`TEST:${suitePath}:named outer   inner test`)!;
+
+		assert.ok(setUpAllItem, "Expected (setUpAll) under named outer");
+		assert.equal(setUpAllItem.label, "(setUpAll)");
+		assert.equal(fsPath(setUpAllItem.uri!), utilsPath);
+		assert.equal(setUpAllItem.tags.some((tag) => tag.id === "DartRunnableTest"), false);
+
+		assert.ok(innerItem, "Expected inner test under named outer");
+		assert.equal(innerItem.label, "inner test");
+		assert.equal(fsPath(innerItem.uri!), suitePath);
+		assert.equal(innerItem.tags.some((tag) => tag.id === "DartRunnableTest"), true);
+
+		checkTreeNodeResults(makeTestTextTree({ uriFilter: helloWorldRenameTestFile }).join("\n"), `
+hello_world
+    test/rename_test.dart [2/2 passed] Passed
+        top unnamed test Passed
+        named outer [1/1 passed] Passed
+            (setUpAll) Passed (utils.dart)
+            inner test Passed
+		`);
+	});
+
+	it("resolves real and phantom group IDs when group ID is 0 and guards against phantom parent cycles", () => {
+		const warnings: unknown[] = [];
+		const warnLogger: Logger = {
+			error: (e: unknown) => assert.fail(`Unexpected error logged: ${String(e)}`),
+			info: () => { },
+			warn: (message: unknown) => { warnings.push(message); },
+		};
+		const model = new TestModel(warnLogger, privateApi.workspaceContext, { dynamicTestTracking: false, showSkippedTests: true }, () => [], () => undefined);
+		const coordinator = new TestSessionCoordinator(warnLogger, model, { getOutlineFor: () => undefined });
+		defer("Dispose test coordinator", () => coordinator.dispose());
+
+		const sessionID = "session-zero-ids";
+		const debugSessionID = "dbg-zero-ids";
+		const suitePath = path.join(fsPath(helloWorldTestFolder), "zero_group_id_test.dart");
+		const utilsPath = path.join(fsPath(helloWorldTestFolder), "utils.dart");
+		const suiteUri = vs.Uri.file(suitePath).toString();
+		const utilsUri = vs.Uri.file(utilsPath).toString();
+		const makeTestStart = (id: number, name: string, groupIDs: number[], line: number, column: number, url = suiteUri) => ({
+			test: {
+				column,
+				groupIDs,
+				id,
+				line,
+				name,
+				root_column: column, // eslint-disable-line camelcase
+				root_line: line, // eslint-disable-line camelcase
+				root_url: suiteUri, // eslint-disable-line camelcase
+				suiteID: 0,
+				url,
+			},
+			time: id,
+			type: "testStart",
+		});
+		coordinator.handleDebugSessionStart(debugSessionID, sessionID, fsPath(helloWorldFolder));
+
+		for (const evt of [
+			{ suite: { id: 0, path: suitePath, platform: "vm" }, time: 0, type: "suite" },
+			// Real group with ID 0.
+			{ group: { column: 3, id: 0, line: 4, name: "zero group", parentID: undefined, suiteID: 0, testCount: 1, url: suiteUri }, time: 1, type: "group" },
+			makeTestStart(1, "zero group (setUpAll)", [0], 4, 3, utilsUri),
+			{ hidden: true, result: "success", skipped: false, testID: 1, time: 3, type: "testDone" },
+			makeTestStart(2, "zero group test 1", [0], 5, 5),
+			{ hidden: false, result: "success", skipped: false, testID: 2, time: 5, type: "testDone" },
+			// Named group with a phantom child whose ID is 0.
+			{ group: { column: 3, id: 10, line: 8, name: "outer", parentID: undefined, suiteID: 0, testCount: 1, url: suiteUri }, time: 6, type: "group" },
+			{ group: { column: 5, id: 0, line: 9, name: "", parentID: 10, suiteID: 0, testCount: 1, url: suiteUri }, time: 7, type: "group" },
+			makeTestStart(3, "outer child under zero phantom", [10, 0], 10, 7),
+			{ hidden: false, result: "success", skipped: false, testID: 3, time: 9, type: "testDone" },
+			// Cyclic phantom group falls back to suite root with a warning instead of looping.
+			{ group: { column: 3, id: 99, line: 12, name: "", parentID: 99, suiteID: 0, testCount: 1, url: suiteUri }, time: 10, type: "group" },
+			makeTestStart(4, "cyclic fallback", [99], 13, 5),
+			{ hidden: false, result: "success", skipped: false, testID: 4, time: 12, type: "testDone" },
+		])
+			coordinator.handleDebugSessionCustomEvent(debugSessionID, sessionID, "dart.testNotification", evt);
+
+		coordinator.handleDebugSessionEnd(debugSessionID, sessionID);
+
+		const suite = model.suites.getForPath(suitePath)!;
+		const zeroGroup = suite.node.children.find((c) => c.name === "zero group")!;
+		assert.ok(zeroGroup);
+		const zeroSetUpAll = zeroGroup.children.find((c) => c.name === "zero group (setUpAll)")!;
+		assert.ok(zeroSetUpAll);
+		assert.equal(zeroSetUpAll.path, utilsPath);
+		assert.ok(zeroGroup.children.some((c) => c.name === "zero group test 1"));
+
+		const outerGroup = suite.node.children.find((c) => c.name === "outer")!;
+		assert.ok(outerGroup);
+		assert.ok(outerGroup.children.some((c) => c.name === "outer child under zero phantom"));
+
+		assert.ok(suite.node.children.some((c) => c.name === "cyclic fallback"));
+		assert.deepStrictEqual(warnings, [
+			`Detected cyclic phantom group parent mapping for group 99 in session ${sessionID}`,
+		]);
 	});
 });

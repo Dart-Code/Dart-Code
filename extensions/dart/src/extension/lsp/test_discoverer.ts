@@ -209,7 +209,7 @@ export class TestDiscoverer implements IAmDisposable {
 }
 
 class TestDiscoveryVisitor extends OutlineVisitor {
-	private readonly stack: Array<{ id: number, segments: TestNameSegment[] }> = [];
+	private readonly stack: Array<{ id: number | undefined, segments: TestNameSegment[] }> = [];
 	private id = 1;
 
 	constructor(logger: Logger, private readonly model: TestModel, private readonly dartCodeDebugSessionID: string, private readonly suitePath: string) {
@@ -239,32 +239,38 @@ class TestDiscoveryVisitor extends OutlineVisitor {
 
 	private handleItem(outline: Outline, isGroup: boolean, base: (outline: Outline) => void) {
 		const parsedName = parseTestNameFromOutline(outline.element.name);
-		if (!parsedName?.name || !outline.element.range)
+		if (!parsedName || !outline.element.range)
 			return;
-		const { isDynamic } = parsedName;
+		if (!parsedName.name && !isGroup)
+			return;
 
-		const range = outline.codeRange || outline.range || (outline.element ? outline.element.range : undefined);
 		const parent = this.stack.length > 0 ? this.stack[this.stack.length - 1] : undefined;
-
 		const segments = parent
 			? [...parent.segments, parsedName]
 			: [parsedName];
-		const fullName = segments.map((segment) => segment.name).join(" ");
 
-		const thisID = this.id++;
+		// Skip creating a GroupNode for unnamed `group('', ...)` wrappers, forwarding the nearest
+		// real ancestor ID while preserving the empty segment in full names to match `package:test`.
+		let nextParentID = parent?.id;
+		if (parsedName.name) {
+			const range = outline.codeRange || outline.range || (outline.element ? outline.element.range : undefined);
+			const fullName = segments.map((segment) => segment.name).join(" ");
+			const thisID = this.id++;
+			nextParentID = thisID;
+			if (isGroup)
+				this.model.groupDiscovered(this.dartCodeDebugSessionID, this.suitePath, TestSource.Outline, thisID, fullName, parent?.id, undefined, range, false, segments);
+			else
+				this.model.testDiscovered(this.dartCodeDebugSessionID, this.suitePath, TestSource.Outline, thisID, fullName, parent?.id, undefined, range, undefined, false, segments);
+
+			// Do not recurse into dynamically-named groups; their concrete runtime
+			// group instances and child tests will be populated under this node from
+			// test results when the suite runs.
+			if (isGroup && parsedName.isDynamic)
+				return;
+		}
+
 		if (isGroup)
-			this.model.groupDiscovered(this.dartCodeDebugSessionID, this.suitePath, TestSource.Outline, thisID, fullName, parent?.id, undefined, range, false, segments);
-		else
-			this.model.testDiscovered(this.dartCodeDebugSessionID, this.suitePath, TestSource.Outline, thisID, fullName, parent?.id, undefined, range, undefined, false, segments);
-
-		// Do not recurse into dynamically-named groups; their concrete runtime
-		// group instances and child tests will be populated under this node from
-		// test results when the suite runs.
-		if (isGroup && isDynamic)
-			return;
-
-		if (isGroup)
-			this.stack.push({ id: thisID, segments });
+			this.stack.push({ id: nextParentID, segments });
 		try {
 			base.bind(this)(outline);
 		} finally {

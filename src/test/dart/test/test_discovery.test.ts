@@ -1230,6 +1230,132 @@ hello_world
 		`);
 	});
 
+	it("discovers tests and subgroups inside unnamed group('') statically and reuses them for runtime results", async () => {
+		const editor = await openFile(helloWorldRenameTestFile);
+		await setTestContent(`
+import "package:test/test.dart";
+
+void main() {
+  test("top level test", () {});
+  group("", () {
+    test("in unnamed group", () {});
+    group("", () {
+      test("nested unnamed test", () {});
+    });
+    group("nested group", () {
+      test("nested test", () {});
+    });
+  });
+  group("named outer", () {
+    group("", () {
+      test("inner test", () {});
+    });
+  });
+}
+		`.trim());
+		await getExpectedOutline(editor.document);
+		privateApi.testDiscoverer.forceUpdate(helloWorldRenameTestFile);
+
+		const expectedBeforeRun = `
+hello_world
+    test/rename_test.dart [0/5 passed] Unknown
+        top level test Unknown
+        in unnamed group Unknown
+        nested unnamed test Unknown
+        nested group [0/1 passed] Unknown
+            nested test Unknown
+        named outer [0/1 passed] Unknown
+            inner test Unknown
+		`;
+		checkTreeNodeResults(makeTestTextTree({ uriFilter: helloWorldRenameTestFile }).join("\n"), expectedBeforeRun);
+
+		// CodeLenses are generated for tests and named subgroups inside group(""), not for the unnamed group("") wrapper.
+		const codeLenses = await getCodeLens(editor.document);
+		assert.equal(codeLenses.some((cl) => cl.range.start.line === positionOf(`group^("", () {`).line), false);
+		for (const search of [`test^("in unnamed group"`, `test^("nested unnamed test"`, `group^("nested group"`, `test^("nested test"`, `test^("inner test"`]) {
+			const pos = positionOf(search);
+			assert.equal(codeLenses.filter((cl) => cl.range.start.line === pos.line).length, 2, `Expected Run/Debug CodeLens at ${search}`);
+		}
+
+		// Runtime nodes via TestSessionCoordinator reuse the Outline nodes rather than duplicating them.
+		const suitePath = fsPath(helloWorldRenameTestFile);
+		const model = privateApi.testModel;
+		const suite = model.suites.getForPath(suitePath)!;
+		const outlineInUnnamed = suite.reuseMatchingTest(" in unnamed group");
+		const outlineNestedGroup = suite.reuseMatchingGroup(" nested group");
+		const outlineInner = suite.reuseMatchingTest("named outer  inner test");
+		assert.ok(outlineInUnnamed);
+		assert.ok(outlineNestedGroup);
+		assert.ok(outlineInner);
+		assert.equal(outlineInUnnamed.label, "in unnamed group");
+		assert.equal(outlineNestedGroup.label, "nested group");
+		assert.equal(outlineInner.label, "inner test");
+
+		const coordinator = privateApi.testCoordinator;
+		const sessionID = "session-static-unnamed-reuse";
+		const debugSessionID = "dbg-static-unnamed-reuse";
+		defer("End test coordinator session", () => {
+			coordinator.handleDebugSessionEnd(debugSessionID, sessionID);
+			privateApi.testController?.handleDebugSessionEnd({ configuration: { dartCodeDebugSessionID: sessionID } } as unknown as vs.DebugSession);
+		});
+		coordinator.handleDebugSessionStart(debugSessionID, sessionID, fsPath(helloWorldFolder));
+		for (const evt of [
+			{ suite: { id: 0, path: suitePath, platform: "vm" }, time: 0, type: "suite" },
+			{ group: { id: 2, name: "", parentID: undefined, suiteID: 0, testCount: 5 }, time: 1, type: "group" },
+			{ test: { groupIDs: [2], id: 3, name: "top level test", suiteID: 0 }, time: 2, type: "testStart" },
+			{ hidden: false, result: "success", skipped: false, testID: 3, time: 3, type: "testDone" },
+			{ group: { id: 4, name: "", parentID: 2, suiteID: 0, testCount: 3 }, time: 4, type: "group" },
+			{ test: { groupIDs: [2, 4], id: 5, name: " in unnamed group", suiteID: 0 }, time: 5, type: "testStart" },
+			{ hidden: false, result: "failure", skipped: false, testID: 5, time: 6, type: "testDone" },
+			{ group: { id: 6, name: " ", parentID: 4, suiteID: 0, testCount: 1 }, time: 7, type: "group" },
+			{ test: { groupIDs: [2, 4, 6], id: 7, name: "  nested unnamed test", suiteID: 0 }, time: 8, type: "testStart" },
+			{ hidden: false, result: "success", skipped: false, testID: 7, time: 9, type: "testDone" },
+			{ group: { id: 8, name: " nested group", parentID: 4, suiteID: 0, testCount: 1 }, time: 10, type: "group" },
+			{ test: { groupIDs: [2, 4, 8], id: 9, name: " nested group nested test", suiteID: 0 }, time: 11, type: "testStart" },
+			{ hidden: false, result: "success", skipped: false, testID: 9, time: 12, type: "testDone" },
+			{ group: { id: 10, name: "named outer", parentID: 2, suiteID: 0, testCount: 1 }, time: 13, type: "group" },
+			{ group: { id: 11, name: "named outer ", parentID: 10, suiteID: 0, testCount: 1 }, time: 14, type: "group" },
+			{ test: { groupIDs: [2, 10, 11], id: 12, name: "named outer  inner test", suiteID: 0 }, time: 15, type: "testStart" },
+			{ hidden: false, result: "success", skipped: false, testID: 12, time: 16, type: "testDone" },
+		])
+			coordinator.handleDebugSessionCustomEvent(debugSessionID, sessionID, "dart.testNotification", evt);
+		coordinator.handleDebugSessionEnd(debugSessionID, sessionID);
+		privateApi.testController?.handleDebugSessionEnd({ configuration: { dartCodeDebugSessionID: sessionID } } as unknown as vs.DebugSession);
+
+		assert.equal(suite.reuseMatchingTest(" in unnamed group"), outlineInUnnamed);
+		assert.equal(suite.reuseMatchingGroup(" nested group"), outlineNestedGroup);
+		assert.equal(suite.reuseMatchingTest("named outer  inner test"), outlineInner);
+		assert.equal(outlineInUnnamed.testSource, TestSource.Outline);
+
+		checkTreeNodeResults(makeTestTextTree({ uriFilter: helloWorldRenameTestFile }).join("\n"), `
+hello_world
+    test/rename_test.dart [4/5 passed] Failed
+        top level test Passed
+        in unnamed group Failed
+        nested unnamed test Passed
+        nested group [1/1 passed] Passed
+            nested test Passed
+        named outer [1/1 passed] Passed
+            inner test Passed
+		`);
+	});
+
+	it("resolves parent group nodes in TestModel when protocol group ID is 0", () => {
+		const model = privateApi.testModel;
+		const suitePath = path.join(path.dirname(fsPath(helloWorldTestDiscoveryFile)), "zero_parent_id_model_test.dart");
+		const session = "zero_parent_id";
+		model.suiteDiscovered(session, suitePath);
+
+		const zeroGroup = model.groupDiscovered(session, suitePath, TestSource.Result, 0, "zero group", undefined, suitePath, undefined);
+		const nestedGroup = model.groupDiscovered(session, suitePath, TestSource.Result, 1, "zero group nested", 0, suitePath, undefined);
+		const childTest = model.testDiscovered(session, suitePath, TestSource.Result, 2, "zero group nested child", 1, suitePath, undefined, undefined);
+		const directTest = model.testDiscovered(session, suitePath, TestSource.Result, 3, "zero group direct", 0, suitePath, undefined, undefined);
+
+		assert.equal(nestedGroup.parent, zeroGroup);
+		assert.equal(childTest.parent, nestedGroup);
+		assert.equal(directTest.parent, zeroGroup);
+	});
+
 	it("updates parent test counts when a range-tracked TestSource.Result node is deleted in the editor", async () => {
 		const editor = await openFile(helloWorldRenameTestFile);
 		await setTestContent("// line 0\n// line 1\n// line 2\n");
