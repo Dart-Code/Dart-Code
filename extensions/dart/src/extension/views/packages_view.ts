@@ -11,6 +11,12 @@ import { areSameFolder, fsPath } from "../../../../../src/shared/utils/fs";
 import { envUtils, ProjectFinder } from "../../../../../src/shared/vscode/utils";
 import { config } from "../config";
 
+const dependencyGroupDefinitions = [
+	{ groupContext: DART_DEP_DEPENDENCIES_NODE_CONTEXT, key: "dependencies", label: "direct dependencies", packageContext: DART_DEP_DEPENDENCY_PACKAGE_NODE_CONTEXT },
+	{ groupContext: DART_DEP_DEV_DEPENDENCIES_NODE_CONTEXT, key: "devDependencies", label: "dev dependencies", packageContext: DART_DEP_DEV_DEPENDENCY_PACKAGE_NODE_CONTEXT },
+	{ groupContext: DART_DEP_TRANSITIVE_DEPENDENCIES_NODE_CONTEXT, key: "transitiveDependencies", label: "transitive dependencies", packageContext: DART_DEP_TRANSITIVE_DEPENDENCY_PACKAGE_NODE_CONTEXT },
+] as const;
+
 export class DartPackagesProvider implements vs.TreeDataProvider<PackageDep>, IAmDisposable {
 	protected readonly disposables: IAmDisposable[] = [];
 	private onDidChangeTreeDataEmitter: vs.EventEmitter<PackageDep | undefined> = new vs.EventEmitter<PackageDep | undefined>();
@@ -47,52 +53,48 @@ export class DartPackagesProvider implements vs.TreeDataProvider<PackageDep>, IA
 	public async getChildren(element?: PackageDep): Promise<PackageDep[]> {
 		if (!element) {
 			const allProjects = await this.projectFinder.findAllProjectFolders({ requirePubspec: true, sort: true, searchDepth: config.projectSearchDepth });
-
 			const nodes = allProjects.map((folder) => new PackageDepProject(vs.Uri.file(folder)));
 			// If there's only one, just skip over to the deps.
 			return nodes.length === 1
 				? this.getChildren(nodes[0])
 				: nodes;
-
-		} else if (element instanceof PackageDepProject) {
-			const rootPackageFolder = element.rootPackageFolder;
-			// Fetch dependencies with "pub deps --json".
-			const packageMap = this.packageMapLoader.loadForProject(rootPackageFolder);
-			const root = await this.deps.getTree(rootPackageFolder);
-			const rootPackage = root?.roots.at(0); // TODO(dantup): Fix this!
-
-			const dependencies = rootPackage?.dependencies ?? [];
-			const devDependencies = rootPackage?.devDependencies ?? [];
-			const transitiveDependencies = rootPackage?.transitiveDependencies ?? [];
-
-			const dependenciesNodes = dependencies.map((dep) => this.createDependencyNode(packageMap, rootPackageFolder, dep, DART_DEP_DEPENDENCY_PACKAGE_NODE_CONTEXT)).filter(notNullOrUndefined);
-			const devDependenciesNodes = devDependencies.map((dep) => this.createDependencyNode(packageMap, rootPackageFolder, dep, DART_DEP_DEV_DEPENDENCY_PACKAGE_NODE_CONTEXT)).filter(notNullOrUndefined);
-			const transitiveDependenciesNodes = transitiveDependencies.map((dep) => this.createDependencyNode(packageMap, rootPackageFolder, dep, DART_DEP_TRANSITIVE_DEPENDENCY_PACKAGE_NODE_CONTEXT)).filter(notNullOrUndefined);
-
-			// Split the packages into groups.
-			const nodes: PackageDepProjectPackageGroup[] = [];
-			if (dependenciesNodes.length)
-				nodes.push(new PackageDepProjectPackageGroup("direct dependencies", DART_DEP_DEPENDENCIES_NODE_CONTEXT, dependenciesNodes));
-			if (devDependenciesNodes.length)
-				nodes.push(new PackageDepProjectPackageGroup("dev dependencies", DART_DEP_DEV_DEPENDENCIES_NODE_CONTEXT, devDependenciesNodes));
-			if (transitiveDependenciesNodes.length)
-				nodes.push(new PackageDepProjectPackageGroup("transitive dependencies", DART_DEP_TRANSITIVE_DEPENDENCIES_NODE_CONTEXT, transitiveDependenciesNodes));
-
-			return nodes;
-		} else if (element instanceof PackageDepProjectPackageGroup) {
-			// For the package groups, we've already computed the children when we split
-			// them into the grous, so just return them directly.
-			return element.packages;
-		} else if (element instanceof PackageDepPackage) {
-			return this.getFilesAndFolders(element);
-		} else if (element instanceof PackageDepFolder) {
-			return this.getFilesAndFolders(element);
-		} else if (element instanceof PackageDepFile) {
-			return [];
-		} else {
-			this.logger.warn(`Don't know how to show children of ${typeof element.label === "string" ? element.label : element.label?.label ?? "<unknown>"}/${element.resourceUri?.toString()}`);
-			return [];
 		}
+		if (element instanceof PackageDepProject)
+			return this.getProjectDependencyGroups(element.rootPackageFolder);
+		// Package groups already hold their computed child packages.
+		if (element instanceof PackageDepProjectPackageGroup)
+			return element.packages;
+		if (element instanceof PackageDepPackage || element instanceof PackageDepFolder)
+			return this.getFilesAndFolders(element);
+		if (element instanceof PackageDepFile)
+			return [];
+
+		const label = typeof element.label === "string" ? element.label : element.label?.label ?? "<unknown>";
+		this.logger.warn(`Don't know how to show children of ${label}/${element.resourceUri?.toString()}`);
+		return [];
+	}
+
+	/**
+	 * Loads `pub deps` for `rootPackageFolder` and builds non-empty tree groups for its direct, dev, and transitive dependencies.
+	 */
+	private async getProjectDependencyGroups(rootPackageFolder: string): Promise<PackageDepProjectPackageGroup[]> {
+		// Fetch dependencies with "pub deps --json".
+		const packageMap = this.packageMapLoader.loadForProject(rootPackageFolder);
+		const root = await this.deps.getTree(rootPackageFolder);
+		const rootPackage = root?.roots.at(0); // TODO(dantup): Fix this!
+		if (!rootPackage)
+			return [];
+
+		// Split the packages into groups.
+		const nodes: PackageDepProjectPackageGroup[] = [];
+		for (const group of dependencyGroupDefinitions) {
+			const packageNodes = rootPackage[group.key]
+				?.map((dep) => this.createDependencyNode(packageMap, rootPackageFolder, dep, group.packageContext))
+				.filter(notNullOrUndefined);
+			if (packageNodes?.length)
+				nodes.push(new PackageDepProjectPackageGroup(group.label, group.groupContext, packageNodes));
+		}
+		return nodes;
 	}
 
 	private createDependencyNode(packageMap: PackageMap, rootPackageFolder: string, dependency: PubDepsTreePackageDependency | PubDepsTreePackageTransitiveDependency, contextValue: string): PackageDepPackage | undefined {
