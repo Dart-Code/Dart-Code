@@ -1,7 +1,5 @@
 import { strict as assert } from "assert";
-import * as path from "path";
 import * as vs from "vscode";
-import { flutterPath } from "../../../shared/constants";
 import { PromiseCompleter } from "../../../shared/utils";
 import { fsPath } from "../../../shared/utils/fs";
 import { activate, defer, fakeCancellationToken, flutterHelloWorldFolder, privateApi, sb, waitForResult } from "../../helpers";
@@ -432,8 +430,6 @@ describe("Flutter Widget Preview manager", () => {
 	it("passes --dtd-url and --devtools-server-address flags and ignores non-JSON stdout", async () => {
 		const spawn = ChildProcessSpawnStub.flutterWidgetPreview({ manual: true });
 		const errorSpy = sb.spy(privateApi.logger, "error");
-		const flutterSdkPath = privateApi.workspaceContext.sdks.flutter;
-		assert.ok(flutterSdkPath);
 		const { triggerShowPreview } = createManager({
 			devtoolsServerUri: Promise.resolve("http://127.0.0.1:9100/"),
 			dtdUri: Promise.resolve("ws://127.0.0.1:8123/dtd"),
@@ -443,9 +439,8 @@ describe("Flutter Widget Preview manager", () => {
 		const showPromise = triggerShowPreview();
 		await waitForResult(() => spawn.processes.length === 1, "Expected Widget Preview server to spawn");
 
-		spawn.assertCalls([{
+		spawn.assertFlutterCalls([{
 			args: [
-				"--suppress-analytics",
 				"widget-preview",
 				"start",
 				"--machine",
@@ -455,7 +450,6 @@ describe("Flutter Widget Preview manager", () => {
 				"--devtools-server-address",
 				"http://127.0.0.1:9100/",
 			],
-			bin: path.join(flutterSdkPath, flutterPath),
 			cwd: fsPath(flutterHelloWorldFolder),
 		}]);
 
@@ -507,6 +501,7 @@ describe("Flutter Widget Preview manager", () => {
 		dtdUriCompleter.resolve("ws://127.0.0.1:8123/dtd");
 		devToolsUriCompleter.resolve("http://127.0.0.1:9100/");
 		await showPromise;
+		// Flush the constructor's Promise.all().then(...) callback before checking spawn calls.
 		await Promise.all([dtdUriCompleter.promise, devToolsUriCompleter.promise]);
 		await Promise.resolve();
 		await Promise.resolve();
