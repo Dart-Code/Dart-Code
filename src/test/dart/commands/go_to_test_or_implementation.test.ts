@@ -4,6 +4,7 @@ import * as os from "os";
 import * as path from "path";
 import * as sinon from "sinon";
 import * as vs from "vscode";
+import { noAction } from "../../../shared/constants";
 import { createFolderForFile, fsPath } from "../../../shared/utils/fs";
 import { createTestFileAction, defaultTestFileContents } from "../../../shared/utils/test";
 import { activate, createTempTestFile, currentDoc, currentEditor, defer, emptyFile, helloWorldFolder, helloWorldGoToLibFile, helloWorldGoToLibSrcFile, helloWorldGoToTestFile, helloWorldGoToTestSrcFile, helloWorldMainFile, helloWorldMainLibFile, helloWorldTestEmptyFile, helloWorldTestMainFile, helloWorldTestTreeFile, openFile, privateApi, sb, setConfigForTest, tryDelete, waitForResult } from "../../helpers";
@@ -279,6 +280,39 @@ for (const commandName of ["dart.goToTestOrImplementationFile", "dart.findTestOr
 				assert.equal(e.document.uri.toString(), helloWorldTestEmptyFile.toString());
 				assert.equal(e.document.offsetAt(e.selection.start), expected.selectionOffset);
 				assert.equal(e.document.offsetAt(e.selection.end) - e.document.offsetAt(e.selection.start), expected.selectionLength);
+			});
+
+			it("does not create a test file when declining the creation prompt", async () => {
+				const testFilePath = fsPath(helloWorldTestEmptyFile);
+				const testFileRelativePath = "test/empty_test.dart";
+				tryDelete(testFilePath);
+				defer("Delete test file for implementation", () => tryDelete(testFilePath));
+
+				const showInformationMessage = sb.stub(vs.window, "showInformationMessage");
+				const createNewTestFilePrompt = showInformationMessage
+					.withArgs(`Would you like to create a test file at ${testFileRelativePath}?`, sinon.match.any)
+					.resolves(noAction);
+
+				await openFile(emptyFile);
+				await waitForResult(() => privateApi.isInTestFileThatHasImplementation === false && privateApi.isInImplementationFileThatCanHaveTest === true);
+
+				await vs.commands.executeCommand("dart.goToTests", emptyFile);
+
+				assert.ok(createNewTestFilePrompt.calledOnce);
+				assert.ok(!fs.existsSync(testFilePath));
+				assert.equal(currentDoc().uri.toString(), emptyFile.toString());
+			});
+
+			it("does not prompt to create an implementation file for an unmatched test file", async () => {
+				const showInformationMessage = sb.stub(vs.window, "showInformationMessage");
+
+				await openFile(helloWorldTestTreeFile);
+				await waitForResult(() => privateApi.isInTestFileThatHasImplementation === false && privateApi.isInImplementationFileThatCanHaveTest === false);
+
+				await vs.commands.executeCommand(commandName);
+
+				assert.ok(showInformationMessage.notCalled);
+				assert.equal(currentDoc().uri.toString(), helloWorldTestTreeFile.toString());
 			});
 		}
 

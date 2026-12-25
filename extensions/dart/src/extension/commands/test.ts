@@ -384,50 +384,39 @@ export class TestCommands implements IAmDisposable {
 		const filePath = fsPath(doc.uri);
 		const { isTest, candidateFiles, searchFileName } = this.resolveTestOrImplementationCandidates(doc.uri, filePath);
 
-		let otherExistingFile = candidateFiles.find(fs.existsSync);
-		const otherFile = otherExistingFile ?? (candidateFiles.length ? candidateFiles[0] : undefined);
-
-		// If no match and we want to search, search...
-		if (!otherExistingFile && showFindDialogIfNoMatches)
-			return this.showSearchResults(filePath, isTest, otherFile ? path.basename(otherFile) : searchFileName);
-
-		let selectionOffset: number | undefined;
-		let selectionLength: number | undefined;
-
-		// Offer to create files.
-		if (!otherExistingFile && otherFile) {
-			// But not if we're a test... we can create test files, but not implementations.
-			if (isTest)
-				return;
-
-			const relativePath = vs.workspace.asRelativePath(otherFile, false);
-			const yesAction = createTestFileAction(relativePath);
-			const response = await vs.window.showInformationMessage(
-				`Would you like to create a test file at ${relativePath}?`,
-				yesAction,
-				noAction,
-			);
-
-			if (response !== yesAction)
-				return;
-
-			otherExistingFile = otherFile;
-			mkDirRecursive(path.dirname(otherExistingFile));
-			const testFileInfo = defaultTestFileContents(this.wsContext.hasAnyFlutterProjects, escapeDartString(generateTestNameFromFileName(relativePath)));
-			fs.writeFileSync(otherExistingFile, testFileInfo.contents);
-
-			selectionOffset = testFileInfo.selectionOffset;
-			selectionLength = testFileInfo.selectionLength;
+		const existingFile = candidateFiles.find(fs.existsSync);
+		if (existingFile) {
+			const document = await vs.workspace.openTextDocument(existingFile);
+			await vs.window.showTextDocument(document);
+			return;
 		}
 
-		if (!otherExistingFile)
+		const targetFile = candidateFiles[0];
+		if (showFindDialogIfNoMatches)
+			return this.showSearchResults(filePath, isTest, targetFile ? path.basename(targetFile) : searchFileName);
+
+		// We can offer to create missing test files, but not implementation files.
+		if (!targetFile || isTest)
 			return;
 
-		const document = await vs.workspace.openTextDocument(otherExistingFile);
-		const editor = await vs.window.showTextDocument(document);
+		const relativePath = vs.workspace.asRelativePath(targetFile, false);
+		const yesAction = createTestFileAction(relativePath);
+		const response = await vs.window.showInformationMessage(
+			`Would you like to create a test file at ${relativePath}?`,
+			yesAction,
+			noAction,
+		);
+		if (response !== yesAction)
+			return;
 
-		if (selectionOffset && selectionLength)
-			editor.selection = new vs.Selection(document.positionAt(selectionOffset), document.positionAt(selectionOffset + selectionLength));
+		mkDirRecursive(path.dirname(targetFile));
+		const testFileInfo = defaultTestFileContents(this.wsContext.hasAnyFlutterProjects, escapeDartString(generateTestNameFromFileName(relativePath)));
+		fs.writeFileSync(targetFile, testFileInfo.contents);
+
+		const document = await vs.workspace.openTextDocument(targetFile);
+		const editor = await vs.window.showTextDocument(document);
+		if (testFileInfo.selectionOffset && testFileInfo.selectionLength)
+			editor.selection = new vs.Selection(document.positionAt(testFileInfo.selectionOffset), document.positionAt(testFileInfo.selectionOffset + testFileInfo.selectionLength));
 	}
 
 	/**
