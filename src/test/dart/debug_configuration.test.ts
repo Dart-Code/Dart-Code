@@ -632,6 +632,38 @@ describe("dart test debugger", () => {
 			assert.equal(unselected.resultTest.isPotentiallyDeleted, false);
 		});
 
+		it("filters excluded suites when _dart.runAllTestsWithoutDebugging is called directly", async () => {
+			const selective1 = registerSuiteWithTests(fsPath(helloWorldTestSelective1File));
+			const selective2 = registerSuiteWithTests(fsPath(helloWorldTestSelective2File));
+
+			const startDebugging = sb.stub(vs.debug, "startDebugging").resolves(false);
+			const showErrorMessage = sb.stub(vs.window, "showErrorMessage").resolves(undefined);
+			await vs.commands.executeCommand("_dart.runAllTestsWithoutDebugging", [selective1.suite.node, selective2.suite.node], [selective2.suite.node], false, undefined, true);
+
+			assert.ok(showErrorMessage.notCalled);
+			assert.ok(startDebugging.calledOnce);
+			const capturedConfig = startDebugging.firstCall.args[1] as vs.DebugConfiguration & DartVsCodeLaunchArgs;
+			assert.equal(capturedConfig.program, fsPath(helloWorldTestSelective1File));
+			assert.deepStrictEqual(capturedConfig.args, []);
+			assert.equal(capturedConfig.additionalTestPaths, undefined);
+			assert.equal(capturedConfig.suppressPromptsForBatch, undefined);
+
+			// If all supplied suites are excluded, do not launch or show an error.
+			startDebugging.resetHistory();
+			await vs.commands.executeCommand("_dart.runAllTestsWithoutDebugging", [selective1.suite.node], [selective1.suite.node], false, undefined, true);
+			assert.ok(startDebugging.notCalled);
+			assert.ok(showErrorMessage.notCalled);
+
+			// If non-excluded suites exist that match no project folder alongside an unrelated exclusion, still show the error.
+			const tempFolder = getRandomTempFolder();
+			defer("Cleanup temp non-project folder", () => tryDelete(tempFolder));
+			const orphanSuite = registerSuiteWithTests(path.join(tempFolder, "test", "orphan_test.dart"));
+			showErrorMessage.resetHistory();
+			await vs.commands.executeCommand("_dart.runAllTestsWithoutDebugging", [orphanSuite.suite.node], [selective2.suite.node], false, undefined, true);
+			assert.ok(startDebugging.notCalled);
+			assert.ok(showErrorMessage.calledOnceWithExactly("Unable to find any test folders"));
+		});
+
 		it("respects test filters and intentionally does not parse arbitrary args for suite paths", async () => {
 			const selective1 = registerSuiteWithTests(fsPath(helloWorldTestSelective1File));
 			const selective2 = registerSuiteWithTests(fsPath(helloWorldTestSelective2File));
