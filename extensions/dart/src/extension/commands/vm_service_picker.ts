@@ -3,6 +3,7 @@ import * as vs from "vscode";
 import { DartCapabilities } from "../../../../../src/shared/capabilities/dart";
 import { DartToolingDaemon } from "../../../../../src/shared/services/tooling_daemon";
 import { VmServiceInfo } from "../../../../../src/shared/services/tooling_daemon_services";
+import { notUndefined } from "../../../../../src/shared/utils";
 import { fsPath, homeRelativePath, isWithinPathOrEqual } from "../../../../../src/shared/utils/fs";
 import { DartDebugSessionInformation } from "../../../../../src/shared/vscode/interfaces";
 import { getDartWorkspaceFolders } from "../../../../../src/shared/vscode/utils";
@@ -153,6 +154,79 @@ async function showVmServiceInputBox(defaultValue: string | undefined): Promise<
 	return normalizeVmServiceUriOrPort(vmServiceUriOrPort);
 }
 
+interface WorkspaceFolderInfo {
+	folder: vs.WorkspaceFolder;
+	path: string;
+}
+
+/**
+ * Matches a VM Service against the current workspace folders, preferring
+ * `workingDirectory` over `workspaceRoots`.
+ *
+ * Uses strict path containment so parent workspaces, sibling subprojects, or
+ * `$HOME` do not false-match.
+ */
+function matchWorkspaceFolder(
+	folderInfos: readonly WorkspaceFolderInfo[],
+	workingDirPath: string | undefined,
+	workspaceRootPaths: readonly string[],
+): (WorkspaceFolderInfo & { targetPath: string }) | undefined {
+	if (workingDirPath) {
+		const workingDirMatch = folderInfos.find((wf) => isWithinPathOrEqual(workingDirPath, wf.path));
+		if (workingDirMatch)
+			return { ...workingDirMatch, targetPath: workingDirPath };
+	}
+
+	for (const wf of folderInfos) {
+		const matchingRoot = workspaceRootPaths.find((rootPath) => isWithinPathOrEqual(rootPath, wf.path));
+		if (matchingRoot)
+			return { ...wf, targetPath: matchingRoot };
+	}
+
+	return undefined;
+}
+
+/**
+ * Builds a QuickPick item for a non-attached DTD `VmServiceInfo` entry and
+ * indicates whether it belongs to the current workspace.
+ */
+function createDiscoveredVmServiceItem(
+	info: VmServiceInfo,
+	folderInfos: readonly WorkspaceFolderInfo[],
+): { inCurrentWorkspace: boolean; item: VmServiceQuickPickItem } {
+	const workingDirPath = fileUriStringToPath(info.workingDirectory);
+	const workspaceRootPaths = (info.workspaceRoots ?? [])
+		.map(fileUriStringToPath)
+		.filter(notUndefined);
+
+	const matched = matchWorkspaceFolder(folderInfos, workingDirPath, workspaceRootPaths);
+	let locationLabel: string | undefined;
+	if (matched) {
+		const rel = path.relative(matched.path, matched.targetPath);
+		if (!rel)
+			locationLabel = matched.folder.name;
+		else
+			locationLabel = folderInfos.length > 1 ? path.join(matched.folder.name, rel) : rel;
+	} else {
+		locationLabel = homeRelativePath(workspaceRootPaths[0] ?? workingDirPath);
+	}
+
+	const description = [nonEmpty(locationLabel), nonEmpty(info.ideName)].filter(notUndefined).join(" · ") || undefined;
+	const fallbackNamePath = workingDirPath ?? workspaceRootPaths[0];
+	const fallbackName = fallbackNamePath ? nonEmpty(path.basename(fallbackNamePath)) : undefined;
+	const label = nonEmpty(info.name) ?? fallbackName ?? info.uri;
+
+	return {
+		inCurrentWorkspace: !!matched,
+		item: {
+			description,
+			detail: label === info.uri ? undefined : info.uri,
+			label,
+			vmServiceUri: info.uri,
+		},
+	};
+}
+
 /**
  * Converts DTD `VmServiceInfo` entries into grouped QuickPick items for the
  * current workspace, other workspaces, and already-attached sessions.
@@ -167,8 +241,7 @@ function buildDiscoveredVmServiceItems(
 			attachedByUri.set(normalizeVmServiceUriForComparison(session.vmServiceUri), session);
 	}
 
-	const workspaceFolders = getDartWorkspaceFolders();
-	const folderInfos = workspaceFolders.map((folder) => ({
+	const folderInfos: WorkspaceFolderInfo[] = getDartWorkspaceFolders().map((folder) => ({
 		folder,
 		path: stripTrailingSep(path.normalize(fsPath(folder.uri))),
 	}));
@@ -198,74 +271,18 @@ function buildDiscoveredVmServiceItems(
 			continue;
 		}
 
-		const workingDirPath = fileUriStringToPath(info.workingDirectory);
-		const workspaceRootPaths = (info.workspaceRoots ?? [])
-			.map(fileUriStringToPath)
-			.filter((p): p is string => !!p);
-
-		// Match workingDirectory and workspaceRoots strictly within/equal to a
-		// workspace folder so parent workspaces, sibling subprojects, or $HOME do
-		// not false-match.
-		const workingDirMatch = workingDirPath
-			? folderInfos.find((wf) => isWithinPathOrEqual(workingDirPath, wf.path))
-			: undefined;
-		let matchedFolder = workingDirMatch;
-		let matchedTargetPath = workingDirMatch ? workingDirPath : undefined;
-		if (!matchedFolder) {
-			for (const wf of folderInfos) {
-				const matchingRoot = workspaceRootPaths.find(
-					(rootPath) => isWithinPathOrEqual(rootPath, wf.path),
-				);
-				if (matchingRoot) {
-					matchedFolder = wf;
-					matchedTargetPath = matchingRoot;
-					break;
-				}
-			}
-		}
-
-		let locationLabel: string | undefined;
-		if (matchedFolder && matchedTargetPath) {
-			const rel = path.relative(matchedFolder.path, matchedTargetPath);
-			if (!rel)
-				locationLabel = matchedFolder.folder.name;
-			else
-				locationLabel = folderInfos.length > 1 ? path.join(matchedFolder.folder.name, rel) : rel;
-		} else {
-			locationLabel = homeRelativePath(workspaceRootPaths[0] ?? workingDirPath);
-		}
-
-		const description = [nonEmpty(locationLabel), nonEmpty(info.ideName)].filter((p): p is string => !!p).join(" · ") || undefined;
-		const fallbackNamePath = workingDirPath ?? workspaceRootPaths[0];
-		const fallbackName = fallbackNamePath ? nonEmpty(path.basename(fallbackNamePath)) : undefined;
-		const label = nonEmpty(info.name) ?? fallbackName ?? info.uri;
-		const item: VmServiceQuickPickItem = {
-			description,
-			detail: label === info.uri ? undefined : info.uri,
-			label,
-			vmServiceUri: info.uri,
-		};
-
-		if (matchedFolder)
-			currentWorkspaceItems.push(item);
-		else
-			otherWorkspaceItems.push(item);
+		const { inCurrentWorkspace, item } = createDiscoveredVmServiceItem(info, folderInfos);
+		(inCurrentWorkspace ? currentWorkspaceItems : otherWorkspaceItems).push(item);
 	}
 
-	const items: VmServiceQuickPickItem[] = [];
-	if (currentWorkspaceItems.length) {
-		items.push({ kind: vs.QuickPickItemKind.Separator, label: "Current Workspace" });
-		items.push(...currentWorkspaceItems);
-	}
-	if (otherWorkspaceItems.length) {
-		items.push({ kind: vs.QuickPickItemKind.Separator, label: "Other Workspaces" });
-		items.push(...otherWorkspaceItems);
-	}
-	if (alreadyAttachedItems.length) {
-		items.push({ kind: vs.QuickPickItemKind.Separator, label: "Already Attached" });
-		items.push(...alreadyAttachedItems);
-	}
-	return items;
+	const sections: Array<[string, VmServiceQuickPickItem[]]> = [
+		["Current Workspace", currentWorkspaceItems],
+		["Other Workspaces", otherWorkspaceItems],
+		["Already Attached", alreadyAttachedItems],
+	];
+	return sections.flatMap(([label, sectionItems]) =>
+		sectionItems.length ? [{ kind: vs.QuickPickItemKind.Separator, label }, ...sectionItems] : [],
+	);
 }
 
 /**
