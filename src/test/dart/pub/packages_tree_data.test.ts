@@ -155,6 +155,27 @@ transitive dependencies
 		assert.deepStrictEqual(items, []);
 	});
 
+	it("returns an empty tree when pub deps has no matching root package", async () => {
+		stubSingleProject(fixPath("/path/to/my_package_1"), { packages: [] });
+
+		const items = await privateApi.packagesTreeProvider.getChildren(undefined);
+
+		assert.deepStrictEqual(items, []);
+	});
+
+	it("omits dependency groups whose packages cannot be resolved", async () => {
+		const packageMap = new MissingPackageMap();
+		sb.stub(packageMap, "getPackagePath").callsFake((name) => name === "dev1" ? fixPath(`/path/to/${name}`) : undefined);
+		stubSingleProject(fixPath("/path/to/my_package_1"), fakePreWorkspacePubDepsJsonBasic, packageMap);
+
+		const dependencyGroups = await privateApi.packagesTreeProvider.getChildren(undefined);
+
+		assert.equal(dependencyGroups?.length, 1);
+		ensurePackageTreeNode(dependencyGroups, DART_DEP_DEV_DEPENDENCIES_NODE_CONTEXT, "dev dependencies");
+		const devPackages = await getGroupPackages(dependencyGroups, DART_DEP_DEV_DEPENDENCIES_NODE_CONTEXT, "dev dependencies");
+		ensurePackageTreeNode(devPackages, DART_DEP_DEV_DEPENDENCY_PACKAGE_NODE_CONTEXT, "dev1");
+	});
+
 	it("filters missing or self-lib dependency paths, strips trailing lib, and sets transitive tooltips", async () => {
 		const projectFolder = fsPath(vs.Uri.file(fixPath("/path/to/my_package_2")));
 		const direct3Folder = fsPath(vs.Uri.file(fixPath("/path/to/direct3")));
