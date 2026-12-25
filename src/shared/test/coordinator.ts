@@ -111,12 +111,9 @@ export class TestSessionCoordinator implements IAmDisposable {
 			// case "allSuites":
 			// 	this.handleAllSuitesNotification(evt as AllSuitesNotification);
 			// 	break;
-			case "suite": {
-				const event = evt as SuiteNotification;
-				this.owningDebugSessions[event.suite.path] = debugSessionID;
-				this.handleSuiteNotification(dartCodeDebugSessionID, event);
+			case "suite":
+				this.handleSuiteNotification(debugSessionID, dartCodeDebugSessionID, evt as SuiteNotification);
 				break;
-			}
 			case "testStart":
 				this.handleTestStartNotification(dartCodeDebugSessionID, evt as TestStartNotification);
 				break;
@@ -179,13 +176,14 @@ export class TestSessionCoordinator implements IAmDisposable {
 		return url === item.url && rootUrl === item.root_url ? item : { ...item, root_url: rootUrl, url }; // eslint-disable-line camelcase
 	}
 
-	private handleSuiteNotification(dartCodeDebugSessionID: string, evt: SuiteNotification) {
+	private handleSuiteNotification(debugSessionID: string, dartCodeDebugSessionID: string, evt: SuiteNotification) {
 		const lookup = this.getOrCreateSessionLookup(dartCodeDebugSessionID);
 
 		const suiteData = this.data.suiteDiscovered(dartCodeDebugSessionID, evt.suite.path);
+		this.owningDebugSessions[suiteData.path] = debugSessionID;
 
 		// As well as forcing discovery, we know this suite is running.
-		this.data.suiteStarted(dartCodeDebugSessionID, evt.suite.path);
+		this.data.suiteStarted(dartCodeDebugSessionID, suiteData.path);
 
 		lookup.suiteForID[evt.suite.id] = suiteData;
 

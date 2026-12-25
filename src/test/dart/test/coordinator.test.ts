@@ -211,6 +211,57 @@ hello_world
 		assert.deepStrictEqual(Object.keys(maps.phantomGroupParents), []);
 	});
 
+	it("keys owningDebugSessions by canonical suiteData.path when Windows directory casing differs", () => {
+		sb.stub(constants, "isWin").value(true);
+		const model = new TestModel(nullLogger, privateApi.workspaceContext, { dynamicTestTracking: false, showSkippedTests: true }, () => [], () => undefined);
+		const suiteDoneSpy = sb.spy(model, "suiteDone");
+		const coordinator = new TestSessionCoordinator(nullLogger, model, { getOutlineFor: () => undefined });
+		defer("Dispose test coordinator", () => coordinator.dispose());
+		const maps = getMaps(coordinator);
+
+		const canonicalSuitePath = "C:\\Work\\test\\foo_test.dart";
+		const lowerSuitePath = "C:\\work\\test\\foo_test.dart";
+		const upperSuitePath = "C:\\WORK\\test\\foo_test.dart";
+		model.suiteDiscovered("prior-session", canonicalSuitePath);
+
+		coordinator.handleDebugSessionStart("dbg-casing-1", "session-casing-1", "C:\\work");
+		coordinator.handleDebugSessionCustomEvent("dbg-casing-1", "session-casing-1", "dart.testNotification", {
+			suite: { id: 0, path: lowerSuitePath, platform: "vm" },
+			time: 0,
+			type: "suite",
+		});
+
+		assert.deepStrictEqual(Object.keys(maps.owningDebugSessions), [canonicalSuitePath]);
+		assert.equal(maps.owningDebugSessions[canonicalSuitePath], "dbg-casing-1");
+		assert.deepStrictEqual(Object.keys(maps.suiteOutlineVisitors), [canonicalSuitePath]);
+
+		// A second session with different directory casing must overwrite the canonical entry rather than accumulating duplicates.
+		coordinator.handleDebugSessionStart("dbg-casing-2", "session-casing-2", "C:\\WORK");
+		coordinator.handleDebugSessionCustomEvent("dbg-casing-2", "session-casing-2", "dart.testNotification", {
+			suite: { id: 0, path: upperSuitePath, platform: "vm" },
+			time: 1,
+			type: "suite",
+		});
+
+		assert.deepStrictEqual(Object.keys(maps.owningDebugSessions), [canonicalSuitePath]);
+		assert.equal(maps.owningDebugSessions[canonicalSuitePath], "dbg-casing-2");
+		assert.deepStrictEqual(Object.keys(maps.suiteOutlineVisitors), [canonicalSuitePath]);
+
+		// Ending the superseded session must leave the canonical suite owned by session 2 untouched.
+		coordinator.handleDebugSessionEnd("dbg-casing-1", "session-casing-1");
+		assert.equal(suiteDoneSpy.callCount, 0);
+		assert.deepStrictEqual(Object.keys(maps.owningDebugSessions), [canonicalSuitePath]);
+		assert.equal(maps.owningDebugSessions[canonicalSuitePath], "dbg-casing-2");
+		assert.deepStrictEqual(Object.keys(maps.suiteOutlineVisitors), [canonicalSuitePath]);
+
+		// Ending the owning session must clear both maps and call suiteDone with the canonical path.
+		coordinator.handleDebugSessionEnd("dbg-casing-2", "session-casing-2");
+		assert.equal(suiteDoneSpy.callCount, 1);
+		assert.deepStrictEqual(suiteDoneSpy.firstCall.args, ["session-casing-2", canonicalSuitePath]);
+		assert.deepStrictEqual(Object.keys(maps.owningDebugSessions), []);
+		assert.deepStrictEqual(Object.keys(maps.suiteOutlineVisitors), []);
+	});
+
 	it("surfaces out-of-band suite load errors emitted after initial hidden testDone", async () => {
 		await openFile(helloWorldRenameTestFile);
 		await setTestContent(`
