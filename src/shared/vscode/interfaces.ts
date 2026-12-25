@@ -289,6 +289,11 @@ export interface InternalExtensionApi {
 	}) => IAmDisposable & {
 		showPreview(): Promise<void>;
 	};
+	createToolingDaemonForTest?: (options?: { withDeviceManager?: boolean }) => {
+		daemon: DartToolingDaemon;
+		registerEditorServices(): Promise<void>;
+		dispose(): void;
+	};
 	getExperiments?: (logger: Logger, workspaceContext: WorkspaceContext, context: Context) => unknown;
 	hotReloadOnSaveHandler?: {
 		readonly hasFileSystemWatcher: boolean;

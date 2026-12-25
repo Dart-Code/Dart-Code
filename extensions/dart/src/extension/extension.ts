@@ -817,6 +817,24 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 					);
 				}
 				: undefined,
+			createToolingDaemonForTest: dartCapabilities.supportsToolingDaemon
+				? (options?: { withDeviceManager?: boolean }) => {
+					const daemon = new VsCodeDartToolingDaemon(
+						{ subscriptions: [] },
+						logger,
+						sdks,
+						dartCapabilities,
+						dtdWorkingDirectory,
+						options?.withDeviceManager ? deviceManager : undefined,
+						false,
+					);
+					return {
+						daemon,
+						dispose: () => daemon.dispose(),
+						registerEditorServices: () => daemon.registerEditorServicesForTest(),
+					};
+				}
+				: undefined,
 			currentAnalysis: () => withTimeout(analyzer.onCurrentAnalysisComplete, "In-progress analysis did not complete", 120),
 			dartCapabilities,
 			dartCommands,

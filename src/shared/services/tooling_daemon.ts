@@ -323,7 +323,7 @@ export class DartToolingDaemon implements IAmDisposable {
 		};
 	}
 
-	private get hasOpenSocket(): boolean {
+	protected get hasOpenSocket(): boolean {
 		return this.connection?.socket.readyState === ws.WebSocket.OPEN;
 	}
 
