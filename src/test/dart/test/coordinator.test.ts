@@ -157,6 +157,7 @@ hello_world
 
 		const cwd = fsPath(helloWorldFolder);
 		const untaggedSuitePath = path.join(fsPath(helloWorldTestFolder), "untagged_test.dart");
+		const sharedSuitePath = path.join(fsPath(helloWorldTestFolder), "shared_test.dart");
 
 		// Untagged session (undefined dartCodeDebugSessionID) normalizes its key on end too.
 		const untaggedKey = "untagged-session-dbg-untagged";
@@ -186,39 +187,23 @@ hello_world
 		assert.equal("session-non-test" in maps.debugSessionLookups, false);
 
 		// Concurrent ownership: ending session A must not remove suiteOutlineVisitors owned by session B.
-		sb.stub(constants, "isWin").value(true);
-		const canonicalSuitePath = "C:\\Work\\test\\foo_test.dart";
-		model.suiteDiscovered("prior-session", canonicalSuitePath);
-		const suiteStartedSpy = sb.spy(model, "suiteStarted");
-
-		coordinator.handleDebugSessionStart("dbg-a", "session-a", "C:\\Work");
+		coordinator.handleDebugSessionStart("dbg-a", "session-a", cwd);
 		coordinator.handleDebugSessionCustomEvent("dbg-a", "session-a", "dart.testNotification", {
-			suite: { id: 0, path: canonicalSuitePath, platform: "vm" },
+			suite: { id: 0, path: sharedSuitePath, platform: "vm" },
 			time: 0,
 			type: "suite",
 		});
-		const session1Visitor = maps.suiteOutlineVisitors.getForPath(canonicalSuitePath);
-
-		coordinator.handleDebugSessionStart("dbg-b", "session-b", "c:/work");
+		coordinator.handleDebugSessionStart("dbg-b", "session-b", cwd);
 		coordinator.handleDebugSessionCustomEvent("dbg-b", "session-b", "dart.testNotification", {
-			suite: { id: 0, path: "test/foo_test.dart", platform: "vm" },
+			suite: { id: 0, path: sharedSuitePath, platform: "vm" },
 			time: 1,
 			type: "suite",
 		});
 
-		assert.deepStrictEqual(suiteStartedSpy.args.map((a) => [a[0], a[1]]), [
-			["session-a", canonicalSuitePath],
-			["session-b", canonicalSuitePath],
-		]);
-		const session2Visitor = maps.suiteOutlineVisitors.getForPath(canonicalSuitePath);
-		assert.ok(session1Visitor);
-		assert.ok(session2Visitor);
-		assert.notEqual(session2Visitor, session1Visitor);
-
 		coordinator.handleDebugSessionEnd("dbg-a", "session-a");
 		assert.equal("session-a" in maps.debugSessionLookups, false);
-		assert.equal(maps.owningDebugSessions.getForPath(canonicalSuitePath)?.debugSessionID, "dbg-b");
-		assert.equal(maps.suiteOutlineVisitors.getForPath(canonicalSuitePath), session2Visitor);
+		assert.equal(maps.owningDebugSessions.getForPath(sharedSuitePath)?.debugSessionID, "dbg-b");
+		assert.ok(maps.suiteOutlineVisitors.hasForPath(sharedSuitePath));
 
 		coordinator.handleDebugSessionEnd("dbg-b", "session-b");
 		assert.equal(maps.owningDebugSessions.size, 0);
@@ -231,18 +216,18 @@ hello_world
 		sb.stub(constants, "isWin").value(true);
 		const model = new TestModel(nullLogger, privateApi.workspaceContext, { dynamicTestTracking: false, showSkippedTests: true }, () => [], () => undefined);
 		const suiteDoneSpy = sb.spy(model, "suiteDone");
+		const suiteStartedSpy = sb.spy(model, "suiteStarted");
 		const coordinator = new TestSessionCoordinator(nullLogger, model, { getOutlineFor: () => undefined });
 		defer("Dispose test coordinator", () => coordinator.dispose());
 		const maps = getMaps(coordinator);
 
 		const canonicalSuitePath = "C:\\Work\\test\\foo_test.dart";
-		const lowerSuitePath = "C:\\work\\test\\foo_test.dart";
 		const upperSuitePath = "C:\\WORK\\test\\foo_test.dart";
 		model.suiteDiscovered("prior-session", canonicalSuitePath);
 
-		coordinator.handleDebugSessionStart("dbg-casing-1", "session-casing-1", "C:\\work");
+		coordinator.handleDebugSessionStart("dbg-casing-1", "session-casing-1", "c:/work");
 		coordinator.handleDebugSessionCustomEvent("dbg-casing-1", "session-casing-1", "dart.testNotification", {
-			suite: { id: 0, path: lowerSuitePath, platform: "vm" },
+			suite: { id: 0, path: "test/foo_test.dart", platform: "vm" },
 			time: 0,
 			type: "suite",
 		});
@@ -252,15 +237,21 @@ hello_world
 		assert.equal(maps.owningDebugSessions.getForPath(canonicalSuitePath)?.suitePath, canonicalSuitePath);
 		assert.equal(maps.suiteOutlineVisitors.size, 1);
 		assert.ok(maps.suiteOutlineVisitors.hasForPath(canonicalSuitePath));
+		const session1Visitor = maps.suiteOutlineVisitors.getForPath(canonicalSuitePath);
 
 		// A second session with different directory casing must overwrite the canonical entry rather than accumulating duplicates.
-		coordinator.handleDebugSessionStart("dbg-casing-2", "session-casing-2", "C:\\WORK");
+		coordinator.handleDebugSessionStart("dbg-casing-2", "session-casing-2", undefined);
 		coordinator.handleDebugSessionCustomEvent("dbg-casing-2", "session-casing-2", "dart.testNotification", {
 			suite: { id: 0, path: upperSuitePath, platform: "vm" },
 			time: 1,
 			type: "suite",
 		});
 
+		assert.deepStrictEqual(suiteStartedSpy.args, [["session-casing-1", canonicalSuitePath], ["session-casing-2", canonicalSuitePath]]);
+		const session2Visitor = maps.suiteOutlineVisitors.getForPath(canonicalSuitePath);
+		assert.ok(session1Visitor);
+		assert.ok(session2Visitor);
+		assert.notEqual(session2Visitor, session1Visitor);
 		assert.equal(maps.owningDebugSessions.size, 1);
 		assert.equal(maps.owningDebugSessions.getForPath(canonicalSuitePath)?.debugSessionID, "dbg-casing-2");
 		assert.equal(maps.owningDebugSessions.getForPath(upperSuitePath)?.debugSessionID, "dbg-casing-2");
@@ -272,6 +263,7 @@ hello_world
 		assert.equal(suiteDoneSpy.callCount, 0);
 		assert.equal(maps.owningDebugSessions.size, 1);
 		assert.equal(maps.owningDebugSessions.getForPath(canonicalSuitePath)?.debugSessionID, "dbg-casing-2");
+		assert.equal(maps.suiteOutlineVisitors.getForPath(canonicalSuitePath), session2Visitor);
 		assert.equal(maps.suiteOutlineVisitors.size, 1);
 		assert.ok(maps.suiteOutlineVisitors.hasForPath(canonicalSuitePath));
 
@@ -281,6 +273,7 @@ hello_world
 		assert.deepStrictEqual(suiteDoneSpy.firstCall.args, ["session-casing-2", canonicalSuitePath]);
 		assert.equal(maps.owningDebugSessions.size, 0);
 		assert.equal(maps.suiteOutlineVisitors.size, 0);
+		assert.deepStrictEqual(Object.keys(maps.debugSessionLookups), []);
 	});
 
 	it("cleans up mid-run suite deletion with mismatched Windows casing (single session)", () => {
@@ -308,7 +301,7 @@ hello_world
 		assert.equal(maps.suiteOutlineVisitors.size, 0);
 	});
 
-	it("cleans up mid-run suite deletion + concurrent session with different Windows casing (DocumentCache fix)", () => {
+	it("does not end a concurrent session's suite when a deleted suite's prior session ends with different Windows casing", () => {
 		sb.stub(constants, "isWin").value(true);
 		const model = new TestModel(nullLogger, privateApi.workspaceContext, { dynamicTestTracking: false, showSkippedTests: true }, () => [], () => undefined);
 		const suiteDoneSpy = sb.spy(model, "suiteDone");
@@ -349,7 +342,8 @@ hello_world
 		assert.equal(maps.suiteOutlineVisitors.size, 1);
 
 		coordinator.handleDebugSessionEnd("dbg-2", "session-2");
-		assert.equal(suiteDoneSpy.calledWith("session-2", lowerSuitePath), true);
+		assert.equal(suiteDoneSpy.callCount, 1);
+		assert.deepStrictEqual(suiteDoneSpy.firstCall.args, ["session-2", lowerSuitePath]);
 		assert.equal(model.suites.getForPath(lowerSuitePath)?.getCurrentTest("session-2", 1)?.status, TestStatus.Unknown);
 		assert.equal(maps.owningDebugSessions.size, 0);
 		assert.equal(maps.suiteOutlineVisitors.size, 0);
@@ -394,6 +388,8 @@ hello_world
 		assert.equal(maps.suiteOutlineVisitors.size, 1);
 
 		coordinator.handleDebugSessionEnd("dbg-2", "session-2");
+		assert.equal(suiteDoneSpy.callCount, 2);
+		assert.deepStrictEqual(suiteDoneSpy.secondCall.args, ["session-2", lowerSuitePath]);
 		assert.equal(maps.owningDebugSessions.size, 0);
 		assert.equal(maps.suiteOutlineVisitors.size, 0);
 	});
