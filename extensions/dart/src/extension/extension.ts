@@ -796,6 +796,7 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 					};
 				}
 				: undefined,
+			createFlutterProjectWatcher: () => new FlutterProjectWatcher(logger, workspaceContext),
 			createHotReloadOnSaveHandler: () => new HotReloadOnSaveHandler(),
 			createWidgetPreviewManagerForTest: sdks.flutter
 				? (options) => {
