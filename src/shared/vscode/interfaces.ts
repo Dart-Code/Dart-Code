@@ -279,6 +279,7 @@ export interface InternalExtensionApi {
 		daemon: NonNullable<InternalExtensionApi["flutterDaemon"]>;
 		dispose(): Promise<void>;
 	};
+	createFlutterProjectWatcher?: () => IAmDisposable;
 	createHotReloadOnSaveHandler?: () => IAmDisposable & { readonly hasFileSystemWatcher: boolean };
 	createWidgetPreviewManagerForTest?: (options: {
 		location: "sidebar" | "beside";
