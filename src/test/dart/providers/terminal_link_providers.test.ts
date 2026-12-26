@@ -8,14 +8,21 @@ import { isWin } from "../../../shared/constants";
 import { Sdks, WorkspaceConfig } from "../../../shared/interfaces";
 import { PackageMap } from "../../../shared/pub/package_map";
 import { fsPath } from "../../../shared/utils/fs";
+import { DartFileUriLinkProvider } from "../../../shared/vscode/terminal/file_uri_link_provider";
 import { DartPackageUriLinkProvider } from "../../../shared/vscode/terminal/package_uri_link_provider";
 import { DartPackageUriLink, findFileUriLinks, findPackageUriLinks } from "../../../shared/vscode/terminal_link_provider_utils";
 import { clearCaches } from "../../../shared/vscode/utils";
 import { WorkspaceContext } from "../../../shared/workspace";
 import { activate, currentDoc, defer, emptyFile, fakeCancellationToken, getRandomTempFolder, helloWorldExampleSubFolder, helloWorldFolder, helloWorldMainFile, helloWorldMainLibFile, helloWorldPubspec, logger, openFile, rangeOf, sb, setTestContent, tryDelete } from "../../helpers";
 
+function terminalLinkContext(line: string): vs.TerminalLinkContext {
+	return { line, terminal: undefined as unknown as vs.Terminal };
+}
+
 describe("DartFileUriTerminalLinkProvider", () => {
 	beforeEach("activate", () => activate());
+
+	const provider = new DartFileUriLinkProvider();
 
 	it("detects macOS/Linux links without drive letters", function () {
 		if (isWin)
@@ -47,9 +54,135 @@ describe("DartFileUriTerminalLinkProvider", () => {
 		expectLink("aaa file:///c:/foo/bar.dart:5:8 bbb", "C:\\foo\\bar.dart", 5, 8);
 	});
 
+	it("provides multiple file URI links and returns empty when none match", () => {
+		assert.deepStrictEqual(provider.provideTerminalLinks(terminalLinkContext("plain text without file links"), fakeCancellationToken), []);
+
+		const mainUri = helloWorldMainFile.toString();
+		const libUri = helloWorldMainLibFile.toString();
+		const firstMatch = `${mainUri}:5:8`;
+		const secondMatch = `${libUri} line 12`;
+		const lineText = `prefix ${firstMatch} middle ${secondMatch} suffix`;
+
+		const results = provider.provideTerminalLinks(terminalLinkContext(lineText), fakeCancellationToken);
+		assert.deepStrictEqual(
+			results.map((r) => ({
+				col: r.col,
+				length: r.length,
+				line: r.line,
+				path: fsPath(r.uri),
+				startIndex: r.startIndex,
+				tooltip: r.tooltip,
+			})),
+			[
+				{
+					col: 8,
+					length: firstMatch.length,
+					line: 5,
+					path: fsPath(helloWorldMainFile),
+					startIndex: lineText.indexOf(firstMatch),
+					tooltip: "Open file in editor",
+				},
+				{
+					col: undefined,
+					length: secondMatch.length,
+					line: 12,
+					path: fsPath(helloWorldMainLibFile),
+					startIndex: lineText.indexOf(secondMatch),
+					tooltip: "Open file in editor",
+				},
+			],
+		);
+	});
+
+	it("handles terminal links by jumping to the normalized file URI and location", () => {
+		const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
+		const jumpToLineCol = executeCommand.withArgs("_dart.jumpToLineColInUri").resolves();
+
+		const cases = [
+			{ line: 5, col: 8 },
+			{ line: 12, col: undefined },
+			{ line: undefined, col: undefined },
+		];
+
+		for (const { line, col } of cases) {
+			jumpToLineCol.resetHistory();
+			provider.handleTerminalLink({
+				col,
+				length: 0,
+				line,
+				startIndex: 0,
+				tooltip: "Open file in editor",
+				uri: helloWorldMainFile,
+			});
+
+			assert.equal(jumpToLineCol.calledOnce, true);
+			const args = jumpToLineCol.firstCall.args as unknown[];
+			assert.equal(args.length, 4);
+			const targetUri = args[1];
+			assert.ok(targetUri instanceof vs.Uri);
+			assert.equal(fsPath(targetUri), fsPath(helloWorldMainFile));
+			assert.equal(args[2], line);
+			assert.equal(args[3], col);
+		}
+
+		if (isWin) {
+			jumpToLineCol.resetHistory();
+			provider.handleTerminalLink({
+				col: 8,
+				length: 0,
+				line: 5,
+				startIndex: 0,
+				tooltip: "Open file in editor",
+				uri: vs.Uri.parse("file:///c:/foo/bar.dart"),
+			});
+
+			assert.equal(jumpToLineCol.calledOnce, true);
+			const args = jumpToLineCol.firstCall.args as unknown[];
+			assert.equal(args.length, 4);
+			const targetUri = args[1];
+			assert.ok(targetUri instanceof vs.Uri);
+			// Assert raw .path so fsPath() does not mask a missing normalization in handleTerminalLink.
+			assert.equal(targetUri.path, "/C:/foo/bar.dart");
+			assert.equal(args[2], 5);
+			assert.equal(args[3], 8);
+		}
+	});
+
+	it("provides document links with ranges and line/column fragments", async () => {
+		await openFile(emptyFile);
+		await setTestContent("plain text without file links\n");
+		assert.deepStrictEqual(provider.provideDocumentLinks(currentDoc(), fakeCancellationToken), []);
+
+		const mainUri = helloWorldMainFile.toString();
+		const libUri = helloWorldMainLibFile.toString();
+		await setTestContent([
+			`// See ${mainUri}:5:8 for details`,
+			`// Also ${libUri} line 12`,
+			`// And ${mainUri}`,
+		].join("\n"));
+
+		const doc = currentDoc();
+		const links = provider.provideDocumentLinks(doc, fakeCancellationToken);
+		assert.equal(links.length, 3);
+
+		const expected = [
+			{ fragment: "5,8", path: fsPath(helloWorldMainFile), text: `|${mainUri}:5:8|` },
+			{ fragment: "12", path: fsPath(helloWorldMainLibFile), text: `|${libUri} line 12|` },
+			{ fragment: "", path: fsPath(helloWorldMainFile), text: `// And |${mainUri}|` },
+		];
+
+		for (const [index, exp] of expected.entries()) {
+			const link = links[index];
+			assert.deepStrictEqual(link.range, rangeOf(exp.text, doc));
+			const target = link.target;
+			assert.ok(target);
+			assert.equal(fsPath(target), exp.path);
+			assert.equal(target.fragment, exp.fragment);
+		}
+	});
+
 	function expectLink(lineText: string, filePath: string, line?: number, col?: number) {
-		const results = findFileUriLinks(lineText)
-			?? findPackageUriLinks(lineText, (_) => true);
+		const results = provider.provideTerminalLinks(terminalLinkContext(lineText), fakeCancellationToken);
 		assert.equal(results.length, 1);
 		const result = results[0];
 		assert.equal(fsPath(result.uri), filePath);
@@ -147,10 +280,6 @@ describe("DartPackageUriTerminalLinkProvider", () => {
 
 	function fakePackageMap(packages: Record<string, string>, resolvePackageUri: (uri: string) => string | undefined): PackageMap {
 		return { packages, resolvePackageUri } as unknown as PackageMap;
-	}
-
-	function terminalLinkContext(line: string): vs.TerminalLinkContext {
-		return { line, terminal: undefined as unknown as vs.Terminal };
 	}
 
 	beforeEach("reset provider state", () => {
