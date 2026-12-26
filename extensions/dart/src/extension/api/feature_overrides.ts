@@ -45,7 +45,10 @@ export class FeatureOverrideManager<TOptions extends object> {
 
 		// Iterate through rules in order so the latest match wins.
 		for (const rule of this.rules) {
-			if (!rule.options || !rule.folders.some((folder) => isWithinPathOrEqual(resourcePath, fsPath(folder))))
+			// Guard against untyped JS callers passing null/undefined options via the public API.
+			if (!rule.options)
+				continue;
+			if (!rule.folders.some((folder) => isWithinPathOrEqual(resourcePath, fsPath(folder))))
 				continue;
 
 			// Only update properties that have explicit values (not undefined).
