@@ -2,10 +2,11 @@ import { strict as assert } from "assert";
 import * as sinon from "sinon";
 import * as vm from "vm";
 import * as vs from "vscode";
-import { firebaseStudioEnvironmentVariableName, widgetInspectorPage } from "../../../shared/constants";
+import { CommandSource, cpuProfilerPage, devToolsPages, firebaseStudioEnvironmentVariableName, widgetInspectorPage } from "../../../shared/constants";
+import { SIDEBAR_DEVTOOLS_AVAILABLE_PREFIX } from "../../../shared/constants.contexts";
 import { PromiseCompleter } from "../../../shared/utils";
 import { startFakeDebugSession } from "../../debug_helpers";
-import { activate, defer, fakeCancellationToken, privateApi, sb } from "../../helpers";
+import { activate, defer, fakeCancellationToken, privateApi, sb, waitForResult } from "../../helpers";
 
 interface MockFrameElement {
 	id: string;
@@ -233,6 +234,13 @@ function getHostToken(message: unknown): string {
 	return token;
 }
 
+function assertSetUrlsMessage(message: unknown, expectedViewUrl: string): void {
+	assert.ok(message && typeof message === "object" && "command" in message && "urls" in message);
+	assert.equal(message.command, "_dart-code.setUrls");
+	assert.ok(message.urls && typeof message.urls === "object" && "viewUrl" in message.urls);
+	assert.equal(message.urls.viewUrl, expectedViewUrl);
+}
+
 function setFirebaseEnv(): void {
 	const prev = process.env[firebaseStudioEnvironmentVariableName];
 	defer("Restore Firebase env", () => {
@@ -443,6 +451,92 @@ describe("DevTools and Widget Preview webviews", () => {
 		const badRestored = createHarness(rec.latestHtml, "devToolsFrame", { initialState: { [stateKey]: { frameUrl: "javascript:alert(1)" } } });
 		await badRestored.triggerLoad();
 		assert.equal(badRestored.frame.src, "about:blank");
+	});
+
+	it("buffers SidebarDevTools URLs until revealed and focuses the view when forceShow is true", async () => {
+		const { providers } = stubWebviewApis();
+		assert.ok(privateApi.webViewsForTest);
+		const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
+		const setContextCommand = executeCommand.withArgs("setContext", `${SIDEBAR_DEVTOOLS_AVAILABLE_PREFIX}${widgetInspectorPage.id}`, true).resolves();
+		const inspectorFocus = executeCommand.withArgs("sidebarDevToolsInspector.focus").resolves();
+		const cpuFocus = executeCommand.withArgs("sidebarDevToolsCpuProfiler.focus").resolves();
+
+		const sidebar = privateApi.webViewsForTest.createSidebarDevTools(widgetInspectorPage);
+		defer("Dispose SidebarDevTools", () => sidebar.dispose());
+		assert.equal(setContextCommand.calledOnce, true);
+
+		const provider = providers.get("sidebarDevToolsInspector");
+		assert.ok(provider);
+
+		// Buffer a URL while hidden; it must not focus the view yet.
+		await sidebar.setUrls({ authUrls: undefined, viewUrl: "http://127.0.0.1:9100/inspector?buffered=1" }, false);
+		assert.equal(inspectorFocus.notCalled, true);
+
+		const rec = createRecorder();
+		const view = fakeView(rec);
+		const showSpy = sb.spy(view, "show");
+		await provider.resolveWebviewView(view, { state: undefined }, fakeCancellationToken);
+		// resolveWebviewView calls onShown() without awaiting it, which awaits exposeWebViewUrls before posting.
+		await waitForResult(() => rec.postedMessages.length === 1);
+		assertSetUrlsMessage(rec.postedMessages[0], "http://127.0.0.1:9100/inspector?buffered=1");
+		assert.equal(inspectorFocus.notCalled, true);
+		assert.equal(showSpy.notCalled, true);
+
+		// Re-resolving an already-loaded view returns early from onShown() without re-posting the URL.
+		await provider.resolveWebviewView(view, { state: undefined }, fakeCancellationToken);
+		await Promise.resolve();
+		assert.equal(rec.postedMessages.length, 1);
+
+		await sidebar.setUrls({ authUrls: undefined, viewUrl: "http://127.0.0.1:9100/inspector?forced=1" }, true);
+		assert.equal(rec.postedMessages.length, 2);
+		assertSetUrlsMessage(rec.postedMessages[1], "http://127.0.0.1:9100/inspector?forced=1");
+		assert.equal(inspectorFocus.calledOnceWithExactly("sidebarDevToolsInspector.focus"), true);
+		assert.equal(showSpy.calledOnceWithExactly(true), true);
+
+		// Calling forceShow before the view has been resolved focuses it without requiring webviewView.
+		const cpuSidebar = privateApi.webViewsForTest.createSidebarDevTools(cpuProfilerPage);
+		defer("Dispose CPU Profiler SidebarDevTools", () => cpuSidebar.dispose());
+		await cpuSidebar.setUrls({ authUrls: undefined, viewUrl: "http://127.0.0.1:9100/cpu-profiler?forced=1" }, true);
+		assert.equal(cpuFocus.calledOnceWithExactly("sidebarDevToolsCpuProfiler.focus"), true);
+	});
+
+	it("spawns static SidebarDevTools tools once on first reveal and keeps them loaded on unload", async () => {
+		const { providers } = stubWebviewApis();
+		assert.ok(privateApi.webViewsForTest);
+		const deepLinksPage = devToolsPages.find((p) => p.id === "deep-links");
+		assert.ok(deepLinksPage);
+
+		const spawnStub = sb.stub(privateApi.devTools, "spawn").resolves(undefined);
+		const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
+		const setContextCommand = executeCommand.withArgs("setContext", `${SIDEBAR_DEVTOOLS_AVAILABLE_PREFIX}${deepLinksPage.id}`, true).resolves();
+
+		const sidebar = privateApi.webViewsForTest.createSidebarDevTools(deepLinksPage);
+		defer("Dispose static SidebarDevTools", () => sidebar.dispose());
+		assert.equal(setContextCommand.calledOnce, true);
+
+		const provider = providers.get(`sidebarDevTools${deepLinksPage.commandSuffix}`);
+		assert.ok(provider);
+
+		const rec = createRecorder();
+		await provider.resolveWebviewView(fakeView(rec), { state: undefined }, fakeCancellationToken);
+		assert.equal(spawnStub.calledOnceWithExactly(undefined, {
+			commandSource: CommandSource.onSidebarShown,
+			location: "sidebar",
+			pageId: deepLinksPage.id,
+		}, false), true);
+		assert.equal(rec.postedMessages.length, 0);
+
+		// Subsequent reveals do not re-spawn the static tool.
+		await provider.resolveWebviewView(fakeView(rec), { state: undefined }, fakeCancellationToken);
+		assert.equal(spawnStub.callCount, 1);
+
+		await sidebar.setUrls({ authUrls: undefined, viewUrl: "http://127.0.0.1:9100/deep-links?c=1" }, false);
+		assert.equal(rec.postedMessages.length, 1);
+		assertSetUrlsMessage(rec.postedMessages[0], "http://127.0.0.1:9100/deep-links?c=1");
+
+		// Static tools stay loaded and ignore unload().
+		sidebar.unload();
+		assert.equal(rec.postedMessages.length, 1);
 	});
 
 	it("validates DevToolsEmbeddedView host tokens, frame source/origin for keydown/launchUrl/clipboard, focus, and theme", async () => {
