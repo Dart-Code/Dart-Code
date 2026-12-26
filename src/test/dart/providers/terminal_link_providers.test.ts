@@ -54,9 +54,11 @@ describe("DartFileUriTerminalLinkProvider", () => {
 		expectLink("aaa file:///c:/foo/bar.dart:5:8 bbb", "C:\\foo\\bar.dart", 5, 8);
 	});
 
-	it("provides multiple file URI links and returns empty when none match", () => {
+	it("returns empty array when no file URI links match", () => {
 		assert.deepStrictEqual(provider.provideTerminalLinks(terminalLinkContext("plain text without file links"), fakeCancellationToken), []);
+	});
 
+	it("provides multiple file URI links on one line", () => {
 		const mainUri = helloWorldMainFile.toString();
 		const libUri = helloWorldMainLibFile.toString();
 		const firstMatch = `${mainUri}:5:8`;
@@ -148,37 +150,43 @@ describe("DartFileUriTerminalLinkProvider", () => {
 		}
 	});
 
-	it("provides document links with ranges and line/column fragments", async () => {
-		await openFile(emptyFile);
-		await setTestContent("plain text without file links\n");
-		assert.deepStrictEqual(provider.provideDocumentLinks(currentDoc(), fakeCancellationToken), []);
+	describe("provideDocumentLinks", () => {
+		it("returns empty array when document contains no file URI links", async () => {
+			await openFile(emptyFile);
+			await setTestContent("plain text without file links\n");
+			assert.deepStrictEqual(provider.provideDocumentLinks(currentDoc(), fakeCancellationToken), []);
+		});
 
-		const mainUri = helloWorldMainFile.toString();
-		const libUri = helloWorldMainLibFile.toString();
-		await setTestContent([
-			`// See ${mainUri}:5:8 for details`,
-			`// Also ${libUri} line 12`,
-			`// And ${mainUri}`,
-		].join("\n"));
+		it("provides document links with ranges and line/column fragments", async () => {
+			await openFile(emptyFile);
 
-		const doc = currentDoc();
-		const links = provider.provideDocumentLinks(doc, fakeCancellationToken);
-		assert.equal(links.length, 3);
+			const mainUri = helloWorldMainFile.toString();
+			const libUri = helloWorldMainLibFile.toString();
+			await setTestContent([
+				`// See ${mainUri}:5:8 for details`,
+				`// Also ${libUri} line 12`,
+				`// And ${mainUri}`,
+			].join("\n"));
 
-		const expected = [
-			{ fragment: "5,8", path: fsPath(helloWorldMainFile), text: `|${mainUri}:5:8|` },
-			{ fragment: "12", path: fsPath(helloWorldMainLibFile), text: `|${libUri} line 12|` },
-			{ fragment: "", path: fsPath(helloWorldMainFile), text: `// And |${mainUri}|` },
-		];
+			const doc = currentDoc();
+			const links = provider.provideDocumentLinks(doc, fakeCancellationToken);
+			assert.equal(links.length, 3);
 
-		for (const [index, exp] of expected.entries()) {
-			const link = links[index];
-			assert.deepStrictEqual(link.range, rangeOf(exp.text, doc));
-			const target = link.target;
-			assert.ok(target);
-			assert.equal(fsPath(target), exp.path);
-			assert.equal(target.fragment, exp.fragment);
-		}
+			const expected = [
+				{ fragment: "5,8", path: fsPath(helloWorldMainFile), text: `|${mainUri}:5:8|` },
+				{ fragment: "12", path: fsPath(helloWorldMainLibFile), text: `|${libUri} line 12|` },
+				{ fragment: "", path: fsPath(helloWorldMainFile), text: `// And |${mainUri}|` },
+			];
+
+			for (const [index, exp] of expected.entries()) {
+				const link = links[index];
+				assert.deepStrictEqual(link.range, rangeOf(exp.text, doc));
+				const target = link.target;
+				assert.ok(target);
+				assert.equal(fsPath(target), exp.path);
+				assert.equal(target.fragment, exp.fragment);
+			}
+		});
 	});
 
 	function expectLink(lineText: string, filePath: string, line?: number, col?: number) {
