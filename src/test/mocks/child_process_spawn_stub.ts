@@ -256,13 +256,14 @@ export class ChildProcessSpawnStub {
 		});
 	}
 
-	static flutterHelp(onRun?: () => void) {
+	/** Fakes `flutter --help` invocations used to initialize the Flutter SDK. */
+	static flutterHelp(options?: FakeSpawnResult | (() => FakeSpawnResult | void)) {
 		return new ChildProcessSpawnStub((bin, args) => {
-			if (ChildProcessSpawnStub.isExecutable(bin, executableNames.flutter) && ChildProcessSpawnStub.includesArg(args, "--help")) {
-				onRun?.();
-				return true;
-			}
-			return false;
+			if (!ChildProcessSpawnStub.isExecutable(bin, executableNames.flutter) || !ChildProcessSpawnStub.includesArg(args, "--help"))
+				return undefined;
+			if (typeof options === "function")
+				return options() ?? {};
+			return options ?? {};
 		});
 	}
 

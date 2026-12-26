@@ -289,6 +289,7 @@ export interface InternalExtensionApi {
 	}) => IAmDisposable & {
 		showPreview(): Promise<void>;
 	};
+	ensureFlutterInitialized?: (flutterScript: string) => Promise<void>;
 	getExperiments?: (logger: Logger, workspaceContext: WorkspaceContext, context: Context) => unknown;
 	hotReloadOnSaveHandler?: {
 		readonly hasFileSystemWatcher: boolean;

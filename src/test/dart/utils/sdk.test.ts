@@ -4,12 +4,12 @@ import * as fs from "fs";
 import * as path from "path";
 import * as sinon from "sinon";
 import * as vs from "vscode";
-import { addSdkToPathPrompt, addToPathInstructionsUrl, analyzerSnapshotPath, cloningFlutterMessage, copySdkBinPathToClipboardAction, DART_DOWNLOAD_URL, dartAotRuntimePath, dartVMPath, executableNames, ExtensionRestartReason, FLUTTER_CREATE_PROJECT_TRIGGER_FILE, FLUTTER_DOWNLOAD_URL, flutterPath, isWin, MISSING_VERSION_FILE_VERSION, noThanksAction, openInstructionsAction, openSettingsAction, showLogAction } from "../../../shared/constants";
+import { addSdkToPathPrompt, addToPathInstructionsUrl, analyzerSnapshotPath, cloningFlutterMessage, copySdkBinPathToClipboardAction, DART_DOWNLOAD_URL, dartAotRuntimePath, dartVMPath, executableNames, ExtensionRestartReason, fiveSecondsInMs, FLUTTER_CREATE_PROJECT_TRIGGER_FILE, FLUTTER_DOWNLOAD_URL, flutterPath, initializingFlutterMessage, isWin, MISSING_VERSION_FILE_VERSION, noThanksAction, openInstructionsAction, openSettingsAction, showLogAction } from "../../../shared/constants";
 import { GetSDKCommandConfig } from "../../../shared/interfaces";
 import { PromiseCompleter } from "../../../shared/utils";
 import { fsPath, pubspecContentReferencesFlutter } from "../../../shared/utils/fs";
 import { WorkspaceContext } from "../../../shared/workspace";
-import { activate, defer, deferUntilLast, delay, extApi, getRandomTempFolder, helloWorldFolder, privateApi, sb, setConfigForTest, tryDelete } from "../../helpers";
+import { activate, defer, deferUntilLast, delay, extApi, fixPath, getRandomTempFolder, helloWorldFolder, privateApi, sb, setConfigForTest, tryDelete } from "../../helpers";
 import { ChildProcessSpawnStub, FakeSpawnResult } from "../../mocks/child_process_spawn_stub";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -1724,5 +1724,127 @@ describe("SdkUtils", () => {
 			// The cache must have been invalidated so pubspec-only discovery finds the new project immediately.
 			assert.deepStrictEqual(await extApi.workspace.findProjectFolders(), [tempDir]);
 		});
+	});
+});
+
+describe("ensureFlutterInitialized", () => {
+	before("activate", () => activate());
+
+	const fakeFlutterScript = fixPath(path.join("/fake/flutter-sdk", flutterPath));
+
+	async function runEnsureFlutterInitialized(flutterScript: string): Promise<void> {
+		assert.ok(privateApi.ensureFlutterInitialized);
+		await privateApi.ensureFlutterInitialized(flutterScript);
+	}
+
+	it("succeeds on exit code 0 without flushing buffered output or showing errors", async () => {
+		const spawn = ChildProcessSpawnStub.flutterHelp({ exitCode: 0, stdout: "Flutter help output\n" });
+		const infoSpy = sb.spy(privateApi.logger, "info");
+		const warnSpy = sb.spy(privateApi.logger, "warn");
+		const errorSpy = sb.spy(privateApi.logger, "error");
+		const channelShowSpy = sb.spy(privateApi.getOutputChannel("flutter initialization"), "show");
+		const showErrorMessage = sb.stub(vs.window, "showErrorMessage").resolves(undefined);
+		const withProgress = sb.stub(vs.window, "withProgress");
+
+		await runEnsureFlutterInitialized(fakeFlutterScript);
+
+		spawn.assertCalls([{ bin: fakeFlutterScript, args: ["--suppress-analytics", "--help"], cwd: undefined }]);
+		assert.ok(infoSpy.calledWith("Flutter initialized!"));
+		assert.equal(infoSpy.calledWith("Flushing log messages..."), false);
+		assert.equal(channelShowSpy.called, false);
+		assert.equal(showErrorMessage.called, false);
+		assert.equal(withProgress.called, false);
+		assert.equal(warnSpy.called, false);
+		assert.equal(errorSpy.called, false);
+	});
+
+	it("flushes buffered output, reveals output channel, shows error, and proceeds on non-zero exit code", async () => {
+		ChildProcessSpawnStub.flutterHelp({ exitCode: 2, stderr: "flutter init failure detail\n" });
+		const infoSpy = sb.spy(privateApi.logger, "info");
+		const warnSpy = sb.spy(privateApi.logger, "warn");
+		const errorSpy = sb.spy(privateApi.logger, "error");
+		const channelShowSpy = sb.spy(privateApi.getOutputChannel("flutter initialization"), "show");
+		const showErrorMessage = sb.stub(vs.window, "showErrorMessage").resolves(undefined);
+		const showTextDocument = sb.stub(vs.window, "showTextDocument").resolves(undefined);
+
+		await runEnsureFlutterInitialized(fakeFlutterScript);
+		await Promise.resolve();
+
+		const expectedMessage = "Failed to initialize Flutter: Process exited with code 2.";
+		assert.equal(channelShowSpy.calledOnce, true);
+		assert.ok(infoSpy.calledWith("Flushing log messages..."));
+		assert.ok(infoSpy.getCalls().some((c) => typeof c.args[0] === "string" && c.args[0].includes("flutter init failure detail")));
+		assert.ok(errorSpy.calledWith(expectedMessage));
+		assert.ok(warnSpy.calledWith(`Flutter initialization failed, proceeding without! Error: ${expectedMessage}`));
+		assert.ok(showErrorMessage.calledOnceWithExactly(expectedMessage, showLogAction));
+		assert.equal(showTextDocument.called, false);
+	});
+
+	it("opens the ring log when clicking Show Log after failure", async () => {
+		ChildProcessSpawnStub.flutterHelp({ exitCode: 1, stderr: "init failure ring log marker\n" });
+		sb.stub(privateApi.getOutputChannel("flutter initialization"), "show");
+		sb.stub(vs.window, "showErrorMessage").resolves(showLogAction);
+		const shownDoc = new PromiseCompleter<vs.TextDocument>();
+		const showTextDocument = sb.stub(vs.window, "showTextDocument").callsFake((doc: vs.TextDocument) => {
+			defer("delete temp log file", () => tryDelete(fsPath(doc.uri)));
+			shownDoc.resolve(doc);
+			return Promise.resolve(undefined as unknown as vs.TextEditor);
+		});
+
+		await runEnsureFlutterInitialized(fakeFlutterScript);
+		const doc = await shownDoc.promise;
+		const logText = doc.getText();
+
+		assert.equal(showTextDocument.calledOnce, true);
+		assert.ok(logText.includes("Running 'flutter --help' to ensure the Flutter SDK is initialized"));
+		assert.ok(logText.includes("init failure ring log marker"));
+	});
+
+	it("shows cancellable progress for slow initialization and kills the process when cancelled", async () => {
+		const clock = sb.useFakeTimers({ shouldClearNativeTimers: true, toFake: ["setTimeout", "clearTimeout"] });
+		const spawn = ChildProcessSpawnStub.flutterHelp({ manual: true });
+		const progressCts = new vs.CancellationTokenSource();
+		defer("dispose progress CTS", () => progressCts.dispose());
+
+		let capturedProgressOptions: vs.ProgressOptions | undefined;
+		const withProgress = sb.stub(vs.window, "withProgress").callsFake((options, task) => {
+			capturedProgressOptions = options;
+			return task({ report: () => undefined }, progressCts.token);
+		});
+		const infoSpy = sb.spy(privateApi.logger, "info");
+		const warnSpy = sb.spy(privateApi.logger, "warn");
+		const errorSpy = sb.spy(privateApi.logger, "error");
+		const channelShowSpy = sb.spy(privateApi.getOutputChannel("flutter initialization"), "show");
+		const showErrorMessage = sb.stub(vs.window, "showErrorMessage").resolves(undefined);
+
+		const initPromise = runEnsureFlutterInitialized(fakeFlutterScript);
+		assert.equal(spawn.processes.length, 1);
+		const proc = spawn.processes[0];
+		const killStub = sb.stub(proc, "kill").returns(true);
+
+		assert.equal(withProgress.called, false);
+		await clock.tickAsync(fiveSecondsInMs - 1);
+		assert.equal(withProgress.called, false);
+
+		await clock.tickAsync(1);
+		assert.equal(withProgress.calledOnce, true);
+		assert.deepStrictEqual(capturedProgressOptions, {
+			cancellable: true,
+			location: vs.ProgressLocation.Notification,
+			title: initializingFlutterMessage,
+		});
+
+		progressCts.cancel();
+		assert.ok(infoSpy.calledWith("User canceled!"));
+		assert.equal(killStub.calledOnce, true);
+
+		proc.emit("exit", null, "SIGTERM");
+		await initPromise;
+
+		const expectedMessage = "Flutter initialization was cancelled.";
+		assert.equal(channelShowSpy.calledOnce, true);
+		assert.ok(errorSpy.calledWith(expectedMessage));
+		assert.ok(warnSpy.calledWith(`Flutter initialization failed, proceeding without! Error: ${expectedMessage}`));
+		assert.ok(showErrorMessage.calledOnceWithExactly(expectedMessage, showLogAction));
 	});
 });
