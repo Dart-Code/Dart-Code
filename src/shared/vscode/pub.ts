@@ -49,39 +49,20 @@ export function getPubWorkspaceStatus(
 		const includedWorkspaceRootPaths = new Set<string>();
 		statuses.filter((s) => s.workspace === "ROOT").forEach((p) => includedWorkspaceRootPaths.add(fsPath(p.folderUri)));
 
-		projectLoop:
 		for (const project of workspaceProjects) {
 			const folderPath = fsPath(project.folderUri);
-			let currentFolder = path.dirname(folderPath);
-			while (true) {
-				// First check if the current folder is already a root we know about.
-				if (includedWorkspaceRootPaths.has(currentFolder)) {
-					continue projectLoop;
-				}
-				// Otherwise, see if it is actually the root.
-				let isRoot = false;
-				try {
-					isRoot = pubspecIsWorkspaceRootRegex.test(readFileSync(path.join(currentFolder, "pubspec.yaml")));
-				} catch {
-					// File may not exist, but using exists first is a race, so just try to read and ignore failure.
-				}
-
-				if (isRoot) {
-					logger.info(`Found new Pub workspace root at ${currentFolder}`);
-					// We found the root, add the result and to our set so we don't repeat this work.
-					statuses.push(getPubPackageStatus(sdks, logger, Uri.file(currentFolder), includeDates, existsSync, readFileSync, mtimeSync));
-					includedWorkspaceRootPaths.add(currentFolder);
-					continue projectLoop;
-				}
-
-				// Otherwise, try the next folder up.
-				const parent = path.dirname(currentFolder);
-				if (parent === currentFolder) {
-					logger.warn(`Failed to find a Pub workspace root for project at ${folderPath} before getting to root folder`);
-					continue projectLoop;
-				}
-				currentFolder = parent;
+			const workspaceRoot = findPubWorkspaceRoot(folderPath, readFileSync, includedWorkspaceRootPaths);
+			if (!workspaceRoot) {
+				logger.warn(`Failed to find a Pub workspace root for project at ${folderPath} before getting to root folder`);
+				continue;
 			}
+			if (includedWorkspaceRootPaths.has(workspaceRoot))
+				continue;
+
+			logger.info(`Found new Pub workspace root at ${workspaceRoot}`);
+			// We found the root, add the result and to our set so we don't repeat this work.
+			statuses.push(getPubPackageStatus(sdks, logger, Uri.file(workspaceRoot), includeDates, existsSync, readFileSync, mtimeSync));
+			includedWorkspaceRootPaths.add(workspaceRoot);
 		}
 	}
 
@@ -375,29 +356,38 @@ export function getPubWorkspaceFolderOrPackageFolderPath(
 	if (!pubspecIsWorkspaceProjectRegex.test(pubspecContent))
 		return packageFolderPath;
 
-	// Walk up the tree to find the workspace root.
+	return findPubWorkspaceRoot(packageFolderPath, readFileSync) ?? packageFolderPath;
+}
+
+/**
+ * Walks up parent directories from `packageFolderPath` to find the nearest enclosing
+ * Pub workspace root (a folder whose `pubspec.yaml` declares `workspace:`), or returns
+ * `undefined` if the filesystem root is reached first.
+ *
+ * If `knownRoots` is provided, stops and returns immediately when an ancestor is already
+ * in `knownRoots` without re-reading its `pubspec.yaml`.
+ */
+function findPubWorkspaceRoot(
+	packageFolderPath: string,
+	readFileSync: (itemPath: string) => string,
+	knownRoots?: ReadonlySet<string>,
+): string | undefined {
 	let currentFolder = path.dirname(packageFolderPath);
 	while (true) {
-		// Check if the current folder is the workspace root
-		try {
-			const currentPubspecPath = path.join(currentFolder, "pubspec.yaml");
-			const currentPubspecContent = readFileSync(currentPubspecPath);
+		if (knownRoots?.has(currentFolder))
+			return currentFolder;
 
-			// We've found the root.
+		try {
+			const currentPubspecContent = readFileSync(path.join(currentFolder, "pubspec.yaml"));
 			if (pubspecIsWorkspaceRootRegex.test(currentPubspecContent))
 				return currentFolder;
 		} catch {
-			// A pubspec may not exist at every level.
+			// File may not exist, but using exists first is a race, so just try to read and ignore failure.
 		}
 
-		// Otherwise, continue up.
 		const parent = path.dirname(currentFolder);
-
-		// If we get to the root of the filesystem without finding, use the original package.
 		if (parent === currentFolder)
-			return packageFolderPath;
-
-		// Otherwise, loop.
+			return undefined;
 		currentFolder = parent;
 	}
 }

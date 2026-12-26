@@ -8,7 +8,7 @@ import { DartCapabilities } from "../../../shared/capabilities/dart";
 import { iUnderstandAction } from "../../../shared/constants";
 import { MissingPackageMap, PackageMap, PackageMapLoader } from "../../../shared/pub/package_map";
 import { fsPath, isWithinPathOrEqual } from "../../../shared/utils/fs";
-import { getPubWorkspaceOrPackageFolderInfo, getPubWorkspaceStatus, promptToRunPubGet, promptToRunPubUpgrade, PubPackageStatus } from "../../../shared/vscode/pub";
+import { getPubWorkspaceFolderOrPackageFolderPath, getPubWorkspaceOrPackageFolderInfo, getPubWorkspaceStatus, promptToRunPubGet, promptToRunPubUpgrade, PubPackageStatus } from "../../../shared/vscode/pub";
 import { activate, activateWithoutAnalysis, closeAllOpenFiles, defer, fixPath, getRandomTempFolder, helloWorldExampleSubFolder, helloWorldFolder, helloWorldPubspec, privateApi, sb, setConfigForTest, tryDelete } from "../../helpers";
 import { ChildProcessSpawnStub } from "../../mocks/child_process_spawn_stub";
 
@@ -438,6 +438,100 @@ describe("pub package status", () => {
 			results[0].reason,
 			`The referenced Flutter package (${path.join(otherFlutterPkgRoot, "lib")}) does not match the current SDK in use (${flutterSdk})`,
 		);
+	});
+
+	it("warns and keeps only the member status when no pub workspace root is found", () => {
+		const warnSpy = sb.spy(privateApi.logger, "warn");
+		workspace = {
+			openFolders: ["/projects/orphan"],
+			files: {
+				"/projects/orphan/pubspec.yaml": { mtime: 1, content: "resolution: workspace\ndependencies:" },
+			},
+		};
+
+		expectStatus(workspace, [
+			{ folder: "/projects/orphan", pubRequired: false, reason: "The project is part of a Pub workspace" },
+		]);
+
+		assert.ok(
+			warnSpy.calledWithMatch(
+				`Failed to find a Pub workspace root for project at ${fixPath("/projects/orphan")}`,
+			),
+		);
+	});
+
+	it("resolves nested pub workspace members and avoids re-reading a known root pubspec", () => {
+		const rootFolder = fixPath("/projects/root");
+		const rootPubspec = path.join(rootFolder, "pubspec.yaml");
+		const proj1Folder = fixPath("/projects/root/packages/proj1");
+		const proj2Folder = fixPath("/projects/root/packages/proj2");
+		const files: FilesInfo = {
+			[rootPubspec]: { mtime: 1, content: "workspace:\n- packages/proj1\n- packages/proj2" },
+			[path.join(rootFolder, ".dart_tool", "package_config.json")]: { mtime: 10, content: "{}" },
+			[path.join(proj1Folder, "pubspec.yaml")]: { mtime: 1, content: "resolution: workspace\ndependencies:" },
+			[path.join(proj2Folder, "pubspec.yaml")]: { mtime: 1, content: "resolution: workspace\ndependencies:" },
+		};
+		let rootPubspecReadCount = 0;
+
+		const results = getPubWorkspaceStatus(
+			{
+				dartSdkIsFromFlutter: false,
+				dartVersion: "1.2.3",
+				isPreReleaseSdk: false,
+			},
+			privateApi.logger,
+			[vs.Uri.file(proj1Folder), vs.Uri.file(proj2Folder)],
+			false,
+			(f) => !!files[f],
+			(f) => {
+				if (f === rootPubspec)
+					rootPubspecReadCount++;
+				if (files[f]?.content !== undefined)
+					return files[f].content;
+				throw new Error("No file/content");
+			},
+			(f) => {
+				if (files[f] !== undefined)
+					return new Date(files[f].mtime);
+				throw new Error("No file");
+			},
+		);
+
+		// Read once when discovering the root from proj1 and once when evaluating the root's status,
+		// then short-circuit on knownRoots for proj2 without re-reading root/pubspec.yaml.
+		assert.equal(rootPubspecReadCount, 2);
+		assert.deepStrictEqual(
+			results.map((r) => ({ folder: fsPath(r.folderUri), pubRequired: r.pubRequired, reason: r.reason })).sort((a, b) => a.folder.localeCompare(b.folder)),
+			[
+				{ folder: rootFolder, pubRequired: false, reason: "Up-to-date" },
+				{ folder: proj1Folder, pubRequired: false, reason: "The project is part of a Pub workspace" },
+				{ folder: proj2Folder, pubRequired: false, reason: "The project is part of a Pub workspace" },
+			].sort((a, b) => a.folder.localeCompare(b.folder)),
+		);
+	});
+
+	it("getPubWorkspaceFolderOrPackageFolderPath resolves nested members and falls back when no root exists", () => {
+		const rootFolder = fixPath("/projects/root");
+		const nestedMember = fixPath("/projects/root/packages/proj1");
+		const nestedMemberPubspec = path.join(nestedMember, "pubspec.yaml");
+		const orphanMember = fixPath("/projects/orphan");
+		const orphanMemberPubspec = path.join(orphanMember, "pubspec.yaml");
+		const files: Record<string, string> = {
+			[path.join(rootFolder, "pubspec.yaml")]: "workspace:\n- packages/proj1",
+			[nestedMemberPubspec]: "resolution: workspace\ndependencies:",
+			[orphanMemberPubspec]: "resolution: workspace\ndependencies:",
+		};
+		const existsSync = (f: string) => f in files;
+		const readFileSync = (f: string) => {
+			if (f in files)
+				return files[f];
+			throw new Error("No file");
+		};
+
+		assert.equal(getPubWorkspaceFolderOrPackageFolderPath(nestedMember, existsSync, readFileSync), rootFolder);
+		assert.equal(getPubWorkspaceFolderOrPackageFolderPath(nestedMemberPubspec, existsSync, readFileSync), rootFolder);
+		assert.equal(getPubWorkspaceFolderOrPackageFolderPath(orphanMember, existsSync, readFileSync), orphanMember);
+		assert.equal(getPubWorkspaceFolderOrPackageFolderPath(orphanMemberPubspec, existsSync, readFileSync), orphanMember);
 	});
 
 	function expectStatus(workspaceInfo: WorkspaceInfo, expectedStatuses: Array<{ folder: string, pubRequired: false | "GET" | "UPGRADE", triggeredByFile?: "pubspec.yaml" | "pubspec.lock", reason?: string }>) {
