@@ -1,7 +1,6 @@
 import { strict as assert } from "assert";
 import * as fs from "fs";
 import * as path from "path";
-import * as sinon from "sinon";
 import * as vs from "vscode";
 import { ExtensionRestartReason } from "../../shared/constants";
 import { fsPath, isWithinPath } from "../../shared/utils/fs";
@@ -64,7 +63,7 @@ describe("FlutterProjectWatcher", () => {
 
 		const showInformationMessage = sb.stub(vs.window, "showInformationMessage").resolves(undefined);
 		const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
-		const reloadCommand = executeCommand.withArgs("_dart.reloadExtension", sinon.match.any, sinon.match.any).resolves();
+		const reloadCommand = executeCommand.withArgs("_dart.reloadExtension").resolves();
 
 		assert.ok(privateApi.createFlutterProjectWatcher);
 		const watcher = privateApi.createFlutterProjectWatcher();
