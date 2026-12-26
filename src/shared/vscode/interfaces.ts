@@ -149,6 +149,7 @@ export interface InternalExtensionApi {
 		dynamicTestTracking: boolean;
 		env: object;
 		flutterCreatePlatforms: string[] | undefined;
+		flutterGenerateLocalizationsOnSave: "never" | "manual" | "manualIfDirty" | "all" | "allIfDirty";
 		flutterHotReloadOnSave: "never" | "manual" | "manualIfDirty" | "all" | "allIfDirty";
 		flutterScreenshotPath: string | undefined;
 		flutterSdkPath: string | undefined;
@@ -280,6 +281,7 @@ export interface InternalExtensionApi {
 		dispose(): Promise<void>;
 	};
 	createFlutterProjectWatcher?: () => IAmDisposable;
+	createGenerateLocalizationsOnSaveHandler?: () => IAmDisposable;
 	createHotReloadOnSaveHandler?: () => IAmDisposable & { readonly hasFileSystemWatcher: boolean };
 	createWidgetPreviewManagerForTest?: (options: {
 		location: "sidebar" | "beside";

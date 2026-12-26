@@ -3,9 +3,11 @@ import * as path from "path";
 import * as sinon from "sinon";
 import * as vs from "vscode";
 import { executableNames } from "../../shared/constants";
-import { fsPath, getRandomInt } from "../../shared/utils/fs";
+import { fsPath, getRandomInt, isWithinPath } from "../../shared/utils/fs";
 import { waitFor } from "../../shared/utils/promises";
-import { activate, createTempTestFile, defer, delay, flutterHelloWorldExampleFolder, flutterHelloWorldFolder, flutterHelloWorldMainFile, helloWorldFolder, openFile, sb, setConfigForTest, setTestContent, waitForResult } from "../helpers";
+import { activate, createTempTestFile, defer, delay, flutterHelloWorldExampleFolder, flutterHelloWorldFolder, flutterHelloWorldMainFile, helloWorldFolder, openFile, privateApi, sb, setConfigForTest, setTestContent, waitForResult } from "../helpers";
+
+type GenerateLocalizationsOnSaveSetting = "never" | "manual" | "manualIfDirty" | "all" | "allIfDirty";
 
 describe("generate localizations on save", () => {
 	before("activate", () => activate());
@@ -134,6 +136,179 @@ describe("generate localizations on save", () => {
 
 		await delay(300); // Wait some time to allow for the command to run if it would.
 		assert.ok(genL10nCommand.notCalled);
+	});
+
+	describe("unit tests", () => {
+		function createHarness(initialSetting: GenerateLocalizationsOnSaveSetting = "never") {
+			const clock = sb.useFakeTimers({ shouldClearNativeTimers: true, toFake: ["setTimeout", "clearTimeout"] });
+			defer("Restore fake timers", () => clock.restore());
+
+			const onWillSaveEmitter = new vs.EventEmitter<vs.TextDocumentWillSaveEvent>();
+			const onDidSaveEmitter = new vs.EventEmitter<vs.TextDocument>();
+			defer("Dispose test emitters", () => {
+				onWillSaveEmitter.dispose();
+				onDidSaveEmitter.dispose();
+			});
+
+			sb.stub(vs.workspace, "onWillSaveTextDocument").callsFake(onWillSaveEmitter.event);
+			sb.stub(vs.workspace, "onDidSaveTextDocument").callsFake(onDidSaveEmitter.event);
+
+			const state = { setting: initialSetting };
+			sb.stub(privateApi.config, "flutterGenerateLocalizationsOnSave").get(() => state.setting);
+
+			const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
+			const genL10nCommand = executeCommand.withArgs("flutter.task.genl10n", sinon.match.any).resolves();
+
+			assert.ok(privateApi.createGenerateLocalizationsOnSaveHandler);
+			const handler = privateApi.createGenerateLocalizationsOnSaveHandler();
+			defer("Dispose GenerateLocalizationsOnSaveHandler", () => handler.dispose());
+
+			return {
+				clock,
+				fireSave: (doc: vs.TextDocument, reason = vs.TextDocumentSaveReason.Manual) => {
+					onWillSaveEmitter.fire({ document: doc, reason, waitUntil: () => undefined });
+					onDidSaveEmitter.fire(doc);
+				},
+				genL10nCommand,
+				handler,
+				onDidSaveEmitter,
+				onWillSaveEmitter,
+				state,
+			};
+		}
+
+		function fakeDocument(uri: vs.Uri, { isDirty = true, isUntitled = false } = {}): vs.TextDocument {
+			return { isDirty, isUntitled, uri } as unknown as vs.TextDocument;
+		}
+
+		it("respects flutterGenerateLocalizationsOnSave modes for manual vs auto-saves and dirty vs clean documents", () => {
+			const { clock, fireSave, genL10nCommand, onDidSaveEmitter, state } = createHarness();
+			const arbUri = vs.Uri.file(path.join(fsPath(flutterHelloWorldFolder), "app_en.arb"));
+
+			const cases: Array<{ setting: GenerateLocalizationsOnSaveSetting; reason: vs.TextDocumentSaveReason; isDirty: boolean; expectedRun: boolean }> = [
+				{ expectedRun: false, isDirty: true, reason: vs.TextDocumentSaveReason.Manual, setting: "never" },
+				{ expectedRun: false, isDirty: true, reason: vs.TextDocumentSaveReason.FocusOut, setting: "manual" },
+				{ expectedRun: false, isDirty: true, reason: vs.TextDocumentSaveReason.AfterDelay, setting: "manual" },
+				{ expectedRun: true, isDirty: false, reason: vs.TextDocumentSaveReason.Manual, setting: "manual" },
+				{ expectedRun: true, isDirty: true, reason: vs.TextDocumentSaveReason.Manual, setting: "manual" },
+				{ expectedRun: false, isDirty: false, reason: vs.TextDocumentSaveReason.Manual, setting: "manualIfDirty" },
+				{ expectedRun: false, isDirty: true, reason: vs.TextDocumentSaveReason.FocusOut, setting: "manualIfDirty" },
+				{ expectedRun: false, isDirty: true, reason: vs.TextDocumentSaveReason.AfterDelay, setting: "manualIfDirty" },
+				{ expectedRun: true, isDirty: true, reason: vs.TextDocumentSaveReason.Manual, setting: "manualIfDirty" },
+				{ expectedRun: true, isDirty: false, reason: vs.TextDocumentSaveReason.FocusOut, setting: "all" },
+				{ expectedRun: true, isDirty: false, reason: vs.TextDocumentSaveReason.AfterDelay, setting: "all" },
+				{ expectedRun: true, isDirty: true, reason: vs.TextDocumentSaveReason.Manual, setting: "all" },
+				{ expectedRun: false, isDirty: false, reason: vs.TextDocumentSaveReason.Manual, setting: "allIfDirty" },
+				{ expectedRun: false, isDirty: false, reason: vs.TextDocumentSaveReason.AfterDelay, setting: "allIfDirty" },
+				{ expectedRun: true, isDirty: true, reason: vs.TextDocumentSaveReason.FocusOut, setting: "allIfDirty" },
+				{ expectedRun: true, isDirty: true, reason: vs.TextDocumentSaveReason.AfterDelay, setting: "allIfDirty" },
+			];
+
+			for (const c of cases) {
+				genL10nCommand.resetHistory();
+				state.setting = c.setting;
+				fireSave(fakeDocument(arbUri, { isDirty: c.isDirty }), c.reason);
+				clock.tick(200);
+				assert.equal(
+					genL10nCommand.callCount,
+					c.expectedRun ? 1 : 0,
+					`Expected ${c.expectedRun ? "gen-l10n" : "no gen-l10n"} for setting=${c.setting}, reason=${c.reason}, isDirty=${c.isDirty}`,
+				);
+			}
+
+			// Without a prior onWillSave event, pending state is absent so isDirty and isAutoSave default to false.
+			genL10nCommand.resetHistory();
+			state.setting = "manualIfDirty";
+			onDidSaveEmitter.fire(fakeDocument(arbUri, { isDirty: true }));
+			clock.tick(200);
+			assert.equal(genL10nCommand.callCount, 0);
+
+			state.setting = "manual";
+			onDidSaveEmitter.fire(fakeDocument(arbUri, { isDirty: true }));
+			clock.tick(200);
+			assert.equal(genL10nCommand.callCount, 1);
+		});
+
+		it("tracks per-file dirty state independently across interleaved multi-file saves", () => {
+			const { clock, genL10nCommand, onDidSaveEmitter, onWillSaveEmitter } = createHarness("manualIfDirty");
+			const dirtyDoc = fakeDocument(vs.Uri.file(path.join(fsPath(flutterHelloWorldFolder), "app_en.arb")), { isDirty: true });
+			const cleanDoc = fakeDocument(vs.Uri.file(path.join(fsPath(flutterHelloWorldExampleFolder), "app_fr.arb")), { isDirty: false });
+
+			onWillSaveEmitter.fire({ document: dirtyDoc, reason: vs.TextDocumentSaveReason.Manual, waitUntil: () => undefined });
+			onWillSaveEmitter.fire({ document: cleanDoc, reason: vs.TextDocumentSaveReason.Manual, waitUntil: () => undefined });
+			onDidSaveEmitter.fire(dirtyDoc);
+			onDidSaveEmitter.fire(cleanDoc);
+			clock.tick(200);
+
+			assert.equal(genL10nCommand.callCount, 1);
+			const genL10nUri = genL10nCommand.firstCall.args[1] as vs.Uri;
+			assert.equal(fsPath(genL10nUri), fsPath(dirtyDoc.uri));
+		});
+
+		it("ignores arb files in .dart_tool, in non-Flutter workspace packages, outside the workspace, untitled/non-file documents, and non-arb files", () => {
+			const { clock, fireSave, genL10nCommand } = createHarness("all");
+
+			const originalGetWorkspaceFolder = vs.workspace.getWorkspaceFolder.bind(vs.workspace);
+			sb.stub(vs.workspace, "getWorkspaceFolder").callsFake((uri) =>
+				isWithinPath(fsPath(uri), fsPath(helloWorldFolder))
+					? { index: 1, name: "hello_world", uri: helloWorldFolder }
+					: originalGetWorkspaceFolder(uri),
+			);
+
+			const nonFlutterWorkspaceArb = vs.Uri.file(path.join(fsPath(helloWorldFolder), "lib", "app_en.arb"));
+			const dartToolArb = vs.Uri.file(path.join(fsPath(flutterHelloWorldFolder), ".dart_tool", "app_en.arb"));
+			const outsideWorkspaceArb = vs.Uri.file(path.join(path.dirname(fsPath(flutterHelloWorldFolder)), "outside_app_en.arb"));
+			const flutterArb = vs.Uri.file(path.join(fsPath(flutterHelloWorldFolder), "app_en.arb"));
+			const nonFileArb = vs.Uri.from({ path: fsPath(flutterArb), scheme: "git" });
+			const noExtensionFile = vs.Uri.file(path.join(fsPath(flutterHelloWorldFolder), "README"));
+			const nonArbFile = vs.Uri.file(path.join(fsPath(flutterHelloWorldFolder), "notes.txt"));
+
+			const ignoredDocs = [
+				fakeDocument(dartToolArb),
+				fakeDocument(outsideWorkspaceArb),
+				fakeDocument(nonFlutterWorkspaceArb),
+				fakeDocument(flutterArb, { isUntitled: true }),
+				fakeDocument(nonFileArb),
+				fakeDocument(noExtensionFile),
+				fakeDocument(nonArbFile),
+			];
+
+			for (const doc of ignoredDocs)
+				fireSave(doc);
+
+			clock.tick(200);
+			assert.equal(genL10nCommand.callCount, 0);
+		});
+
+		it("debounces rapid saves per project and cancels pending timers on dispose", () => {
+			const { clock, fireSave, genL10nCommand, handler } = createHarness("all");
+			const firstArb = fakeDocument(vs.Uri.file(path.join(fsPath(flutterHelloWorldFolder), "first.arb")));
+			const secondArb = fakeDocument(vs.Uri.file(path.join(fsPath(flutterHelloWorldFolder), "second.arb")));
+			const exampleArb = fakeDocument(vs.Uri.file(path.join(fsPath(flutterHelloWorldExampleFolder), "example.arb")));
+
+			fireSave(firstArb);
+			clock.tick(150);
+			assert.equal(genL10nCommand.callCount, 0);
+
+			fireSave(secondArb);
+			clock.tick(199);
+			assert.equal(genL10nCommand.callCount, 0);
+
+			clock.tick(1);
+			assert.equal(genL10nCommand.callCount, 1);
+			assert.equal(fsPath(genL10nCommand.firstCall.args[1] as vs.Uri), fsPath(secondArb.uri));
+
+			genL10nCommand.resetHistory();
+			fireSave(firstArb);
+			fireSave(exampleArb);
+			handler.dispose();
+			clock.tick(500);
+			assert.equal(genL10nCommand.callCount, 0);
+
+			fireSave(secondArb);
+			clock.tick(500);
+			assert.equal(genL10nCommand.callCount, 0);
+		});
 	});
 });
 
