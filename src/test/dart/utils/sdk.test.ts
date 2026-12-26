@@ -9,7 +9,7 @@ import { GetSDKCommandConfig } from "../../../shared/interfaces";
 import { PromiseCompleter } from "../../../shared/utils";
 import { fsPath, pubspecContentReferencesFlutter } from "../../../shared/utils/fs";
 import { WorkspaceContext } from "../../../shared/workspace";
-import { activate, defer, deferUntilLast, delay, extApi, fixPath, getRandomTempFolder, helloWorldFolder, privateApi, sb, setConfigForTest, tryDelete } from "../../helpers";
+import { activate, defer, deferUntilLast, delay, extApi, fixPath, getRandomTempFolder, helloWorldFolder, privateApi, sb, setConfigForTest, tryDelete, waitForResult } from "../../helpers";
 import { ChildProcessSpawnStub, FakeSpawnResult } from "../../mocks/child_process_spawn_stub";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -1742,7 +1742,7 @@ describe("ensureFlutterInitialized", () => {
 		const infoSpy = sb.spy(privateApi.logger, "info");
 		const warnSpy = sb.spy(privateApi.logger, "warn");
 		const errorSpy = sb.spy(privateApi.logger, "error");
-		const channelShowSpy = sb.spy(privateApi.getOutputChannel("flutter initialization"), "show");
+		const channelShowStub = sb.stub(privateApi.getOutputChannel("flutter initialization"), "show");
 		const showErrorMessage = sb.stub(vs.window, "showErrorMessage").resolves(undefined);
 		const withProgress = sb.stub(vs.window, "withProgress");
 
@@ -1751,7 +1751,7 @@ describe("ensureFlutterInitialized", () => {
 		spawn.assertCalls([{ bin: fakeFlutterScript, args: ["--suppress-analytics", "--help"], cwd: undefined }]);
 		assert.ok(infoSpy.calledWith("Flutter initialized!"));
 		assert.equal(infoSpy.calledWith("Flushing log messages..."), false);
-		assert.equal(channelShowSpy.called, false);
+		assert.equal(channelShowStub.called, false);
 		assert.equal(showErrorMessage.called, false);
 		assert.equal(withProgress.called, false);
 		assert.equal(warnSpy.called, false);
@@ -1763,36 +1763,34 @@ describe("ensureFlutterInitialized", () => {
 		const infoSpy = sb.spy(privateApi.logger, "info");
 		const warnSpy = sb.spy(privateApi.logger, "warn");
 		const errorSpy = sb.spy(privateApi.logger, "error");
-		const channelShowSpy = sb.spy(privateApi.getOutputChannel("flutter initialization"), "show");
+		const channelShowStub = sb.stub(privateApi.getOutputChannel("flutter initialization"), "show");
 		const showErrorMessage = sb.stub(vs.window, "showErrorMessage").resolves(undefined);
-		const showTextDocument = sb.stub(vs.window, "showTextDocument").resolves(undefined);
+		const openTextDocument = sb.spy(vs.workspace, "openTextDocument");
 
 		await runEnsureFlutterInitialized(fakeFlutterScript);
+		// Let the fire-and-forget showErrorMessage().then(...) handler settle before asserting or restoring stubs.
 		await Promise.resolve();
 
 		const expectedMessage = "Failed to initialize Flutter: Process exited with code 2.";
-		assert.equal(channelShowSpy.calledOnce, true);
+		assert.equal(channelShowStub.calledOnce, true);
 		assert.ok(infoSpy.calledWith("Flushing log messages..."));
 		assert.ok(infoSpy.getCalls().some((c) => typeof c.args[0] === "string" && c.args[0].includes("flutter init failure detail")));
 		assert.ok(errorSpy.calledWith(expectedMessage));
 		assert.ok(warnSpy.calledWith(`Flutter initialization failed, proceeding without! Error: ${expectedMessage}`));
 		assert.ok(showErrorMessage.calledOnceWithExactly(expectedMessage, showLogAction));
-		assert.equal(showTextDocument.called, false);
+		assert.equal(openTextDocument.called, false);
 	});
 
 	it("opens the ring log when clicking Show Log after failure", async () => {
 		ChildProcessSpawnStub.flutterHelp({ exitCode: 1, stderr: "init failure ring log marker\n" });
 		sb.stub(privateApi.getOutputChannel("flutter initialization"), "show");
 		sb.stub(vs.window, "showErrorMessage").resolves(showLogAction);
-		const shownDoc = new PromiseCompleter<vs.TextDocument>();
-		const showTextDocument = sb.stub(vs.window, "showTextDocument").callsFake((doc: vs.TextDocument) => {
-			defer("delete temp log file", () => tryDelete(fsPath(doc.uri)));
-			shownDoc.resolve(doc);
-			return Promise.resolve(undefined as unknown as vs.TextEditor);
-		});
+		const showTextDocument = sb.stub(vs.window, "showTextDocument").resolves(undefined);
 
 		await runEnsureFlutterInitialized(fakeFlutterScript);
-		const doc = await shownDoc.promise;
+		await waitForResult(() => showTextDocument.calledOnce);
+		const doc = showTextDocument.firstCall.args[0] as vs.TextDocument;
+		defer("delete temp log file", () => tryDelete(fsPath(doc.uri)));
 		const logText = doc.getText();
 
 		assert.equal(showTextDocument.calledOnce, true);
@@ -1814,7 +1812,7 @@ describe("ensureFlutterInitialized", () => {
 		const infoSpy = sb.spy(privateApi.logger, "info");
 		const warnSpy = sb.spy(privateApi.logger, "warn");
 		const errorSpy = sb.spy(privateApi.logger, "error");
-		const channelShowSpy = sb.spy(privateApi.getOutputChannel("flutter initialization"), "show");
+		const channelShowStub = sb.stub(privateApi.getOutputChannel("flutter initialization"), "show");
 		const showErrorMessage = sb.stub(vs.window, "showErrorMessage").resolves(undefined);
 
 		const initPromise = runEnsureFlutterInitialized(fakeFlutterScript);
@@ -1842,7 +1840,7 @@ describe("ensureFlutterInitialized", () => {
 		await initPromise;
 
 		const expectedMessage = "Flutter initialization was cancelled.";
-		assert.equal(channelShowSpy.calledOnce, true);
+		assert.equal(channelShowStub.calledOnce, true);
 		assert.ok(errorSpy.calledWith(expectedMessage));
 		assert.ok(warnSpy.calledWith(`Flutter initialization failed, proceeding without! Error: ${expectedMessage}`));
 		assert.ok(showErrorMessage.calledOnceWithExactly(expectedMessage, showLogAction));
