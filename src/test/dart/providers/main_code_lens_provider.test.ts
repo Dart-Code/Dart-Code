@@ -2,7 +2,7 @@ import { strict as assert } from "assert";
 import * as vs from "vscode";
 import { disposeAll } from "../../../shared/utils";
 import { fsPath } from "../../../shared/utils/fs";
-import { activate, addLaunchConfigsForTest, extApi, getCodeLens, getPackages, helloWorldFolder, helloWorldMainFile, helloWorldTestFolder, helloWorldTestMainFile, openFile, positionOf, privateApi, waitForResult } from "../../helpers";
+import { activate, addLaunchConfigsForTest, defer, extApi, getCodeLens, getPackages, helloWorldFolder, helloWorldMainFile, helloWorldTestFolder, helloWorldTestMainFile, openFile, positionOf, privateApi, waitForResult } from "../../helpers";
 
 describe("main_code_lens", () => {
 	before("get packages", () => getPackages());
@@ -302,6 +302,23 @@ describe("main_code_lens", () => {
 			} finally {
 				disposable.dispose();
 			}
+		});
+
+		it("preserves earlier suppression when a later matching rule has an undefined option", async () => {
+			const disposables = [
+				extApi.features.codeLens.suppress([helloWorldFolder], { main: true }),
+				extApi.features.codeLens.suppress([helloWorldFolder], { main: undefined, test: true }),
+			];
+			defer("dispose suppressions", () => disposeAll(disposables));
+
+			const editor = await openFile(helloWorldMainFile);
+			await waitForResult(() => !!privateApi.fileTracker.getOutlineFor(helloWorldMainFile));
+
+			const fileCodeLens = await getCodeLens(editor.document);
+			const targetPos = positionOf("main^() async {");
+
+			const codeLensForTarget = fileCodeLens.filter((cl) => cl.range.start.line === targetPos.line);
+			assert.equal(codeLensForTarget.length, 0);
 		});
 	});
 });

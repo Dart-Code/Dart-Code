@@ -2,7 +2,7 @@ import * as vs from "vscode";
 import { IAmDisposable } from "../../../../../src/shared/interfaces";
 import { fsPath, isWithinPathOrEqual } from "../../../../../src/shared/utils/fs";
 
-interface FeatureOverrideRule<TOptions> {
+interface FeatureOverrideRule<TOptions extends object> {
 	folders: vs.Uri[];
 	options: TOptions;
 }
@@ -12,7 +12,7 @@ interface FeatureOverrideRule<TOptions> {
 /// Rules are stored in order and the latest matching rule with an explicit option wins.
 ///
 /// @template TOptions The type of options that can be overridden (properties should be optional settings/flags).
-export class FeatureOverrideManager<TOptions> {
+export class FeatureOverrideManager<TOptions extends object> {
 	private rules: Array<FeatureOverrideRule<TOptions>> = [];
 	private onDidChangeEmitter = new vs.EventEmitter<void>();
 	public readonly onDidChange = this.onDidChangeEmitter.event;
@@ -43,24 +43,19 @@ export class FeatureOverrideManager<TOptions> {
 		const resourcePath = fsPath(uri);
 		const result: Partial<TOptions> = {};
 
-		// Iterate through rules in order, latest match wins
+		// Iterate through rules in order so the latest match wins.
 		for (const rule of this.rules) {
-			// Check if resource is within any of the rule's folders
-			const matches = rule.folders.some((folder) => {
-				const folderPath = fsPath(folder);
-				return isWithinPathOrEqual(resourcePath, folderPath);
-			});
+			// Guard against untyped JS callers passing null/undefined options via the public API.
+			if (!rule.options)
+				continue;
+			if (!rule.folders.some((folder) => isWithinPathOrEqual(resourcePath, fsPath(folder))))
+				continue;
 
-			if (matches) {
-				// Only update properties that have explicit values (not undefined)
-				for (const key in rule.options) {
-					if (Object.prototype.hasOwnProperty.call(rule.options, key)) {
-						const value = rule.options[key];
-						if (value !== undefined) {
-							result[key as keyof TOptions] = value;
-						}
-					}
-				}
+			// Only update properties that have explicit values (not undefined).
+			for (const key of Object.keys(rule.options) as Array<keyof TOptions>) {
+				const value = rule.options[key];
+				if (value !== undefined)
+					result[key] = value;
 			}
 		}
 
