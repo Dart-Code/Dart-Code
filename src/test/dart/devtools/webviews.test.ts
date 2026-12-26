@@ -456,8 +456,10 @@ describe("DevTools and Widget Preview webviews", () => {
 	it("buffers SidebarDevTools URLs until revealed and focuses the view when forceShow is true", async () => {
 		const { providers } = stubWebviewApis();
 		assert.ok(privateApi.webViewsForTest);
+		const exposeUrlSpy = sb.spy(privateApi.envUtils, "exposeUrl");
 		const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
 		const setContextCommand = executeCommand.withArgs("setContext", `${SIDEBAR_DEVTOOLS_AVAILABLE_PREFIX}${widgetInspectorPage.id}`, true).resolves();
+		executeCommand.withArgs("setContext", `${SIDEBAR_DEVTOOLS_AVAILABLE_PREFIX}${cpuProfilerPage.id}`, true).resolves();
 		const inspectorFocus = executeCommand.withArgs("sidebarDevToolsInspector.focus").resolves();
 		const cpuFocus = executeCommand.withArgs("sidebarDevToolsCpuProfiler.focus").resolves();
 
@@ -468,8 +470,9 @@ describe("DevTools and Widget Preview webviews", () => {
 		const provider = providers.get("sidebarDevToolsInspector");
 		assert.ok(provider);
 
-		// Buffer a URL while hidden; it must not focus the view yet.
+		// Buffer a URL while hidden; it must not expose the URL or focus the view yet.
 		await sidebar.setUrls({ authUrls: undefined, viewUrl: "http://127.0.0.1:9100/inspector?buffered=1" }, false);
+		assert.equal(exposeUrlSpy.notCalled, true);
 		assert.equal(inspectorFocus.notCalled, true);
 
 		const rec = createRecorder();
@@ -478,16 +481,18 @@ describe("DevTools and Widget Preview webviews", () => {
 		await provider.resolveWebviewView(view, { state: undefined }, fakeCancellationToken);
 		// resolveWebviewView calls onShown() without awaiting it, which awaits exposeWebViewUrls before posting.
 		await waitForResult(() => rec.postedMessages.length === 1);
+		assert.equal(exposeUrlSpy.callCount, 1);
 		assertSetUrlsMessage(rec.postedMessages[0], "http://127.0.0.1:9100/inspector?buffered=1");
 		assert.equal(inspectorFocus.notCalled, true);
 		assert.equal(showSpy.notCalled, true);
 
-		// Re-resolving an already-loaded view returns early from onShown() without re-posting the URL.
+		// Re-resolving an already-loaded view returns early from onShown() without calling exposeUrl() again.
 		await provider.resolveWebviewView(view, { state: undefined }, fakeCancellationToken);
-		await Promise.resolve();
+		assert.equal(exposeUrlSpy.callCount, 1);
 		assert.equal(rec.postedMessages.length, 1);
 
 		await sidebar.setUrls({ authUrls: undefined, viewUrl: "http://127.0.0.1:9100/inspector?forced=1" }, true);
+		assert.equal(exposeUrlSpy.callCount, 2);
 		assert.equal(rec.postedMessages.length, 2);
 		assertSetUrlsMessage(rec.postedMessages[1], "http://127.0.0.1:9100/inspector?forced=1");
 		assert.equal(inspectorFocus.calledOnceWithExactly("sidebarDevToolsInspector.focus"), true);
@@ -518,7 +523,8 @@ describe("DevTools and Widget Preview webviews", () => {
 		assert.ok(provider);
 
 		const rec = createRecorder();
-		await provider.resolveWebviewView(fakeView(rec), { state: undefined }, fakeCancellationToken);
+		const view = fakeView(rec);
+		await provider.resolveWebviewView(view, { state: undefined }, fakeCancellationToken);
 		assert.equal(spawnStub.calledOnceWithExactly(undefined, {
 			commandSource: CommandSource.onSidebarShown,
 			location: "sidebar",
@@ -527,7 +533,7 @@ describe("DevTools and Widget Preview webviews", () => {
 		assert.equal(rec.postedMessages.length, 0);
 
 		// Subsequent reveals do not re-spawn the static tool.
-		await provider.resolveWebviewView(fakeView(rec), { state: undefined }, fakeCancellationToken);
+		await provider.resolveWebviewView(view, { state: undefined }, fakeCancellationToken);
 		assert.equal(spawnStub.callCount, 1);
 
 		await sidebar.setUrls({ authUrls: undefined, viewUrl: "http://127.0.0.1:9100/deep-links?c=1" }, false);
