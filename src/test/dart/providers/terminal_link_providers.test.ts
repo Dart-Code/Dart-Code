@@ -138,9 +138,13 @@ describe("DartFileUriTerminalLinkProvider", () => {
 
 			assert.equal(jumpToLineCol.calledOnce, true);
 			const args = jumpToLineCol.firstCall.args as unknown[];
+			assert.equal(args.length, 4);
 			const targetUri = args[1];
 			assert.ok(targetUri instanceof vs.Uri);
-			assert.equal(fsPath(targetUri), "C:\\foo\\bar.dart");
+			// Assert raw .path so fsPath() does not mask a missing normalization in handleTerminalLink.
+			assert.equal(targetUri.path, "/C:/foo/bar.dart");
+			assert.equal(args[2], 5);
+			assert.equal(args[3], 8);
 		}
 	});
 
