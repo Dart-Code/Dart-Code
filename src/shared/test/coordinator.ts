@@ -6,6 +6,7 @@ import { TestStatus } from "../enums";
 import { IAmDisposable, Logger, Range } from "../interfaces";
 import { ErrorNotification, GroupNotification, Notification, PrintNotification, SuiteNotification, TestDoneNotification, TestItem, TestStartNotification } from "../test_protocol";
 import { disposeAll } from "../utils";
+import { DocumentCache } from "../utils/document_cache";
 import { forceWindowsDriveLetterToUppercase, forceWindowsDriveLetterToUppercaseInUriString, fsPath, normalizeSlashes, uriComparisonString } from "../utils/fs";
 import { TestOutlineVisitor } from "../utils/outline";
 import { isSetupOrTeardownTestName, isSuiteLoadTest, suiteLoadTestName } from "../utils/test";
@@ -20,7 +21,7 @@ export class TestSessionCoordinator implements IAmDisposable {
 	 * it is correctly ended when the debug session ends, even if we don't get the correct
 	 * end events.
 	 */
-	private owningDebugSessions: Record<string, string | undefined> = {};
+	private readonly owningDebugSessions = new DocumentCache<{ debugSessionID: string, suitePath: string }>();
 
 	/** For a given debug session, lookups by IDs to get back to the suite. */
 	private debugSessionLookups: Record<string, {
@@ -33,7 +34,7 @@ export class TestSessionCoordinator implements IAmDisposable {
 	 * A link between a suite path and a visitor for visiting its latest outline data.
 	 * This data is refreshed when a test suite starts running.
 	 */
-	private suiteOutlineVisitors: Record<string, TestOutlineVisitor | undefined> = {};
+	private readonly suiteOutlineVisitors = new DocumentCache<TestOutlineVisitor>();
 
 	/**
 	 * For each debug session ID, stores a mapping of phantom (empty) groups and their parent IDs so we can
@@ -82,15 +83,14 @@ export class TestSessionCoordinator implements IAmDisposable {
 		dartCodeDebugSessionID ??= `untagged-session-${debugSessionID}`;
 
 		// Get the suite paths that have us as the owning debug session.
-		const suitePaths = Object.keys(this.owningDebugSessions).filter((suitePath) => {
-			const owningSessionID = this.owningDebugSessions[suitePath];
-			return owningSessionID === debugSessionID;
-		});
+		const suitePaths = [...this.owningDebugSessions.values()]
+			.filter((entry) => entry.debugSessionID === debugSessionID)
+			.map((entry) => entry.suitePath);
 
 		// End them all and remove from the lookups.
 		for (const suitePath of suitePaths) {
-			delete this.owningDebugSessions[suitePath];
-			delete this.suiteOutlineVisitors[suitePath];
+			this.owningDebugSessions.deleteForPath(suitePath);
+			this.suiteOutlineVisitors.deleteForPath(suitePath);
 			this.handleSuiteEnd(dartCodeDebugSessionID, suitePath);
 		}
 
@@ -180,7 +180,7 @@ export class TestSessionCoordinator implements IAmDisposable {
 		const lookup = this.getOrCreateSessionLookup(dartCodeDebugSessionID);
 
 		const suiteData = this.data.suiteDiscovered(dartCodeDebugSessionID, evt.suite.path);
-		this.owningDebugSessions[suiteData.path] = debugSessionID;
+		this.owningDebugSessions.setForPath(suiteData.path, { debugSessionID, suitePath: suiteData.path });
 
 		// As well as forcing discovery, we know this suite is running.
 		this.data.suiteStarted(dartCodeDebugSessionID, suiteData.path);
@@ -194,7 +194,7 @@ export class TestSessionCoordinator implements IAmDisposable {
 
 	private captureTestOutlne(suitePath: string) {
 		const visitor = new TestOutlineVisitor(this.logger, suitePath);
-		this.suiteOutlineVisitors[suitePath] = visitor;
+		this.suiteOutlineVisitors.setForPath(suitePath, visitor);
 		const outline = this.fileTracker.getOutlineFor(URI.file(suitePath));
 		if (outline)
 			visitor.visit(outline);
@@ -368,7 +368,7 @@ The test description was: .*
 		// there and use its range. Otherwise, just make a range that goes from the start position to the next line (assuming the rest
 		// of the line is the test name, and we can at least support running it there).
 		const testsOnLine = (!nodePath || uriComparisonString(URI.file(nodePath)) === uriComparisonString(URI.file(suite.path)))
-			? this.suiteOutlineVisitors[suite.path]?.testsByLine[zeroBasedLine]
+			? this.suiteOutlineVisitors.getForPath(suite.path)?.testsByLine[zeroBasedLine]
 			: undefined;
 		const test = testsOnLine ? testsOnLine.find((t) => t.range.start.character === zeroBasedCharacter) : undefined;
 
