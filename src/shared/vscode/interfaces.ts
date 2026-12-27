@@ -1,4 +1,5 @@
-import { BreakpointsChangeEvent, CancellationToken, DebugAdapterDescriptor, DebugAdapterTrackerFactory, DebugConfiguration, DebugConfigurationProvider, DebugSession, DebugSessionCustomEvent, DecorationOptions, Event, McpServerDefinitionProvider, OutputChannel, Progress, QuickPickItem, StatusBarItem, Task, TestController, TestItem, TestRun, TestRunRequest, TextDocument, TextEditor, ThemeColor, TreeDataProvider, TreeItem, Uri } from "vscode";
+import { BreakpointsChangeEvent, CancellationToken, DebugAdapterDescriptor, DebugAdapterTrackerFactory, DebugConfiguration, DebugConfigurationProvider, DebugSession, DebugSessionCustomEvent, DecorationOptions, Event, McpServerDefinitionProvider, OutputChannel, Progress, QuickPickItem, Range, StatusBarItem, Task, TestController, TestItem, TestRun, TestRunRequest, TextDocument, TextEditor, ThemeColor, TreeDataProvider, TreeItem, Uri } from "vscode";
+import { NotificationType } from "vscode-languageclient";
 import * as lsp from "../analysis/lsp/custom_protocol";
 import { Analyzer } from "../analyzer";
 import { DartCapabilities } from "../capabilities/dart";
@@ -119,6 +120,13 @@ export interface FlutterCommandHandler {
 	promptForNameWithSettings(defaultName: string, folderPath: string, draft: FlutterCreateSettingsDraft): Promise<FlutterProjectNamePromptResult>;
 }
 
+export interface ClosingLabelsClient {
+	onNotification(type: NotificationType<lsp.ClosingLabelsParams>, handler: (params: lsp.ClosingLabelsParams) => void): IAmDisposable;
+	protocol2CodeConverter: {
+		asRange(value: lsp.ClosingLabel["range"]): Range;
+	};
+}
+
 export interface InternalExtensionApi {
 	addDependencyCommand: {
 		cache: PackageCacheData | undefined;
@@ -143,6 +151,8 @@ export interface InternalExtensionApi {
 		analyzerPath: string | undefined;
 		analyzerVmAdditionalArgs: string[];
 		buildRunnerAdditionalArgs: string[];
+		closingLabelsPrefix: string;
+		closingLabelsTextStyle: string;
 		configChangeDebounceDelayMs: number;
 		customDartDapPath: string | undefined;
 		customFlutterDapPath: string | undefined;
@@ -282,6 +292,7 @@ export interface InternalExtensionApi {
 		readonly currentFetchPromise: Promise<void> | undefined;
 		readonly initialLoadPromise: Promise<void>;
 	};
+	createClosingLabelsDecorations?: (client: ClosingLabelsClient) => IAmDisposable;
 	createFlutterDaemonForTest?: (options?: { isolateLogger?: boolean; portFromLocalExtension?: number }) => {
 		daemon: NonNullable<InternalExtensionApi["flutterDaemon"]>;
 		dispose(): Promise<void>;

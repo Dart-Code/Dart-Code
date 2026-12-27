@@ -778,6 +778,7 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 			config,
 			context: extContext,
 			createAddDependencyCommandForTest: (extensionStorageUri) => new AddDependencyCommand(logger, extContext, workspaceContext, dartCapabilities, pubApi, analytics, extensionStorageUri),
+			createClosingLabelsDecorations: (client) => new LspClosingLabelsDecorations(client),
 			createFlutterDaemonForTest: workspaceContext.hasAnyFlutterProjects && sdks.flutter
 				? (options?: { isolateLogger?: boolean; portFromLocalExtension?: number }) => {
 					const subscriptions: IAmDisposable[] = [];
