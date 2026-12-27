@@ -771,39 +771,18 @@ export class DebugCommands implements IAmDisposable {
 		const body = customEvent.body as Record<string, unknown>;
 
 		if (event === "dart.webLaunchUrl") {
-			const launched = !!body.launched;
-			if (!launched && !session.session.configuration.suppressWebServerDeviceBrowserLaunch) {
-				try {
-					await envUtils.openInBrowser(body.url as string, this.logger);
-				} catch {
-					this.logger.error(`Failed to launch URL from Flutter app.webLaunchUrl event: ${String(body.url)}`);
-				}
-			}
+			await this.openWebLaunchUrl(session, body.url as string, !!body.launched);
 		} else if (event === "dart.exposeUrl") {
 			const originalUrl = body.url as string;
-			try {
-				const exposedUrl = await envUtils.exposeUrl(originalUrl, this.logger);
-				await session.session.customRequest("exposeUrlResponse", { originalUrl, exposedUrl });
-			} catch (e) {
-				this.logger.error(`Failed to expose URL ${originalUrl}: ${String(e)}`);
-				await session.session.customRequest("exposeUrlResponse", { originalUrl, exposedUrl: originalUrl });
-			}
+			const exposedUrl = await this.exposeUrlOrFallback(originalUrl);
+			await session.session.customRequest("exposeUrlResponse", { originalUrl, exposedUrl });
 		} else if (event === "flutter.forwardedEvent") {
 			const forwardedEvent = body.event as string;
 			const params = body.params as Record<string, unknown>;
 			switch (forwardedEvent) {
-				case "app.webLaunchUrl": {
-					const url = params.url as string;
-					const launched = !!params.launched;
-					if (!launched && !session.session.configuration.suppressWebServerDeviceBrowserLaunch) {
-						try {
-							await envUtils.openInBrowser(url, this.logger);
-						} catch {
-							this.logger.error(`Failed to launch URL from Flutter app.webLaunchUrl event: ${url}`);
-						}
-					}
+				case "app.webLaunchUrl":
+					await this.openWebLaunchUrl(session, params.url as string, !!params.launched);
 					break;
-				}
 				case "app.warning": {
 					const warningId = params.warningId as string;
 					const warningText = params.warning as string;
@@ -841,18 +820,9 @@ export class DebugCommands implements IAmDisposable {
 			let error;
 			try {
 				switch (method) {
-					case "app.exposeUrl": {
-						const originalUrl = params.url as string;
-						let url;
-						try {
-							url = await envUtils.exposeUrl(originalUrl, this.logger);
-						} catch (e) {
-							this.logger.error(`Failed to expose URL ${originalUrl}: ${String(e)}`);
-							url = originalUrl;
-						}
-						result = { url };
+					case "app.exposeUrl":
+						result = { url: await this.exposeUrlOrFallback(params.url as string) };
 						break;
-					}
 				}
 			} catch (e) {
 				error = String(e);
@@ -915,32 +885,21 @@ export class DebugCommands implements IAmDisposable {
 			// overlapping notifications into a single one to avoid them stacking up when they are debounced
 			// by Flutter. To do this, we will keep the first one active, and just reassign it into the ID
 			// of the latest one, and not start a new progress notification.
-			if (isHotReload) {
-				if (this.currentHotReloadProgressId) {
-					const currentHotReload = session.progress[this.currentHotReloadProgressId];
-					if (currentHotReload && !currentHotReload.isComplete) {
-						// Take over the previous progress.
-						session.progress[progressId] = currentHotReload;
-						delete session.progress[this.currentHotReloadProgressId];
-
-						this.currentHotReloadProgressId = progressId;
-						return;
-					}
+			const hotProgressKey = isHotReload
+				? "currentHotReloadProgressId"
+				: isHotRestart
+					? "currentHotRestartProgressId"
+					: undefined;
+			if (hotProgressKey) {
+				const previousProgressId = this[hotProgressKey];
+				this[hotProgressKey] = progressId;
+				const previousProgress = previousProgressId ? session.progress[previousProgressId] : undefined;
+				if (previousProgressId && previousProgress && !previousProgress.isComplete) {
+					// Take over the previous progress.
+					session.progress[progressId] = previousProgress;
+					delete session.progress[previousProgressId];
+					return;
 				}
-				this.currentHotReloadProgressId = progressId;
-			} else if (isHotRestart) {
-				if (this.currentHotRestartProgressId) {
-					const currentHotRestart = session.progress[this.currentHotRestartProgressId];
-					if (currentHotRestart && !currentHotRestart.isComplete) {
-						// Take over the previous progress.
-						session.progress[progressId] = currentHotRestart;
-						delete session.progress[this.currentHotRestartProgressId];
-
-						this.currentHotRestartProgressId = progressId;
-						return;
-					}
-				}
-				this.currentHotRestartProgressId = progressId;
 			}
 
 			await vs.window.withProgress(
@@ -981,62 +940,18 @@ export class DebugCommands implements IAmDisposable {
 			if (data.devToolsUrl !== (await this.devTools.devtoolsUrl))
 				return;
 
-			// To avoid spam, when we show this dialog we will set a flag that prevents any more
-			// of these types of dialogs until it is dismissed or 5 seconds have passed.
-			this.suppressFlutterWidgetErrors = true;
-			const timer = setTimeout(() => this.suppressFlutterWidgetErrors = false, 5000);
-
-			const inspectAction = `Inspect Widget`;
-			const choice = await vs.window.showWarningMessage(data.errorDescription, inspectAction, doNotAskAgainAction);
-			if (choice === inspectAction && session.vmServiceUri) {
-				void this.devTools.spawn(
-					session as DartDebugSessionInformation & { vmServiceUri: string },
-					{
-						inspectorRef: data.inspectorReference,
-						pageId: widgetInspectorPage.id,
-					},
-					true,
-				);
-			} else if (choice === doNotAskAgainAction) {
-				void config.setShowInspectorNotificationsForWidgetErrors(false);
-			}
-			clearTimeout(timer);
-			this.suppressFlutterWidgetErrors = false;
+			await this.showWidgetErrorNotification(session, data.errorDescription, () => ({
+				inspectorRef: data.inspectorReference,
+				pageId: widgetInspectorPage.id,
+			}));
 		} else if (event === "dart.flutter.devToolsDeepLink") { // New DAP deep links
-			if (this.suppressFlutterWidgetErrors || !config.showInspectorNotificationsForWidgetErrors)
-				return;
-
 			// "event":"dart.flutter.devToolsDeepLink",
 			// "body":{
 			//   "summary":"A RenderFlex overflowed by 266 pixels on the right.",
 			//   "deepLinkUrl":"http://example.org/#/inspector?uri&inspectorRef=inspector-0"
 			// }
 			const data = customEvent.body as DevToolsDeepLinkData;
-
-			// To avoid spam, when we show this dialog we will set a flag that prevents any more
-			// of these types of dialogs until it is dismissed or 5 seconds have passed.
-			this.suppressFlutterWidgetErrors = true;
-			const timer = setTimeout(() => this.suppressFlutterWidgetErrors = false, 5000);
-
-			const inspectAction = `Inspect Widget`;
-			const choice = await vs.window.showWarningMessage(data.summary, inspectAction, doNotAskAgainAction);
-			if (choice === inspectAction && session.vmServiceUri) {
-				const link = this.parseDeepLinkUri(data.deepLinkUrl);
-				if (link) {
-					void this.devTools.spawn(
-						session as DartDebugSessionInformation & { vmServiceUri: string },
-						{
-							inspectorRef: link.inspectorRef,
-							pageId: link.pageId,
-						},
-						true,
-					);
-				}
-			} else if (choice === doNotAskAgainAction) {
-				void config.setShowInspectorNotificationsForWidgetErrors(false);
-			}
-			clearTimeout(timer);
-			this.suppressFlutterWidgetErrors = false;
+			await this.showWidgetErrorNotification(session, data.summary, () => this.parseDeepLinkUri(data.deepLinkUrl));
 		} else if (event === "flutter.appStarted") {
 			session.hasStarted = true;
 			debugSessionChangedEmitter.fire(session);
@@ -1051,6 +966,72 @@ export class DebugCommands implements IAmDisposable {
 			session.supportsHotReload = body?.supportsRestart as boolean | undefined;
 			debugSessionChangedEmitter.fire(session);
 			debugSessionsChangedEmitter.fire();
+		}
+	}
+
+	/**
+	 * Opens a web launch URL in the browser unless it was already launched or browser launching is suppressed.
+	 */
+	private async openWebLaunchUrl(session: DartDebugSessionInformation, url: string, launched: boolean): Promise<void> {
+		if (launched || session.session.configuration.suppressWebServerDeviceBrowserLaunch)
+			return;
+		try {
+			await envUtils.openInBrowser(url, this.logger);
+		} catch {
+			this.logger.error(`Failed to launch URL from Flutter app.webLaunchUrl event: ${String(url)}`);
+		}
+	}
+
+	/**
+	 * Exposes a local URL via VS Code's environment utilities, logging and falling back to the original URL on error.
+	 */
+	private async exposeUrlOrFallback(originalUrl: string): Promise<string> {
+		try {
+			return await envUtils.exposeUrl(originalUrl, this.logger);
+		} catch (e) {
+			this.logger.error(`Failed to expose URL ${originalUrl}: ${String(e)}`);
+			return originalUrl;
+		}
+	}
+
+	/**
+	 * Prompts the user to inspect a Flutter widget error, temporarily suppressing
+	 * duplicate notifications while the dialog is open.
+	 */
+	private async showWidgetErrorNotification(
+		session: DartDebugSessionInformation,
+		message: string,
+		getTarget: () => { pageId: string; inspectorRef: string | undefined } | undefined,
+	): Promise<void> {
+		if (this.suppressFlutterWidgetErrors || !config.showInspectorNotificationsForWidgetErrors)
+			return;
+
+		// To avoid spam, when we show this dialog we will set a flag that prevents any more
+		// of these types of dialogs until it is dismissed or 5 seconds have passed.
+		this.suppressFlutterWidgetErrors = true;
+		const timer = setTimeout(() => this.suppressFlutterWidgetErrors = false, 5000);
+
+		try {
+			const inspectAction = "Inspect Widget";
+			const choice = await vs.window.showWarningMessage(message, inspectAction, doNotAskAgainAction);
+			if (choice === inspectAction && session.vmServiceUri) {
+				const target = getTarget();
+				if (target) {
+					void this.devTools.spawn(
+						session as DartDebugSessionInformation & { vmServiceUri: string },
+						{
+							inspectorRef: target.inspectorRef,
+							pageId: target.pageId,
+						},
+						true,
+					);
+				}
+			} else if (choice === doNotAskAgainAction) {
+				void config.setShowInspectorNotificationsForWidgetErrors(false);
+			}
+		} finally {
+			clearTimeout(timer);
+			this.suppressFlutterWidgetErrors = false;
 		}
 	}
 

@@ -1063,12 +1063,24 @@ describe("debug commands", () => {
 			assert.equal(dartSession.progress.hotReload_1, undefined);
 			assert.equal(dartSession.progress.hotReload_2, reloadProgress1);
 
+			// Starting a hot reload with the same progressId completes the previous one and starts a fresh notification.
+			privateApi.debugCommands.handleDebugSessionCustomEvent({
+				body: { message: "Reloading 2 again...", progressId: "hotReload_2", title: "Flutter" },
+				event: "dart.progressStart",
+				session,
+			});
+			assert.equal(reloadProgress1.isComplete, true);
+			assert.equal(withProgress.callCount, 2);
+			const reloadProgress2 = dartSession.progress.hotReload_2;
+			assert.ok(reloadProgress2);
+			assert.notStrictEqual(reloadProgress2, reloadProgress1);
+
 			privateApi.debugCommands.handleDebugSessionCustomEvent({
 				body: { progressId: "hotReload_2" },
 				event: "dart.progressEnd",
 				session,
 			});
-			assert.equal(reloadProgress1.isComplete, true);
+			assert.equal(reloadProgress2.isComplete, true);
 
 			// Overlapping hot-restart progress notifications should collapse.
 			withProgress.resetHistory();
@@ -1108,7 +1120,8 @@ describe("debug commands", () => {
 			const showWarningMessage = sb.stub(vs.window, "showWarningMessage");
 			const spawnDevTools = sb.stub(privateApi.devTools, "spawn").resolves(undefined);
 			const logError = sb.spy(privateApi.logger, "error");
-			sb.stub(privateApi.devTools, "devtoolsUrl").get(() => Promise.resolve("http://127.0.0.1:9100"));
+			const devtoolsUrlSpy = sb.spy(() => Promise.resolve("http://127.0.0.1:9100"));
+			sb.stub(privateApi.devTools, "devtoolsUrl").get(devtoolsUrlSpy);
 
 			await setConfigForTest("dart", "showInspectorNotificationsForWidgetErrors", true);
 
@@ -1244,6 +1257,46 @@ describe("debug commands", () => {
 			});
 			await waitForResult(() => vs.workspace.getConfiguration("dart").get("showInspectorNotificationsForWidgetErrors") === false && !privateApi.debugCommands.suppressFlutterWidgetErrors);
 			assert.ok(showWarningMessage.calledOnce);
+
+			// When inspector notifications are disabled, neither event shows a warning and legacy events do not resolve devtoolsUrl.
+			showWarningMessage.resetHistory();
+			devtoolsUrlSpy.resetHistory();
+			privateApi.debugCommands.handleDebugSessionCustomEvent({
+				body: {
+					devToolsUrl: "http://127.0.0.1:9100",
+					errorDescription: "Disabled legacy error",
+					inspectorReference: "legacy-ref-disabled",
+				},
+				event: "dart.flutter.widgetErrorInspectData",
+				session,
+			});
+			privateApi.debugCommands.handleDebugSessionCustomEvent({
+				body: {
+					deepLinkUrl: "http://example.org/#/inspector?uri&inspectorRef=inspector-0",
+					summary: "Disabled deep link error",
+				},
+				event: "dart.flutter.devToolsDeepLink",
+				session,
+			});
+			await Promise.resolve();
+			assert.ok(showWarningMessage.notCalled);
+			assert.ok(devtoolsUrlSpy.notCalled);
+
+			await setConfigForTest("dart", "showInspectorNotificationsForWidgetErrors", true);
+
+			// If showWarningMessage rejects, suppressFlutterWidgetErrors is still reset.
+			showWarningMessage.resetHistory();
+			showWarningMessage.rejects(new Error("Notification failed"));
+			privateApi.debugCommands.handleDebugSessionCustomEvent({
+				body: {
+					deepLinkUrl: "http://example.org/#/inspector?uri&inspectorRef=inspector-0",
+					summary: "Rejecting notification error",
+				},
+				event: "dart.flutter.devToolsDeepLink",
+				session,
+			});
+			await waitForResult(() => showWarningMessage.calledOnce && !privateApi.debugCommands.suppressFlutterWidgetErrors);
+			assert.equal(privateApi.debugCommands.suppressFlutterWidgetErrors, false);
 		});
 	});
 
