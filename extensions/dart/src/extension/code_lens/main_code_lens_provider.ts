@@ -1,34 +1,20 @@
 import * as path from "path";
-import { CancellationToken, CodeLens, CodeLensProvider, Event, EventEmitter, TextDocument } from "vscode";
+import { CancellationToken, CodeLens, TextDocument } from "vscode";
 import { Outline } from "../../../../../src/shared/analysis/lsp/custom_protocol";
-import { IAmDisposable, Logger } from "../../../../../src/shared/interfaces";
-import { disposeAll } from "../../../../../src/shared/utils";
+import { Logger } from "../../../../../src/shared/interfaces";
 import { fsPath } from "../../../../../src/shared/utils/fs";
 import { getTemplatedLaunchConfigs } from "../../../../../src/shared/vscode/debugger";
 import { lspToPosition, lspToRange } from "../../../../../src/shared/vscode/utils";
 import { LspAnalyzer } from "../analysis/analyzer";
-import { extensionApiModel } from "../api/extension_api";
 import { isInsideFlutterProject, isTestFile } from "../utils";
+import { OutlineCodeLensProvider } from "./outline_code_lens_provider";
 
-export class MainCodeLensProvider implements CodeLensProvider, IAmDisposable {
-	private disposables: IAmDisposable[] = [];
-	private onDidChangeCodeLensesEmitter: EventEmitter<void> = new EventEmitter<void>();
-	public readonly onDidChangeCodeLenses: Event<void> = this.onDidChangeCodeLensesEmitter.event;
-
-	constructor(private readonly logger: Logger, private readonly analyzer: LspAnalyzer) {
-		this.disposables.push(this.analyzer.fileTracker.onOutline(() => {
-			this.onDidChangeCodeLensesEmitter.fire();
-		}));
-		this.disposables.push(extensionApiModel.codeLensSuppressions.onDidChange(() => this.onDidChangeCodeLensesEmitter.fire()));
+export class MainCodeLensProvider extends OutlineCodeLensProvider {
+	constructor(logger: Logger, analyzer: LspAnalyzer) {
+		super(logger, analyzer, "main");
 	}
 
-	public async provideCodeLenses(document: TextDocument, token: CancellationToken): Promise<CodeLens[] | undefined> {
-		// Check if main code lenses are suppressed for this document
-		const suppressions = extensionApiModel.codeLensSuppressions.getOverrides(document.uri);
-		if (suppressions.main) {
-			return undefined;
-		}
-
+	protected async provideOutlineCodeLenses(document: TextDocument, token: CancellationToken): Promise<CodeLens[] | undefined> {
 		// Without version numbers, the best we have to tell if an outline is likely correct or stale is
 		// if its length matches the document exactly.
 		const filename = path.basename(fsPath(document.uri));
@@ -73,9 +59,5 @@ export class MainCodeLensProvider implements CodeLensProvider, IAmDisposable {
 				title: name,
 			}
 		);
-	}
-
-	public dispose(): void {
-		disposeAll(this.disposables);
 	}
 }

@@ -1,33 +1,20 @@
-import { CancellationToken, CodeLens, CodeLensProvider, Event, EventEmitter, TextDocument } from "vscode";
-import { IAmDisposable, Logger } from "../../../../../src/shared/interfaces";
-import { disposeAll, flatMap } from "../../../../../src/shared/utils";
+import { CancellationToken, CodeLens, TextDocument } from "vscode";
+import { Logger } from "../../../../../src/shared/interfaces";
+import { flatMap } from "../../../../../src/shared/utils";
 import { fsPath } from "../../../../../src/shared/utils/fs";
 import { TestOutlineInfo, TestOutlineVisitor } from "../../../../../src/shared/utils/outline";
 import { getTemplatedLaunchConfigs } from "../../../../../src/shared/vscode/debugger";
 import { lspToRange } from "../../../../../src/shared/vscode/utils";
 import { LspAnalyzer } from "../analysis/analyzer";
-import { extensionApiModel } from "../api/extension_api";
 import { isTestFile } from "../utils";
+import { OutlineCodeLensProvider } from "./outline_code_lens_provider";
 
-export class TestCodeLensProvider implements CodeLensProvider, IAmDisposable {
-	private disposables: IAmDisposable[] = [];
-	private onDidChangeCodeLensesEmitter: EventEmitter<void> = new EventEmitter<void>();
-	public readonly onDidChangeCodeLenses: Event<void> = this.onDidChangeCodeLensesEmitter.event;
-
-	constructor(private readonly logger: Logger, private readonly analyzer: LspAnalyzer) {
-		this.disposables.push(this.analyzer.fileTracker.onOutline(() => {
-			this.onDidChangeCodeLensesEmitter.fire();
-		}));
-		this.disposables.push(extensionApiModel.codeLensSuppressions.onDidChange(() => this.onDidChangeCodeLensesEmitter.fire()));
+export class TestCodeLensProvider extends OutlineCodeLensProvider {
+	constructor(logger: Logger, analyzer: LspAnalyzer) {
+		super(logger, analyzer, "test");
 	}
 
-	public async provideCodeLenses(document: TextDocument, token: CancellationToken): Promise<CodeLens[] | undefined> {
-		// Check if test code lenses are suppressed for this document
-		const suppressions = extensionApiModel.codeLensSuppressions.getOverrides(document.uri);
-		if (suppressions.test) {
-			return undefined;
-		}
-
+	protected async provideOutlineCodeLenses(document: TextDocument, token: CancellationToken): Promise<CodeLens[] | undefined> {
 		// We should only show the CodeLens for projects we know can actually handle `pub run` (for ex. the
 		// SDK codebase cannot, and will therefore run all tests when you click them).
 		if (!this.analyzer.fileTracker.supportsPackageTest(document.uri))
@@ -74,9 +61,5 @@ export class TestCodeLensProvider implements CodeLensProvider, IAmDisposable {
 				title: name,
 			}
 		);
-	}
-
-	public dispose(): void {
-		disposeAll(this.disposables);
 	}
 }
