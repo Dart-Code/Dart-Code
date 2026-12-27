@@ -1,4 +1,4 @@
-import { BreakpointsChangeEvent, CancellationToken, DebugAdapterDescriptor, DebugAdapterTrackerFactory, DebugConfiguration, DebugConfigurationProvider, DebugSession, DebugSessionCustomEvent, DecorationOptions, Event, McpServerDefinitionProvider, OutputChannel, Progress, QuickPickItem, StatusBarItem, TestController, TestItem, TestRun, TestRunRequest, TextDocument, TextEditor, ThemeColor, TreeDataProvider, TreeItem, Uri } from "vscode";
+import { BreakpointsChangeEvent, CancellationToken, DebugAdapterDescriptor, DebugAdapterTrackerFactory, DebugConfiguration, DebugConfigurationProvider, DebugSession, DebugSessionCustomEvent, DecorationOptions, Event, McpServerDefinitionProvider, OutputChannel, Progress, QuickPickItem, StatusBarItem, Task, TestController, TestItem, TestRun, TestRunRequest, TextDocument, TextEditor, ThemeColor, TreeDataProvider, TreeItem, Uri } from "vscode";
 import * as lsp from "../analysis/lsp/custom_protocol";
 import { Analyzer } from "../analyzer";
 import { DartCapabilities } from "../capabilities/dart";
@@ -142,11 +142,13 @@ export interface InternalExtensionApi {
 		analyzerAdditionalArgs: string[];
 		analyzerPath: string | undefined;
 		analyzerVmAdditionalArgs: string[];
+		buildRunnerAdditionalArgs: string[];
 		configChangeDebounceDelayMs: number;
 		customDartDapPath: string | undefined;
 		customFlutterDapPath: string | undefined;
 		daemonPort: number | undefined;
 		dynamicTestTracking: boolean;
+		enablePub: boolean;
 		env: object;
 		flutterCreatePlatforms: string[] | undefined;
 		flutterGenerateLocalizationsOnSave: "never" | "manual" | "manualIfDirty" | "all" | "allIfDirty";
@@ -174,6 +176,10 @@ export interface InternalExtensionApi {
 	isInImplementationFileThatCanHaveTest: boolean;
 	dartCapabilities: DartCapabilities;
 	dartCommands: DartCommandHandler;
+	dartTaskProvider: {
+		provideTasks(): Promise<Task[]>;
+		resolveTask(task: Task): Promise<Task>;
+	};
 	debugAdapterDescriptorFactory: { descriptorForType(debuggerType: DebuggerType): DebugAdapterDescriptor },
 	debugCommands: DebugCommandHandler;
 	devTools: {
