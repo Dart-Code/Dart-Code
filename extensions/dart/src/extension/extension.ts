@@ -490,7 +490,8 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 	dartToolingDaemon?.debugCommandsCompleter.resolve(debugCommands);
 
 	// Task handlers.
-	context.subscriptions.push(vs.tasks.registerTaskProvider(DartTaskProvider.type, new DartTaskProvider(logger, context, sdks)));
+	const dartTaskProvider = new DartTaskProvider(logger, context, sdks);
+	context.subscriptions.push(vs.tasks.registerTaskProvider(DartTaskProvider.type, dartTaskProvider));
 	if (workspaceContext.hasAnyFlutterProjects)
 		context.subscriptions.push(vs.tasks.registerTaskProvider(FlutterTaskProvider.type, new FlutterTaskProvider(logger, context, sdks, flutterCapabilities)));
 
@@ -823,6 +824,7 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 			currentAnalysis: () => withTimeout(analyzer.onCurrentAnalysisComplete, "In-progress analysis did not complete", 120),
 			dartCapabilities,
 			dartCommands,
+			dartTaskProvider,
 			debugAdapterDescriptorFactory,
 			debugCommands,
 			debugProvider,
