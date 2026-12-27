@@ -38,11 +38,12 @@ describe("VmServiceExtensions", () => {
 
 	it("tracks registered services and clears them when the last session ends", () => {
 		const executeCommand = stubExecuteCommand();
-		const session = startFlutterSession();
+		const session1 = startFlutterSession("service-reg-1");
+		const session2 = startFlutterSession("service-reg-2");
 
 		assert.equal(privateApi.debugCommands.vmServices.serviceIsRegistered(VmService.HotReload), false);
 
-		fireCustomEvent(session, "dart.serviceRegistered", {
+		fireCustomEvent(session1, "dart.serviceRegistered", {
 			method: "s1.reloadSources",
 			service: VmService.HotReload,
 		});
@@ -50,8 +51,11 @@ describe("VmServiceExtensions", () => {
 		assert.equal(privateApi.debugCommands.vmServices.serviceIsRegistered(VmService.HotReload), true);
 		assert.ok(executeCommand.calledWithExactly("setContext", `${SERVICE_CONTEXT_PREFIX}${VmService.HotReload}`, true));
 
-		privateApi.debugCommands.handleDebugSessionEnd(session);
+		// Ending one session keeps registered services active until the last session exits.
+		privateApi.debugCommands.handleDebugSessionEnd(session1);
+		assert.equal(privateApi.debugCommands.vmServices.serviceIsRegistered(VmService.HotReload), true);
 
+		privateApi.debugCommands.handleDebugSessionEnd(session2);
 		assert.equal(privateApi.debugCommands.vmServices.serviceIsRegistered(VmService.HotReload), false);
 		assert.ok(executeCommand.calledWithExactly("setContext", `${SERVICE_CONTEXT_PREFIX}${VmService.HotReload}`, undefined));
 	});
@@ -135,6 +139,7 @@ describe("VmServiceExtensions", () => {
 	});
 
 	it("formats google3 pub root directories when forceFlutterWorkspace is enabled", async function () {
+		// Skip on Windows because formatPathForPubRootDirectories returns file:/// URLs before checking google3 paths.
 		if (isWin)
 			this.skip();
 
@@ -334,6 +339,8 @@ describe("VmServiceExtensions", () => {
 			{ method: VmServiceExtension.DebugPaint, params: { enabled: true, isolateId: "isolate-multi" } },
 		]);
 		assert.equal(errorSpy.callCount, 1);
+		assert.ok(errorSpy.firstCall.args[0] instanceof Error);
+		assert.equal(errorSpy.firstCall.args[0].message, "Session 1 failed");
 	});
 
 	it("syncs inspecting-widget context and retains or clears overrides on remote updates", async () => {
@@ -367,11 +374,16 @@ describe("VmServiceExtensions", () => {
 		});
 		assert.ok(executeCommand.calledWithExactly("setContext", isInspectingWidgetContext, false));
 
-		// Remote updates for extensions with no local override do not trigger re-sends.
+		// Remote updates for extensions with no local override do not create one or trigger re-sends.
 		fireCustomEvent(session, "flutter.serviceExtensionStateChanged", {
 			extension: VmServiceExtension.DebugPaint,
 			value: "true",
 		});
+		fireCustomEvent(session, "dart.serviceExtensionAdded", {
+			extensionRPC: VmServiceExtension.DebugPaint,
+			isolateId: "isolate-remote",
+		});
+		assert.equal(customRequest.callCount, 0);
 
 		// Establish local overrides: DebugPaint=true and BrightnessOverride="Brightness.light".
 		customRequest.onCall(0).resolves({ enabled: "false" });
