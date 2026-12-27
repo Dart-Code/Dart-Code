@@ -789,7 +789,7 @@ describe("flutter daemon", () => {
 		assert.equal(showWarning.calledTwice, true);
 	});
 
-	it("ignores daemon.connected notifications received during shutdown", async () => {
+	it("records local daemon PID but skips initialization for daemon.connected during shutdown", async () => {
 		const spawn = ChildProcessSpawnStub.flutterDaemon({ manual: true });
 		// daemon.connected records the PID before checking isShuttingDown, so stub process.kill for teardown.
 		const processKillStub = sb.stub(process, "kill").returns(true);
@@ -798,8 +798,6 @@ describe("flutter daemon", () => {
 
 		await localDaemon.shutdown();
 		await localDaemon.handleMessage(`${JSON.stringify([{ event: "daemon.connected", params: { version: "0.6.1", pid: 999997 } }])}\n`);
-		// handleNotification dispatches asynchronously, so flush a turn before disposing and verifying the PID was recorded.
-		await new Promise((resolve) => setImmediate(resolve));
 		await dispose();
 
 		assert.equal(processKillStub.calledOnceWithExactly(999997), true);
