@@ -1,24 +1,19 @@
 import * as path from "path";
-import { CancellationToken, CodeLens, CodeLensProvider, commands, Event, EventEmitter, Range, TextDocument } from "vscode";
-import { FlutterSdks, IAmDisposable, Logger } from "../../../../../src/shared/interfaces";
-import { disposeAll } from "../../../../../src/shared/utils";
+import { CancellationToken, CodeLens, commands, Range, TextDocument } from "vscode";
+import { FlutterSdks, Logger } from "../../../../../src/shared/interfaces";
 import { fsPath } from "../../../../../src/shared/utils/fs";
 import { ClassOutlineVisitor } from "../../../../../src/shared/utils/outline";
 import { envUtils, lspToPosition, lspToRange } from "../../../../../src/shared/vscode/utils";
 import { LspAnalyzer } from "../analysis/analyzer";
+import { OutlineCodeLensProvider } from "./outline_code_lens_provider";
 
 const dartPadSamplePattern = new RegExp("\\{@tool\\s+dartpad");
 
-export class FlutterDartPadSamplesCodeLensProvider implements CodeLensProvider, IAmDisposable {
-	private disposables: IAmDisposable[] = [];
-	private onDidChangeCodeLensesEmitter: EventEmitter<void> = new EventEmitter<void>();
-	public readonly onDidChangeCodeLenses: Event<void> = this.onDidChangeCodeLensesEmitter.event;
+export class FlutterDartPadSamplesCodeLensProvider extends OutlineCodeLensProvider {
 	private readonly flutterPackagesFolder: string;
 
-	constructor(private readonly logger: Logger, private readonly analyzer: LspAnalyzer, sdks: FlutterSdks) {
-		this.disposables.push(this.analyzer.fileTracker.onOutline(() => {
-			this.onDidChangeCodeLensesEmitter.fire();
-		}));
+	constructor(logger: Logger, analyzer: LspAnalyzer, sdks: FlutterSdks) {
+		super(logger, analyzer);
 
 		this.disposables.push(commands.registerCommand("_dart.openDartPadSample", async (sample: DartPadSampleInfo) => {
 			// Link down to first code snippet.
@@ -35,7 +30,7 @@ export class FlutterDartPadSamplesCodeLensProvider implements CodeLensProvider, 
 		this.flutterPackagesFolder = path.join(sdks.flutter, "packages/flutter/lib/src/").toLowerCase();
 	}
 
-	public async provideCodeLenses(document: TextDocument, token: CancellationToken): Promise<CodeLens[] | undefined> {
+	protected async provideOutlineCodeLenses(document: TextDocument, token: CancellationToken): Promise<CodeLens[] | undefined> {
 		// Ensure this file is a Flutter package file.
 		const filePath = fsPath(document.uri);
 		if (!filePath.toLowerCase().startsWith(this.flutterPackagesFolder))
@@ -69,10 +64,6 @@ export class FlutterDartPadSamplesCodeLensProvider implements CodeLensProvider, 
 					title: `Open online interactive samples for ${sample.className}`,
 				},
 			));
-	}
-
-	public dispose(): void {
-		disposeAll(this.disposables);
 	}
 }
 
