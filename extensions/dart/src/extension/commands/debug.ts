@@ -1029,6 +1029,8 @@ export class DebugCommands implements IAmDisposable {
 			} else if (choice === doNotAskAgainAction) {
 				void config.setShowInspectorNotificationsForWidgetErrors(false);
 			}
+		} catch (e) {
+			this.logger.error(`Failed to show widget error notification: ${String(e)}`);
 		} finally {
 			clearTimeout(timer);
 			this.suppressFlutterWidgetErrors = false;

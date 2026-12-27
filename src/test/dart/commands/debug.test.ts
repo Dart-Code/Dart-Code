@@ -1284,7 +1284,7 @@ describe("debug commands", () => {
 
 			await setConfigForTest("dart", "showInspectorNotificationsForWidgetErrors", true);
 
-			// If showWarningMessage rejects, suppressFlutterWidgetErrors is still reset.
+			// If showWarningMessage rejects, log the error and still reset suppressFlutterWidgetErrors.
 			showWarningMessage.resetHistory();
 			showWarningMessage.rejects(new Error("Notification failed"));
 			privateApi.debugCommands.handleDebugSessionCustomEvent({
@@ -1295,8 +1295,7 @@ describe("debug commands", () => {
 				event: "dart.flutter.devToolsDeepLink",
 				session,
 			});
-			await waitForResult(() => showWarningMessage.calledOnce && !privateApi.debugCommands.suppressFlutterWidgetErrors);
-			assert.equal(privateApi.debugCommands.suppressFlutterWidgetErrors, false);
+			await waitForResult(() => logError.calledWithMatch("Failed to show widget error notification: Error: Notification failed") && !privateApi.debugCommands.suppressFlutterWidgetErrors);
 		});
 	});
 
