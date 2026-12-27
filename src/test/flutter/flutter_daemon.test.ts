@@ -1,8 +1,9 @@
 import { strict as assert } from "assert";
 import * as path from "path";
 import * as vs from "vscode";
-import { flutterPath, showLogAction, twentySecondsInMs, twoMinutesInMs } from "../../shared/constants";
+import { flutterPath, showLogAction, tenMinutesInMs, twentySecondsInMs, twoMinutesInMs } from "../../shared/constants";
 import { LogCategory } from "../../shared/enums";
+import * as f from "../../shared/flutter/daemon_interfaces";
 import { PromiseCompleter } from "../../shared/utils";
 import { fsPath } from "../../shared/utils/fs";
 import { InternalExtensionApi } from "../../shared/vscode/interfaces";
@@ -43,6 +44,23 @@ describe("flutter daemon", () => {
 		assert.ok(executeCommand.calledOnceWithExactly("flutter.upgrade"));
 	});
 
+	it("shows an upgrade warning when Flutter is reported as out of date", async () => {
+		const showWarningMessage = sb.stub(vs.window, "showWarningMessage");
+		showWarningMessage.onFirstCall().resolves("Upgrade Flutter");
+		showWarningMessage.onSecondCall().resolves(undefined);
+		const executeCommand = sb.stub(vs.commands, "executeCommand").resolves();
+
+		await daemon.handleMessage("WARNING: Your installation of Flutter is 42 days old\n");
+
+		assert.deepStrictEqual(showWarningMessage.firstCall.args, ["Your installation of Flutter is 42 days old.", "Upgrade Flutter"]);
+		assert.ok(executeCommand.calledOnceWithExactly("flutter.upgrade"));
+
+		await daemon.handleMessage("WARNING: Your installation of Flutter is 100 days old\n");
+
+		assert.deepStrictEqual(showWarningMessage.secondCall.args, ["Your installation of Flutter is 100 days old.", "Upgrade Flutter"]);
+		assert.equal(executeCommand.callCount, 1);
+	});
+
 	it("shows startup errors only once for repeated requirement failures", async () => {
 		const showErrorMessage = sb.stub(vs.window, "showErrorMessage").resolves(undefined);
 
@@ -65,6 +83,23 @@ describe("flutter daemon", () => {
 
 		assert.equal(withProgress.firstCall.args[0].title, "Flutter Setup");
 		assert.ok(report.calledOnceWithExactly({ message: "Building flutter tool\n" }));
+	});
+
+	it("reuses the active startup progress notification for subsequent startup messages", async () => {
+		const report = sb.stub();
+		// eslint-disable-next-line @typescript-eslint/require-await -- Keep exceptions async.
+		const withProgress = sb.stub(vs.window, "withProgress").callsFake(async (_options, task) => {
+			void task({ report }, fakeCancellationToken);
+			return undefined;
+		});
+
+		await daemon.handleMessage("Building flutter tool\n");
+		await daemon.handleMessage("Downloading Dart SDK\n");
+
+		assert.equal(withProgress.calledOnce, true);
+		assert.equal(report.callCount, 2);
+		assert.deepStrictEqual(report.firstCall.args, [{ message: "Building flutter tool\n" }]);
+		assert.deepStrictEqual(report.secondCall.args, [{ message: "Downloading Dart SDK\n" }]);
 	});
 
 	it("does not surface the normal device daemon startup banner as progress", async () => {
@@ -693,6 +728,145 @@ describe("flutter daemon", () => {
 		assert.equal(spawn.calls.length, 1);
 		assert.equal(processKillStub.calledOnceWithExactly(91123), true);
 		assert.equal(procKillSpy.calledOnce, true);
+	});
+
+	it("prompts to reload once and rethrows when writing a daemon request fails", async () => {
+		const spawn = ChildProcessSpawnStub.flutterDaemon({ manual: true });
+		// FlutterDaemon.sendMessage omits severity, so promptToReloadExtension uses showInformationMessage.
+		const showInfo = sb.stub(vs.window, "showInformationMessage").resolves(undefined);
+		const showWarning = sb.stub(vs.window, "showWarningMessage").resolves(undefined);
+		const { daemon: localDaemon } = createIsolatedDaemon();
+		const proc = spawn.processes[0];
+		sb.stub(proc.stdin, "write").throws(new Error("write EPIPE"));
+
+		await assert.rejects(Promise.resolve(localDaemon.serveDevTools()), /write EPIPE/);
+		assert.equal(showInfo.calledOnce, true);
+		assert.equal(showInfo.firstCall.args[0], "The Flutter Daemon has terminated.");
+		assert.equal(showWarning.notCalled, true);
+
+		await assert.rejects(Promise.resolve(localDaemon.serveDevTools()), /write EPIPE/);
+		assert.equal(showInfo.calledOnce, true);
+
+		proc.exitCode = 1;
+		proc.emit("exit", 1, null);
+		proc.emit("close", 1, null);
+		assert.equal(showWarning.notCalled, true);
+		assert.equal(showInfo.calledOnce, true);
+	});
+
+	it("prompts once per 10-minute window when requests are sent after the daemon exits", async () => {
+		// Start at a non-zero timestamp because showTerminatedError checks truthiness of lastShownTerminatedError.
+		const clock = sb.useFakeTimers({ now: 1_000_000, toFake: ["Date"] });
+		defer("restore fake timers", () => clock.restore());
+		const spawn = ChildProcessSpawnStub.flutterDaemon({ manual: true });
+		const showWarning = sb.stub(vs.window, "showWarningMessage").resolves(undefined);
+		const { daemon: localDaemon } = createIsolatedDaemon();
+		const proc = spawn.processes[0];
+
+		proc.exitCode = 0;
+		proc.emit("exit", 0, null);
+		proc.emit("close", 0, null);
+		assert.equal(showWarning.notCalled, true);
+
+		await assert.rejects(Promise.resolve(localDaemon.getEmulators()), /process has already exited/);
+		assert.equal(showWarning.calledOnce, true);
+		assert.equal(
+			showWarning.firstCall.args[0],
+			"The Flutter Daemon is not running. Please review the log and file an issue on GitHub.",
+		);
+
+		clock.tick(tenMinutesInMs - 1);
+		await assert.rejects(Promise.resolve(localDaemon.getEmulators()), /process has already exited/);
+		assert.equal(showWarning.calledOnce, true);
+
+		clock.tick(1);
+		await assert.rejects(Promise.resolve(localDaemon.getEmulators()), /process has already exited/);
+		assert.equal(showWarning.calledTwice, true);
+
+		await localDaemon.shutdown();
+		clock.tick(tenMinutesInMs);
+		await assert.rejects(Promise.resolve(localDaemon.serveDevTools()), /process has already exited/);
+		assert.equal(showWarning.calledTwice, true);
+	});
+
+	it("records local daemon PID but skips initialization for daemon.connected during shutdown", async () => {
+		const spawn = ChildProcessSpawnStub.flutterDaemon({ manual: true });
+		// daemon.connected records the PID before checking isShuttingDown, so stub process.kill for teardown.
+		const processKillStub = sb.stub(process, "kill").returns(true);
+		const { daemon: localDaemon, dispose } = createIsolatedDaemon();
+		const writeSpy = sb.spy(spawn.processes[0].stdin, "write");
+
+		await localDaemon.shutdown();
+		await localDaemon.handleMessage(`${JSON.stringify([{ event: "daemon.connected", params: { version: "0.6.1", pid: 999997 } }])}\n`);
+		await dispose();
+
+		assert.equal(processKillStub.calledOnceWithExactly(999997), true);
+		assert.equal(localDaemon.capabilities.version, "0.0.0");
+		assert.equal(writeSpy.notCalled, true);
+	});
+
+	it("forwards emulator, DevTools, and device.removed protocol messages", async () => {
+		const spawn = ChildProcessSpawnStub.flutterDaemon({ manual: true });
+		const { daemon: localDaemon } = createIsolatedDaemon();
+		const proc = spawn.processes[0];
+
+		const recordedRequests: Array<{ id: string; method: string; params?: unknown }> = [];
+		let stdinBuffer = "";
+		proc.stdin.on("data", (chunk: Buffer | string) => {
+			stdinBuffer += chunk.toString();
+			const lines = stdinBuffer.split(/\r?\n/);
+			stdinBuffer = lines.pop() ?? "";
+			for (const line of lines) {
+				if (!line.trim())
+					continue;
+				const parsed = JSON.parse(line) as Array<{ id: string; method: string; params?: unknown }>;
+				for (const req of parsed) {
+					recordedRequests.push(req);
+					let response: Record<string, unknown>;
+					if (req.method === "emulator.create")
+						response = { id: req.id, result: { success: true, emulatorName: "my_avd", error: "" } };
+					else if (req.method === "devtools.serve")
+						response = { id: req.id, result: { host: "127.0.0.1", port: "9100" } };
+					else
+						response = { id: req.id };
+					proc.stdout.emit("data", Buffer.from(`${JSON.stringify([response])}\n`));
+				}
+			}
+		});
+
+		await localDaemon.launchEmulator("pixel_7", true);
+		const created = await localDaemon.createEmulator("my_avd");
+		const devTools = await localDaemon.serveDevTools();
+
+		assert.deepStrictEqual(
+			recordedRequests.map(({ method, params }) => ({ method, params })),
+			[
+				{ method: "emulator.launch", params: { emulatorId: "pixel_7", coldBoot: true } },
+				{ method: "emulator.create", params: { name: "my_avd" } },
+				{ method: "devtools.serve", params: undefined },
+			],
+		);
+		assert.deepStrictEqual(created, { success: true, emulatorName: "my_avd", error: "" });
+		assert.deepStrictEqual(devTools, { host: "127.0.0.1", port: "9100" });
+
+		const removedDevices: f.Device[] = [];
+		const sub = localDaemon.registerForDeviceRemoved((d) => removedDevices.push(d));
+		defer("dispose device removed sub", () => sub.dispose());
+
+		const device: f.Device = {
+			category: "mobile",
+			emulator: true,
+			emulatorId: "pixel_7",
+			ephemeral: true,
+			id: "emulator-5554",
+			name: "Pixel 7",
+			platform: "android-x64",
+			platformType: "android",
+			type: "device",
+		};
+		proc.stdout.emit("data", Buffer.from(`${JSON.stringify([{ event: "device.removed", params: device }])}\n`));
+		await waitForResult(() => removedDevices.length === 1);
+		assert.deepStrictEqual(removedDevices, [device]);
 	});
 
 	describe("daemon message handler", () => {
