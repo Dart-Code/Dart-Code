@@ -154,6 +154,7 @@ describe("LspClosingLabelsDecorations", () => {
 		assert.equal(mockEditor.setDecorations.callCount, 0);
 
 		harness.decorations.dispose();
+		assert.equal(harness.clock.countTimers(), 0);
 		harness.clock.tick(600);
 
 		assert.equal(mockEditor.setDecorations.callCount, 0);
@@ -172,6 +173,7 @@ describe("LspClosingLabelsDecorations", () => {
 			uri: uri.toString(),
 		});
 		harness.fireCloseDocument(mockEditor.document);
+		assert.equal(harness.clock.countTimers(), 0);
 		harness.clock.tick(600);
 		assert.equal(mockEditor.setDecorations.callCount, 0);
 
