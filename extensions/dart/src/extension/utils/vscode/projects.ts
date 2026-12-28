@@ -104,11 +104,6 @@ async function showPackagePicker(folders: PubWorkspaceOrPackageFolderInfo[], pla
 }
 
 async function showFolderMultiPicker(selectableFolderPaths: string[], prePickedFolders: Set<string> | undefined, placeHolder: string): Promise<string[] | undefined> {
-	// No point asking the user if there's only one.
-	if (selectableFolderPaths.length === 1) {
-		return selectableFolderPaths;
-	}
-
 	const items = selectableFolderPaths.map((selectableFolderPath) => {
 		const workspaceFolder = vs.workspace.getWorkspaceFolder(Uri.file(selectableFolderPath));
 		if (!workspaceFolder)

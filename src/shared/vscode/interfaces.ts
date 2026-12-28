@@ -246,6 +246,7 @@ export interface InternalExtensionApi {
 		tracker: { dispose(): void } | undefined;
 	};
 	getFolderToRunCommandIn: (logger: Logger, placeHolder: string, options?: { selection?: Uri; flutterOnly?: boolean; onlyShowWorkspaceRoots?: boolean }) => Promise<string | undefined>;
+	getProjectSelection: (logger: Logger, placeHolder: string) => Promise<string[] | undefined>;
 	getLogHeader: () => string;
 	getOutputChannel: (name: string) => OutputChannel;
 	getOutputChannelNames: () => string[];

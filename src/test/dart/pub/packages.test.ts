@@ -7,7 +7,7 @@ import * as vs from "vscode";
 import { DartCapabilities } from "../../../shared/capabilities/dart";
 import { iUnderstandAction } from "../../../shared/constants";
 import { MissingPackageMap, PackageMap, PackageMapLoader } from "../../../shared/pub/package_map";
-import { fsPath, isWithinPathOrEqual } from "../../../shared/utils/fs";
+import { fsPath, homeRelativePath, isWithinPathOrEqual } from "../../../shared/utils/fs";
 import { getPubWorkspaceFolderOrPackageFolderPath, getPubWorkspaceOrPackageFolderInfo, getPubWorkspaceStatus, promptToRunPubGet, promptToRunPubUpgrade, PubPackageStatus } from "../../../shared/vscode/pub";
 import { activate, activateWithoutAnalysis, closeAllOpenFiles, defer, fixPath, getRandomTempFolder, helloWorldExampleSubFolder, helloWorldFolder, helloWorldPubspec, privateApi, sb, setConfigForTest, tryDelete } from "../../helpers";
 import { ChildProcessSpawnStub } from "../../mocks/child_process_spawn_stub";
@@ -706,6 +706,43 @@ describe("pub package commands", () => {
 	describe("package picker", () => {
 		beforeEach("activate without an open file", () => activateWithoutAnalysis(null));
 
+		function createTempProject(root: string, relativePath: string, isFlutter: boolean): { projectFolder: string; mainFile: string } {
+			const projectFolder = path.join(root, relativePath);
+			const mainFile = path.join(projectFolder, "lib", "main.dart");
+			fs.mkdirSync(path.dirname(mainFile), { recursive: true });
+			fs.writeFileSync(
+				path.join(projectFolder, "pubspec.yaml"),
+				isFlutter
+					? "name: flutter_pkg\ndependencies:\n  flutter:\n    sdk: flutter\n"
+					: "name: dart_pkg\n",
+			);
+			fs.writeFileSync(mainFile, "void main() {}\n");
+			return { projectFolder, mainFile };
+		}
+
+		function stubTempWorkspace(folders: string[], activeFile?: string): { getWorkspaceFolder: sinon.SinonStub; setActiveFile: (file?: string) => void } {
+			const workspaceFolders = folders.map((p, index) => ({ index, name: path.basename(p), uri: vs.Uri.file(p) }));
+			sb.stub(vs.workspace, "workspaceFolders").value(workspaceFolders);
+			const getWorkspaceFolder = sb.stub(vs.workspace, "getWorkspaceFolder").callsFake((uri: vs.Uri) => {
+				const targetPath = fsPath(uri);
+				return workspaceFolders.find((wf) => isWithinPathOrEqual(targetPath, fsPath(wf.uri)));
+			});
+			let currentEditor = activeFile
+				? ({ document: { uri: vs.Uri.file(activeFile) } } as unknown as vs.TextEditor)
+				: undefined;
+			sb.stub(vs.window, "activeTextEditor").get(() => currentEditor);
+			sb.stub(vs.window, "visibleTextEditors").get(() => (currentEditor ? [currentEditor] : []));
+			privateApi.clearCaches();
+			return {
+				getWorkspaceFolder,
+				setActiveFile: (file?: string) => {
+					currentEditor = file
+						? ({ document: { uri: vs.Uri.file(file) } } as unknown as vs.TextEditor)
+						: undefined;
+				},
+			};
+		}
+
 		it("collapses pub workspace projects into a single picker entry with a package count", () => {
 			const openFolders = ["/projects/root/proj1", "/projects/root/proj2", "/projects/standalone"].map(fixPath);
 			const files: FilesInfo = {};
@@ -784,42 +821,72 @@ describe("pub package commands", () => {
 			assert.equal(folder, workspaceRoot);
 		});
 
-		describe("flutterOnly", () => {
-			function createTempProject(root: string, relativePath: string, isFlutter: boolean): { projectFolder: string; mainFile: string } {
-				const projectFolder = path.join(root, relativePath);
-				const mainFile = path.join(projectFolder, "lib", "main.dart");
-				fs.mkdirSync(path.dirname(mainFile), { recursive: true });
-				fs.writeFileSync(
-					path.join(projectFolder, "pubspec.yaml"),
-					isFlutter
-						? "name: flutter_pkg\ndependencies:\n  flutter:\n    sdk: flutter\n"
-						: "name: dart_pkg\n",
-				);
-				fs.writeFileSync(mainFile, "void main() {}\n");
-				return { projectFolder, mainFile };
-			}
+		it("shows singular package count detail for a single-package pub workspace", async () => {
+			const root = fsPath(vs.Uri.file(getRandomTempFolder()));
+			defer("delete temp workspace", () => tryDelete(root));
+			const wsRoot = path.join(root, "ws_root");
+			const wsMember = path.join(wsRoot, "member");
+			fs.mkdirSync(wsMember, { recursive: true });
+			fs.writeFileSync(path.join(wsRoot, "pubspec.yaml"), "name: ws_root\nworkspace:\n- member\n");
+			fs.writeFileSync(path.join(wsMember, "pubspec.yaml"), "name: member\nresolution: workspace\ndependencies:\n");
+			const standalone = createTempProject(root, "standalone", false);
+			stubTempWorkspace([wsMember, standalone.projectFolder]);
+			const showQuickPick = sb.stub(vs.window, "showQuickPick").resolves({ path: wsRoot });
 
-			function stubTempWorkspace(folders: string[], activeFile?: string): { setActiveFile: (file?: string) => void } {
-				const workspaceFolders = folders.map((p, index) => ({ index, name: path.basename(p), uri: vs.Uri.file(p) }));
-				sb.stub(vs.workspace, "workspaceFolders").value(workspaceFolders);
-				sb.stub(vs.workspace, "getWorkspaceFolder").callsFake((uri: vs.Uri) => {
-					const targetPath = fsPath(uri);
-					return workspaceFolders.find((wf) => isWithinPathOrEqual(targetPath, fsPath(wf.uri)));
-				});
-				let currentEditor = activeFile
-					? ({ document: { uri: vs.Uri.file(activeFile) } } as unknown as vs.TextEditor)
-					: undefined;
-				sb.stub(vs.window, "activeTextEditor").get(() => currentEditor);
-				sb.stub(vs.window, "visibleTextEditors").get(() => (currentEditor ? [currentEditor] : []));
-				privateApi.clearCaches();
-				return {
-					setActiveFile: (file?: string) => {
-						currentEditor = file
-							? ({ document: { uri: vs.Uri.file(file) } } as unknown as vs.TextEditor)
-							: undefined;
-					},
-				};
-			}
+			const folder = await privateApi.getFolderToRunCommandIn(privateApi.logger, "Select which folder to get packages for", { onlyShowWorkspaceRoots: true });
+
+			assert.ok(showQuickPick.calledOnce);
+			const items = showQuickPick.firstCall.args[0] as Array<vs.QuickPickItem & { path: string }>;
+			assert.deepStrictEqual(items.map((item) => ({ detail: item.detail, path: item.path })), [
+				{ detail: undefined, path: standalone.projectFolder },
+				{ detail: "Pub Workspace, 1 package", path: wsRoot },
+			]);
+			assert.equal(folder, wsRoot);
+		});
+
+		it("warns and returns undefined when no project roots are found", async () => {
+			const emptyRoot = fsPath(vs.Uri.file(getRandomTempFolder()));
+			defer("delete temp workspace", () => tryDelete(emptyRoot));
+			stubTempWorkspace([emptyRoot]);
+			const showWarningMessage = sb.stub(vs.window, "showWarningMessage").resolves(undefined);
+			const showQuickPick = sb.stub(vs.window, "showQuickPick");
+
+			const folder = await privateApi.getFolderToRunCommandIn(privateApi.logger, "Select project");
+
+			assert.equal(folder, undefined);
+			assert.equal(showQuickPick.called, false);
+			assert.ok(showWarningMessage.calledOnceWithExactly("No Dart/Flutter project roots were found. Do you have a pubspec.yaml file?"));
+		});
+
+		it("returns undefined when the user cancels the picker", async () => {
+			const root = fsPath(vs.Uri.file(getRandomTempFolder()));
+			defer("delete temp workspace", () => tryDelete(root));
+			const proj1 = createTempProject(root, "proj1", false);
+			const proj2 = createTempProject(root, "proj2", false);
+			stubTempWorkspace([proj1.projectFolder, proj2.projectFolder]);
+			const showQuickPick = sb.stub(vs.window, "showQuickPick").resolves(undefined);
+
+			const folder = await privateApi.getFolderToRunCommandIn(privateApi.logger, "Select project");
+
+			assert.ok(showQuickPick.calledOnce);
+			assert.equal(folder, undefined);
+		});
+
+		describe("flutterOnly", () => {
+			it("warns and returns undefined when only non-Flutter Dart projects exist", async () => {
+				const root = fsPath(vs.Uri.file(getRandomTempFolder()));
+				defer("delete temp workspace", () => tryDelete(root));
+				const dartPkg = createTempProject(root, "dart_pkg", false);
+				stubTempWorkspace([dartPkg.projectFolder], dartPkg.mainFile);
+				const showWarningMessage = sb.stub(vs.window, "showWarningMessage").resolves(undefined);
+				const showQuickPick = sb.stub(vs.window, "showQuickPick");
+
+				const folder = await privateApi.getFolderToRunCommandIn(privateApi.logger, "Select Flutter project", { flutterOnly: true });
+
+				assert.equal(folder, undefined);
+				assert.equal(showQuickPick.called, false);
+				assert.ok(showWarningMessage.calledOnceWithExactly("No Flutter project roots were found. Do you have a pubspec.yaml file?"));
+			});
 
 			it("ignores active editor in a non-Flutter Dart package and auto-selects single Flutter project", async () => {
 				const root = fsPath(vs.Uri.file(getRandomTempFolder()));
@@ -895,6 +962,111 @@ describe("pub package commands", () => {
 				items = showQuickPick.firstCall.args[0] as Array<vs.QuickPickItem & { path: string }>;
 				assert.deepStrictEqual(items.map((item) => item.path), [flutterApp1.projectFolder, flutterApp2.projectFolder]);
 				assert.equal(folder, flutterApp2.projectFolder);
+			});
+		});
+
+		describe("getProjectSelection", () => {
+			it("warns and returns undefined when no project roots are found", async () => {
+				const emptyRoot = fsPath(vs.Uri.file(getRandomTempFolder()));
+				defer("delete temp workspace", () => tryDelete(emptyRoot));
+				stubTempWorkspace([emptyRoot]);
+				const showWarningMessage = sb.stub(vs.window, "showWarningMessage").resolves(undefined);
+				const showQuickPick = sb.stub(vs.window, "showQuickPick");
+
+				const folders = await privateApi.getProjectSelection(privateApi.logger, "Select projects");
+
+				assert.equal(folders, undefined);
+				assert.equal(showQuickPick.called, false);
+				assert.ok(showWarningMessage.calledOnceWithExactly("No project roots were found. Does your project have a pubspec.yaml file?"));
+			});
+
+			it("returns the single project root without prompting", async () => {
+				const root = fsPath(vs.Uri.file(getRandomTempFolder()));
+				defer("delete temp workspace", () => tryDelete(root));
+				const proj = createTempProject(root, "proj", false);
+				stubTempWorkspace([proj.projectFolder]);
+				const showQuickPick = sb.stub(vs.window, "showQuickPick");
+
+				const folders = await privateApi.getProjectSelection(privateApi.logger, "Select projects");
+
+				assert.equal(showQuickPick.called, false);
+				assert.deepStrictEqual(folders, [proj.projectFolder]);
+			});
+
+			it("prompts with canPickMany and pre-picks the active editor's project", async () => {
+				const root = fsPath(vs.Uri.file(getRandomTempFolder()));
+				defer("delete temp workspace", () => tryDelete(root));
+				const proj1 = createTempProject(root, "proj1", false);
+				const proj2 = createTempProject(root, "proj2", false);
+				stubTempWorkspace([proj1.projectFolder, proj2.projectFolder], proj2.mainFile);
+				const showQuickPick = sb.stub(vs.window, "showQuickPick").resolves([
+					{ path: proj1.projectFolder },
+					{ path: proj2.projectFolder },
+				]);
+
+				const folders = await privateApi.getProjectSelection(privateApi.logger, "Select projects");
+
+				assert.ok(showQuickPick.calledOnce);
+				const items = showQuickPick.firstCall.args[0] as Array<vs.QuickPickItem & { path: string }>;
+				const options = showQuickPick.firstCall.args[1] as vs.QuickPickOptions;
+				assert.equal(options.canPickMany, true);
+				assert.equal(options.placeHolder, "Select projects");
+				assert.deepStrictEqual(items, [
+					{
+						description: homeRelativePath(root),
+						label: "proj1",
+						path: proj1.projectFolder,
+						picked: false,
+					},
+					{
+						description: homeRelativePath(root),
+						label: "proj2",
+						path: proj2.projectFolder,
+						picked: true,
+					},
+				]);
+				assert.deepStrictEqual(folders, [proj1.projectFolder, proj2.projectFolder]);
+			});
+
+			it("leaves items unpicked when there is no active editor and returns undefined when cancelled", async () => {
+				const root = fsPath(vs.Uri.file(getRandomTempFolder()));
+				defer("delete temp workspace", () => tryDelete(root));
+				const proj1 = createTempProject(root, "proj1", false);
+				const proj2 = createTempProject(root, "proj2", false);
+				stubTempWorkspace([proj1.projectFolder, proj2.projectFolder]);
+				const showQuickPick = sb.stub(vs.window, "showQuickPick").resolves(undefined);
+
+				const folders = await privateApi.getProjectSelection(privateApi.logger, "Select projects");
+
+				assert.ok(showQuickPick.calledOnce);
+				const items = showQuickPick.firstCall.args[0] as Array<vs.QuickPickItem & { path: string }>;
+				assert.deepStrictEqual(items.map((item) => ({ path: item.path, picked: item.picked })), [
+					{ path: proj1.projectFolder, picked: undefined },
+					{ path: proj2.projectFolder, picked: undefined },
+				]);
+				assert.equal(folders, undefined);
+			});
+
+			it("skips discovered project folders without a workspace folder", async () => {
+				const root = fsPath(vs.Uri.file(getRandomTempFolder()));
+				defer("delete temp workspace", () => tryDelete(root));
+				const proj1 = createTempProject(root, "proj1", false);
+				const proj2 = createTempProject(root, "proj2", false);
+				const workspace = stubTempWorkspace([proj1.projectFolder, proj2.projectFolder]);
+				workspace.getWorkspaceFolder.callsFake((uri: vs.Uri) => {
+					const targetPath = fsPath(uri);
+					if (isWithinPathOrEqual(targetPath, proj2.projectFolder))
+						return undefined;
+					return { index: 0, name: path.basename(proj1.projectFolder), uri: vs.Uri.file(proj1.projectFolder) };
+				});
+				const showQuickPick = sb.stub(vs.window, "showQuickPick").resolves([{ path: proj1.projectFolder }]);
+
+				const folders = await privateApi.getProjectSelection(privateApi.logger, "Select projects");
+
+				assert.ok(showQuickPick.calledOnce);
+				const items = showQuickPick.firstCall.args[0] as Array<vs.QuickPickItem & { path: string }>;
+				assert.deepStrictEqual(items.map((item) => item.path), [proj1.projectFolder]);
+				assert.deepStrictEqual(folders, [proj1.projectFolder]);
 			});
 		});
 	});
