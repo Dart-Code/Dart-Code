@@ -733,6 +733,7 @@ describe("pub package commands", () => {
 			sb.stub(vs.window, "activeTextEditor").get(() => currentEditor);
 			sb.stub(vs.window, "visibleTextEditors").get(() => (currentEditor ? [currentEditor] : []));
 			privateApi.clearCaches();
+			defer("clear caches", () => privateApi.clearCaches());
 			return {
 				getWorkspaceFolder,
 				setActiveFile: (file?: string) => {
