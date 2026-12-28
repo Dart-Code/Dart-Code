@@ -30,6 +30,8 @@ export const isInDartDebugSessionContext = "dart-code:isInDartDebugSession";
 export const isInFlutterDebugModeDebugSessionContext = "dart-code:isInFlutterDebugModeDebugSession";
 export const isInFlutterProfileModeDebugSessionContext = "dart-code:isInFlutterProfileModeDebugSession";
 export const isInFlutterReleaseModeDebugSessionContext = "dart-code:isInFlutterReleaseModeDebugSession";
+export const SUPPRESS_HOT_RELOAD_CONTEXT = "dart-code:suppressHotReload";
+export const SUPPRESS_DEV_TOOLS_CONTEXT = "dart-code:suppressDevTools";
 
 // Dependencies tree.
 export const DART_DEP_PROJECT_NODE_CONTEXT = "dart-code:depProjectNode";

@@ -5,6 +5,7 @@ import * as path from "path";
 import * as sinon from "sinon";
 import * as vs from "vscode";
 import { debugLaunchProgressId, debugTerminatingProgressId, doNotAskAgainAction, doNotShowAgainAction, moreInfoAction, widgetInspectorPage } from "../../../shared/constants";
+import { SUPPRESS_DEV_TOOLS_CONTEXT, SUPPRESS_HOT_RELOAD_CONTEXT } from "../../../shared/constants.contexts";
 import { DebugOption, DebuggerType, debugOptionNames, LogCategory, LogSeverity } from "../../../shared/enums";
 import { DartToolingDaemon } from "../../../shared/services/tooling_daemon";
 import { VmServiceInfo } from "../../../shared/services/tooling_daemon_services";
@@ -27,6 +28,64 @@ describe("debug commands", () => {
 
 		assert.ok(saveAll.calledOnce);
 		assert.equal(session.hotReloadCount, 1);
+	});
+
+	it("skips hot reload and hot restart only for sessions with suppressHotReload", async () => {
+		const suppressed = startFakeDebugSession({ debuggerType: DebuggerType.Dart, id: "suppress-hot-reload", suppressHotReload: true });
+		const normal = startFakeDebugSession({ debuggerType: DebuggerType.Dart, id: "normal-hot-reload" });
+
+		await vs.commands.executeCommand("dart.hotReload");
+		assert.equal(suppressed.hotReloadCount, 0);
+		assert.equal(normal.hotReloadCount, 1);
+
+		const suppressedRestart = startFakeDebugSession({ debuggerType: DebuggerType.Flutter, id: "suppress-hot-restart", suppressHotReload: true });
+		const normalRestart = startFakeDebugSession({ debuggerType: DebuggerType.Flutter, id: "normal-hot-restart" });
+
+		await vs.commands.executeCommand("flutter.hotRestart");
+		assert.equal(suppressedRestart.hotRestartCount, 0);
+		assert.equal(normalRestart.hotRestartCount, 1);
+	});
+
+	it("skips automatic DevTools for sessions with suppressDevTools", async () => {
+		const session = startFakeDebugSession({ debuggerType: DebuggerType.Dart, id: "suppress-devtools", suppressDevTools: true });
+		session.configuration.openDevTools = "performance";
+		const spawnDevTools = sb.stub(privateApi.devTools, "spawn").resolves({ url: "http://127.0.0.1:9100", dispose: () => undefined });
+		const executeCommand = sb.spy(vs.commands, "executeCommand");
+
+		privateApi.debugCommands.handleDebugSessionCustomEvent({
+			body: { vmServiceUri: "ws://127.0.0.1:8123/ws" },
+			event: "dart.debuggerUris",
+			session,
+		});
+
+		assert.equal(executeCommand.getCalls().some((call) => call.args[0] === "dart.openDevTools"), false);
+		assert.equal(spawnDevTools.notCalled, true);
+
+		// Starting DevTools automatically via the command is also skipped for this session.
+		await vs.commands.executeCommand("dart.openDevTools", { debugSessionId: session.id, triggeredAutomatically: true, pageId: "performance" });
+		assert.equal(spawnDevTools.notCalled, true);
+	});
+
+	it("updates suppression context keys for the active debug session", () => {
+		const suppressed = startFakeDebugSession({ debuggerType: DebuggerType.Dart, id: "active-suppressed", suppressHotReload: true, suppressDevTools: true });
+		const activeDebugSession = sb.stub(vs.debug, "activeDebugSession").value(suppressed);
+		const executeCommand = sb.spy(vs.commands, "executeCommand");
+		const normal = startFakeDebugSession({ debuggerType: DebuggerType.Dart, id: "active-normal" });
+
+		function contextValues(contextKey: string): unknown[] {
+			return executeCommand.getCalls()
+				.filter((call) => call.args[0] === "setContext" && call.args[1] === contextKey)
+				.map((call): unknown => call.args[2]);
+		}
+
+		assert.equal(contextValues(SUPPRESS_HOT_RELOAD_CONTEXT).at(-1), true);
+		assert.equal(contextValues(SUPPRESS_DEV_TOOLS_CONTEXT).at(-1), true);
+
+		executeCommand.resetHistory();
+		activeDebugSession.value(normal);
+		privateApi.debugCommands.handleDebugSessionEnd(normal);
+		assert.equal(contextValues(SUPPRESS_HOT_RELOAD_CONTEXT).at(-1), false);
+		assert.equal(contextValues(SUPPRESS_DEV_TOOLS_CONTEXT).at(-1), false);
 	});
 
 	it("dart.rerunLastDebugSession reruns the pre-setup snapshot of the most recently cached debug configuration without sharing mutable state", async () => {

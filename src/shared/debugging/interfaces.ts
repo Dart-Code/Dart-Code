@@ -80,6 +80,19 @@ export interface DartVsCodeLaunchArgs extends DartLaunchArgs {
 	 * before launching the debug adapter.
 	 */
 	suppressPromptsForBatch?: boolean;
+	/**
+	 * Whether Dart-Code should skip hot reload/restart requests for this session and hide its
+	 * hot reload debug toolbar/touch bar buttons, command, and keybinding while this session
+	 * is active. Useful for extension-managed sessions where another extension or parent debug
+	 * session coordinates hot reload.
+	 */
+	suppressHotReload?: boolean;
+	/**
+	 * Whether Dart-Code should hide its DevTools debug toolbar/touch bar buttons and skip
+	 * automatically opening DevTools for this session. Useful for extension-managed sessions
+	 * that manage DevTools themselves.
+	 */
+	suppressDevTools?: boolean;
 }
 
 export interface BasicDebugConfiguration {

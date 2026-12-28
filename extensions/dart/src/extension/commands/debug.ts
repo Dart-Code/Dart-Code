@@ -3,7 +3,7 @@ import * as vs from "vscode";
 import { DartCapabilities } from "../../../../../src/shared/capabilities/dart";
 import { FlutterCapabilities } from "../../../../../src/shared/capabilities/flutter";
 import { CommandSource, debugLaunchProgressId, debugTerminatingProgressId, devToolsPages, doNotAskAgainAction, doNotShowAgainAction, moreInfoAction, widgetInspectorPage } from "../../../../../src/shared/constants";
-import { isInDartDebugSessionContext, isInFlutterDebugModeDebugSessionContext, isInFlutterProfileModeDebugSessionContext, isInFlutterReleaseModeDebugSessionContext } from "../../../../../src/shared/constants.contexts";
+import { SUPPRESS_DEV_TOOLS_CONTEXT, SUPPRESS_HOT_RELOAD_CONTEXT, isInDartDebugSessionContext, isInFlutterDebugModeDebugSessionContext, isInFlutterProfileModeDebugSessionContext, isInFlutterReleaseModeDebugSessionContext } from "../../../../../src/shared/constants.contexts";
 import { DebugOption, DebuggerType, LogCategory, LogSeverity, VmService, VmServiceExtension, debugOptionNames } from "../../../../../src/shared/enums";
 import { DartWorkspaceContext, DevToolsDeepLinkData, IAmDisposable, LegacyWidgetErrorInspectData, LogMessage, Logger } from "../../../../../src/shared/interfaces";
 import { DartToolingDaemon } from "../../../../../src/shared/services/tooling_daemon";
@@ -105,6 +105,7 @@ export class DebugCommands implements IAmDisposable {
 
 		this.disposables.push(vs.debug.onDidChangeBreakpoints((e) => this.handleBreakpointChange(e)));
 		this.disposables.push(vs.debug.onDidStartDebugSession((s) => this.handleDebugSessionStart(s)));
+		this.disposables.push(vs.debug.onDidChangeActiveDebugSession(() => this.updateActiveDebugSessionContexts()));
 		this.disposables.push(vs.debug.onDidReceiveDebugSessionCustomEvent((e) => this.handleDebugSessionCustomEvent(e)));
 		this.disposables.push(vs.debug.onDidTerminateDebugSession((s) => this.handleDebugSessionEnd(s)));
 		this.disposables.push(this.logging.onCaptureLogs((isCapturing) => this.setSendLogsToClient(isCapturing)));
@@ -115,6 +116,7 @@ export class DebugCommands implements IAmDisposable {
 		this.disposables.push(vs.window.onDidChangeActiveTextEditor(() => this.updateRunnableContexts()));
 		// Run for current open editor.
 		this.updateRunnableContexts();
+		this.updateActiveDebugSessionContexts();
 
 		this.disposables.push(vs.commands.registerCommand("flutter.overridePlatform", () => this.vmServices.overridePlatform()));
 		this.disposables.push(vs.commands.registerCommand("flutter.toggleDebugPainting", () => this.vmServices.toggle(VmServiceExtension.DebugPaint)));
@@ -247,6 +249,10 @@ export class DebugCommands implements IAmDisposable {
 					return; // User cancelled or specified session was gone
 			}
 
+			// Skip automatically opening DevTools for sessions that suppress it.
+			if (session && triggeredAutomatically && session.configuration.suppressDevTools)
+				return;
+
 			// Only show a notification if we were not triggered automatically.
 			const notify = !options || triggeredAutomatically !== true;
 
@@ -291,22 +297,23 @@ export class DebugCommands implements IAmDisposable {
 			const onlyFlutter = !!args?.onlyFlutter;
 
 			await Promise.all(debugSessions.map(async (s) => {
-				const shouldReload = onlyDart
+				const shouldReload = !s.configuration.suppressHotReload && (onlyDart
 					? (s.debuggerType === DebuggerType.Dart || s.debuggerType === DebuggerType.Web)
 					: onlyFlutter
 						// When performing auto-hot-reloads for Flutter apps, only do so
 						// if the app has finished initializing.
 						? (s.debuggerType === DebuggerType.Flutter && s.hasStarted)
-						: true;
+						: true);
 				if (shouldReload)
 					await s.session.customRequest("hotReload", args);
 			}));
 		}));
 		this.disposables.push(vs.commands.registerCommand("flutter.hotRestart", async (args?: unknown) => {
-			if (!debugSessions.length)
+			const sessions = debugSessions.filter((s) => !s.configuration.suppressHotReload);
+			if (!sessions.length)
 				return;
 			this.onWillHotRestartEmitter.fire();
-			await Promise.all(debugSessions.map((s) => s.session.customRequest("hotRestart", args)));
+			await Promise.all(sessions.map((s) => s.session.customRequest("hotRestart", args)));
 		}));
 		this.disposables.push(vs.commands.registerCommand("dart.startDebugging", async (arg: vs.Uri | { resource: vs.Uri, launchTemplate?: Record<string, unknown> }) => {
 			const resource = "resource" in arg ? arg.resource : arg;
@@ -635,6 +642,7 @@ export class DebugCommands implements IAmDisposable {
 		});
 
 		this.debugOptions.show();
+		this.updateActiveDebugSessionContexts();
 
 		return session;
 	}
@@ -688,6 +696,14 @@ export class DebugCommands implements IAmDisposable {
 			])
 				void vs.commands.executeCommand("setContext", debugContext, false);
 		}
+		this.updateActiveDebugSessionContexts();
+	}
+
+	/** Updates context keys used to hide toolbar/keybinding command entries for suppressed active sessions. */
+	private updateActiveDebugSessionContexts(): void {
+		const configuration = vs.debug.activeDebugSession?.configuration;
+		void vs.commands.executeCommand("setContext", SUPPRESS_HOT_RELOAD_CONTEXT, configuration?.suppressHotReload === true);
+		void vs.commands.executeCommand("setContext", SUPPRESS_DEV_TOOLS_CONTEXT, configuration?.suppressDevTools === true);
 	}
 
 	private handleCustomEvent(e: vs.DebugSessionCustomEvent): boolean {
@@ -838,7 +854,7 @@ export class DebugCommands implements IAmDisposable {
 
 			// Open or prompt for DevTools when appropriate.
 			const debuggerType = session.debuggerType;
-			if (debuggerType === DebuggerType.Dart || debuggerType === DebuggerType.Flutter || debuggerType === DebuggerType.Web) {
+			if (!session.configuration.suppressDevTools && (debuggerType === DebuggerType.Dart || debuggerType === DebuggerType.Flutter || debuggerType === DebuggerType.Web)) {
 				if (session.session.configuration.openDevTools) {
 					const pageId = session.session.configuration.openDevTools as string;
 					if (pageId) {
