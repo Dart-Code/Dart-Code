@@ -9,6 +9,7 @@ import { fsPath } from "../../shared/utils/fs";
 import { InternalExtensionApi } from "../../shared/vscode/interfaces";
 import { activate, defer, fakeCancellationToken, privateApi, sb, setConfigForTest, tryDelete, waitForResult } from "../helpers";
 import { ChildProcessSpawnStub } from "../mocks/child_process_spawn_stub";
+import { emulatedAndroidMobile } from "./flutter_test_devices";
 
 describe("flutter daemon", () => {
 	let daemon: NonNullable<InternalExtensionApi["flutterDaemon"]>;
@@ -147,6 +148,9 @@ describe("flutter daemon", () => {
 			daemonInitializedCompleter: PromiseCompleter<void>;
 			daemonInitialized: Promise<void>;
 			daemonInitializedTimerId?: NodeJS.Timeout;
+			daemonResponsiveCompleter: PromiseCompleter<void>;
+			daemonResponsive: Promise<void>;
+			pingIntervalId?: NodeJS.Timeout;
 			process?: { stdin: NodeJS.WritableStream };
 		}
 		const internals = daemon as unknown as DaemonInternals;
@@ -154,19 +158,28 @@ describe("flutter daemon", () => {
 		const originalCompleter = internals.daemonInitializedCompleter;
 		const originalInitialized = internals.daemonInitialized;
 		const originalTimerId = internals.daemonInitializedTimerId;
+		const originalResponsiveCompleter = internals.daemonResponsiveCompleter;
+		const originalResponsive = internals.daemonResponsive;
+		const originalPingIntervalId = internals.pingIntervalId;
 		defer("restore daemon shutdown state", () => {
 			clearTimeout(internals.daemonInitializedTimerId);
 			internals.isShuttingDown = originalIsShuttingDown;
 			internals.daemonInitializedCompleter = originalCompleter;
 			internals.daemonInitialized = originalInitialized;
 			internals.daemonInitializedTimerId = originalTimerId;
+			internals.daemonResponsiveCompleter = originalResponsiveCompleter;
+			internals.daemonResponsive = originalResponsive;
+			internals.pingIntervalId = originalPingIntervalId;
 		});
 
 		const pendingCompleter = new PromiseCompleter<void>();
+		const responsiveCompleter = new PromiseCompleter<void>();
 		internals.isShuttingDown = false;
 		internals.daemonInitializedCompleter = pendingCompleter;
 		internals.daemonInitialized = pendingCompleter.promise;
 		internals.daemonInitializedTimerId = setTimeout(() => pendingCompleter.resolve(), 60000).unref();
+		internals.daemonResponsiveCompleter = responsiveCompleter;
+		internals.daemonResponsive = responsiveCompleter.promise;
 
 		const writeSpy = sb.spy(internals.process!.stdin, "write");
 
@@ -188,62 +201,24 @@ describe("flutter daemon", () => {
 		defer("restore fake timers", () => clock.restore());
 
 		interface PingDaemonInternals {
-			isShuttingDown: boolean;
 			processExited: boolean;
 			processExitCompleter: PromiseCompleter<{ code: number | null, signal: NodeJS.Signals | null }>;
 			processExit: Promise<{ code: number | null, signal: NodeJS.Signals | null }>;
-			daemonInitializedCompleter: PromiseCompleter<void>;
-			daemonInitialized: Promise<void>;
-			daemonInitializedTimerId?: NodeJS.Timeout;
 			hasShownTerminatedError: boolean;
 			lastShownTerminatedError?: number;
-			pingIntervalId?: NodeJS.Timeout;
 			startPing: (customMessage?: string) => void;
 			handleExit: (code: number | null, signal: NodeJS.Signals | null) => void;
 			handleClose: (code: number | null, signal: NodeJS.Signals | null) => void;
 		}
-		const internals = daemon as unknown as PingDaemonInternals;
-		const originalIsShuttingDown = internals.isShuttingDown;
-		const originalProcessExited = internals.processExited;
-		const originalProcessExitCompleter = internals.processExitCompleter;
-		const originalProcessExit = internals.processExit;
-		const originalInitializedCompleter = internals.daemonInitializedCompleter;
-		const originalInitialized = internals.daemonInitialized;
-		const originalTimerId = internals.daemonInitializedTimerId;
-		const originalHasShownTerminatedError = internals.hasShownTerminatedError;
-		const originalLastShownTerminatedError = internals.lastShownTerminatedError;
-		const originalPingIntervalId = internals.pingIntervalId;
-		defer("restore daemon ping state", () => {
-			clearInterval(internals.pingIntervalId);
-			internals.isShuttingDown = originalIsShuttingDown;
-			internals.processExited = originalProcessExited;
-			internals.processExitCompleter = originalProcessExitCompleter;
-			internals.processExit = originalProcessExit;
-			internals.daemonInitializedCompleter = originalInitializedCompleter;
-			internals.daemonInitialized = originalInitialized;
-			internals.daemonInitializedTimerId = originalTimerId;
-			internals.hasShownTerminatedError = originalHasShownTerminatedError;
-			internals.lastShownTerminatedError = originalLastShownTerminatedError;
-			internals.pingIntervalId = originalPingIntervalId;
-		});
+		ChildProcessSpawnStub.flutterDaemon({ manual: true });
+		const { daemon: testDaemon } = createIsolatedDaemon();
+		const internals = testDaemon as unknown as PingDaemonInternals;
 
 		const showInfo = sb.stub(vs.window, "showInformationMessage").resolves(undefined);
 		const showWarning = sb.stub(vs.window, "showWarningMessage").resolves(undefined);
 
 		// 1. Clean remote exit (code 0): pre-exit startup requests settle quietly, and next ping reports lost connection once.
-		const exitCompleter1 = new PromiseCompleter<{ code: number | null, signal: NodeJS.Signals | null }>();
-		const initCompleter1 = new PromiseCompleter<void>();
-		internals.isShuttingDown = false;
-		internals.processExited = false;
-		internals.processExitCompleter = exitCompleter1;
-		internals.processExit = exitCompleter1.promise;
-		internals.daemonInitializedCompleter = initCompleter1;
-		internals.daemonInitialized = initCompleter1.promise;
-		internals.daemonInitializedTimerId = undefined;
-		internals.hasShownTerminatedError = false;
-		internals.lastShownTerminatedError = undefined;
-
-		const startupEmulatorsPromise = daemon.getEmulators();
+		const startupEmulatorsPromise = testDaemon.getEmulators();
 		internals.startPing("Custom remote lost message");
 		internals.handleExit(0, null);
 		assert.deepStrictEqual(await startupEmulatorsPromise, []);
@@ -285,6 +260,8 @@ describe("flutter daemon", () => {
 			daemonInitializedCompleter: PromiseCompleter<void>;
 			daemonInitialized: Promise<void>;
 			daemonInitializedTimerId?: NodeJS.Timeout;
+			daemonResponsiveCompleter: PromiseCompleter<void>;
+			daemonResponsive: Promise<void>;
 			additionalPidsToTerminate: number[];
 			analytics: { logErrorFlutterDaemonTimeout: (requestMethod: string) => void };
 			sendRequest: (method: string, params?: unknown) => Promise<unknown>;
@@ -296,6 +273,8 @@ describe("flutter daemon", () => {
 		const originalInitializedCompleter = internals.daemonInitializedCompleter;
 		const originalInitialized = internals.daemonInitialized;
 		const originalTimerId = internals.daemonInitializedTimerId;
+		const originalResponsiveCompleter = internals.daemonResponsiveCompleter;
+		const originalResponsive = internals.daemonResponsive;
 		const originalCapabilitiesVersion = daemon.capabilities.version;
 		const originalAdditionalPidsLength = internals.additionalPidsToTerminate.length;
 		defer("restore daemon timeout state", () => {
@@ -306,17 +285,22 @@ describe("flutter daemon", () => {
 			internals.daemonInitializedCompleter = originalInitializedCompleter;
 			internals.daemonInitialized = originalInitialized;
 			internals.daemonInitializedTimerId = originalTimerId;
+			internals.daemonResponsiveCompleter = originalResponsiveCompleter;
+			internals.daemonResponsive = originalResponsive;
 			daemon.capabilities.version = originalCapabilitiesVersion;
 			internals.additionalPidsToTerminate.length = originalAdditionalPidsLength;
 		});
 
 		const initCompleter = new PromiseCompleter<void>();
+		const responsiveCompleter = new PromiseCompleter<void>();
 		internals.isShuttingDown = false;
 		internals.processExited = false;
 		internals.hasLoggedDaemonTimeout = false;
 		internals.daemonInitializedCompleter = initCompleter;
 		internals.daemonInitialized = initCompleter.promise;
 		internals.daemonInitializedTimerId = undefined;
+		internals.daemonResponsiveCompleter = responsiveCompleter;
+		internals.daemonResponsive = responsiveCompleter.promise;
 
 		sb.stub(vs.commands, "executeCommand").resolves();
 		sb.stub(vs.window, "showWarningMessage").resolves(undefined);
@@ -427,7 +411,7 @@ describe("flutter daemon", () => {
 	 */
 	async function connectAndDisposeDaemon(spawn: ChildProcessSpawnStub, pid: number, options?: { portFromLocalExtension?: number }) {
 		sb.stub(vs.commands, "executeCommand").resolves();
-		const processKillStub = sb.stub(process, "kill").returns(true);
+		const processKillStub = sb.stub(process, "kill").callThrough().withArgs(pid).returns(true);
 		const { daemon: testDaemon, dispose } = createIsolatedDaemon(options);
 		const proc = spawn.processes[0];
 		assert.ok(proc, "Expected daemon process to have been spawned");
@@ -449,13 +433,13 @@ describe("flutter daemon", () => {
 		showWarningMessage.onFirstCall().resolves(showLogAction);
 		showWarningMessage.onSecondCall().resolves(undefined);
 		const showTextDocument = sb.stub(vs.window, "showTextDocument").resolves(undefined);
+		const findShownLogDocs = () => vs.workspace.textDocuments.filter((d) => !existingDocUris.has(d.uri.toString()) && path.basename(fsPath(d.uri)).startsWith("log-"));
+		defer("Delete shown log file", () => findShownLogDocs().forEach((doc) => tryDelete(fsPath(doc.uri))));
 
 		const getShownLogText = (): string => {
-			const doc = vs.workspace.textDocuments.find((d) => !existingDocUris.has(d.uri.toString()) && path.basename(fsPath(d.uri)).startsWith("log-"));
+			const doc = findShownLogDocs()[0];
 			assert.ok(doc, "Expected Show Log to open a log TextDocument");
-			const text = doc.getText();
-			tryDelete(fsPath(doc.uri));
-			return text;
+			return doc.getText();
 		};
 
 		return { showWarningMessage, showTextDocument, getShownLogText };
@@ -619,7 +603,7 @@ describe("flutter daemon", () => {
 		const proc = spawn.processes[0];
 
 		// dispose() unconditionally calls process.kill() on recorded additionalPidsToTerminate, even after exit.
-		sb.stub(process, "kill").returns(true);
+		sb.stub(process, "kill").callThrough().withArgs(999998).returns(true);
 		proc.stdout.emit("data", Buffer.from(`${JSON.stringify([{ event: "daemon.connected", params: { version: "0.6.1", pid: 999998 } }])}\n`));
 		await waitForResult(() => localDaemon.capabilities.version === "0.6.1");
 		proc.stdout.emit("data", Buffer.from(`${JSON.stringify([{ id: "1" }])}\n`));
@@ -792,7 +776,7 @@ describe("flutter daemon", () => {
 	it("records local daemon PID but skips initialization for daemon.connected during shutdown", async () => {
 		const spawn = ChildProcessSpawnStub.flutterDaemon({ manual: true });
 		// daemon.connected records the PID before checking isShuttingDown, so stub process.kill for teardown.
-		const processKillStub = sb.stub(process, "kill").returns(true);
+		const processKillStub = sb.stub(process, "kill").callThrough().withArgs(999997).returns(true);
 		const { daemon: localDaemon, dispose } = createIsolatedDaemon();
 		const writeSpy = sb.spy(spawn.processes[0].stdin, "write");
 
@@ -853,20 +837,9 @@ describe("flutter daemon", () => {
 		const sub = localDaemon.registerForDeviceRemoved((d) => removedDevices.push(d));
 		defer("dispose device removed sub", () => sub.dispose());
 
-		const device: f.Device = {
-			category: "mobile",
-			emulator: true,
-			emulatorId: "pixel_7",
-			ephemeral: true,
-			id: "emulator-5554",
-			name: "Pixel 7",
-			platform: "android-x64",
-			platformType: "android",
-			type: "device",
-		};
-		proc.stdout.emit("data", Buffer.from(`${JSON.stringify([{ event: "device.removed", params: device }])}\n`));
+		proc.stdout.emit("data", Buffer.from(`${JSON.stringify([{ event: "device.removed", params: emulatedAndroidMobile }])}\n`));
 		await waitForResult(() => removedDevices.length === 1);
-		assert.deepStrictEqual(removedDevices, [device]);
+		assert.deepStrictEqual(removedDevices, [emulatedAndroidMobile]);
 	});
 
 	describe("daemon message handler", () => {
