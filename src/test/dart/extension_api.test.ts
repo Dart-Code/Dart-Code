@@ -6,7 +6,7 @@ import { ConfigurationTarget, DebugAdapterTrackerFactory, Disposable, TelemetryL
 import * as ls from "vscode-languageclient";
 import { ExtensionRestartReason, isWin } from "../../shared/constants";
 import { fsPath } from "../../shared/utils/fs";
-import { activate, activateWithoutAnalysis, defer, delay, extApi, getRandomTempFolder, helloWorldExampleSubFolder, helloWorldFolder, helloWorldMainFile, privateApi, sb, setConfigForTest, tryDelete, waitForResult } from "../helpers";
+import { activate, activateWithoutAnalysis, defer, delay, extApi, getRandomTempFolder, helloWorldExampleSubFolder, helloWorldFolder, helloWorldMainFile, privateApi, sb, setConfigForTest, waitForResult } from "../helpers";
 
 describe("extension api", () => {
 	it("provides the DTD Uri and notifies of changes", async () => {
@@ -100,7 +100,6 @@ describe("extension api", () => {
 		await activateWithoutAnalysis();
 
 		const tempHome = getRandomTempFolder();
-		defer("Delete temp home folder", () => tryDelete(tempHome));
 
 		const lifecycleEvents: string[] = [];
 		const trackerRegistrations: Array<{ debugType: string; factory: DebugAdapterTrackerFactory; disposeCount: number }> = [];
@@ -142,7 +141,7 @@ describe("extension api", () => {
 			return wrappedLogger;
 		});
 
-		// Registered after `Delete temp home folder` and before `Restore process.env` so LIFO cleanup
+		// Registered after `getRandomTempFolder()` and before `Restore process.env` so LIFO cleanup
 		// restores process.env first, restarts child processes with the restored env, and then deletes tempHome.
 		defer("Reload extension with restored env", async () => {
 			registerTrackerStub.restore();
@@ -241,7 +240,6 @@ describe("extension api", () => {
 		// Now make multiple rapid changes to restart-requiring settings within the debounce window
 		// and verify only a single reload is triggered after the debounce settles.
 		const tempFolder = getRandomTempFolder();
-		defer("delete temp folder", () => tryDelete(tempFolder));
 		await setConfigForTest("dart", "analyzerLogFile", path.join(tempFolder, "analyzer1.log"));
 		await workspace.getConfiguration("dart").update("analyzerLogFile", path.join(tempFolder, "analyzer2.log"), ConfigurationTarget.Global);
 		await setConfigForTest("dart", "devToolsLogFile", path.join(tempFolder, "devtools.log"));
@@ -263,7 +261,6 @@ describe("extension api", () => {
 		await activateWithoutAnalysis();
 
 		const tempFolder = getRandomTempFolder();
-		defer("delete temp folder", () => tryDelete(tempFolder));
 		const extLogPath = path.join(tempFolder, "extension.log");
 		const analyzerLogPath = path.join(tempFolder, "analyzer.log");
 
