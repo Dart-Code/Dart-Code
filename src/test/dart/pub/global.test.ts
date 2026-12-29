@@ -44,8 +44,15 @@ describe("pub global", () => {
 		assert.equal(status, VersionStatus.UpdateRequired);
 	});
 
+	/** Sets a package's last-checked timestamp and restores the previous value after the test. */
+	function setPackageLastCheckedForUpdatesForTest(packageID: string, value: number | undefined): void {
+		const previousValue = privateApi.context.globalState.getPackageLastCheckedForUpdates(packageID);
+		defer(`Reset last-checked timestamp for ${packageID}`, () => privateApi.context.globalState.setPackageLastCheckedForUpdates(packageID, previousValue));
+		privateApi.context.globalState.setPackageLastCheckedForUpdates(packageID, value);
+	}
+
 	it("does not report update-available for an out-of-date package if checked within 24 hours", async () => {
-		privateApi.context.globalState.setPackageLastCheckedForUpdates(installedButOutOfDatePackage1, Date.now() - twoHoursInMs);
+		setPackageLastCheckedForUpdatesForTest(installedButOutOfDatePackage1, Date.now() - twoHoursInMs);
 
 		const installedVersion = await privateApi.pubGlobal.getInstalledVersion(installedButOutOfDatePackage1, installedButOutOfDatePackage1);
 		const status = await privateApi.pubGlobal.checkVersionStatus(installedButOutOfDatePackage1, installedVersion);
@@ -54,7 +61,7 @@ describe("pub global", () => {
 
 	it("does report update-available for an out-of-date package last checked over 24 hours ago", async () => {
 		const twentyFiveHoursInMs = 1000 * 60 * 60 * 25;
-		privateApi.context.globalState.setPackageLastCheckedForUpdates(installedButOutOfDatePackage1, Date.now() - twentyFiveHoursInMs);
+		setPackageLastCheckedForUpdatesForTest(installedButOutOfDatePackage1, Date.now() - twentyFiveHoursInMs);
 
 		const installedVersion = await privateApi.pubGlobal.getInstalledVersion(installedButOutOfDatePackage1, installedButOutOfDatePackage1);
 		const status = await privateApi.pubGlobal.checkVersionStatus(installedButOutOfDatePackage1, installedVersion);
@@ -62,7 +69,7 @@ describe("pub global", () => {
 	});
 
 	it("can install a package that's not installed", async () => {
-		privateApi.context.globalState.setPackageLastCheckedForUpdates(definitelyNotInstalledPackage2, undefined);
+		setPackageLastCheckedForUpdatesForTest(definitelyNotInstalledPackage2, undefined);
 
 		const installPrompt = sb.stub(vs.window, "showWarningMessage").resolves(`Activate ${definitelyNotInstalledPackage2}`);
 
@@ -79,7 +86,7 @@ describe("pub global", () => {
 	});
 
 	it("can prompt to update a below-minimum package", async () => {
-		privateApi.context.globalState.setPackageLastCheckedForUpdates(installedButBelowMinimumPackage1, undefined);
+		setPackageLastCheckedForUpdatesForTest(installedButBelowMinimumPackage1, undefined);
 
 		const installPrompt = sb.stub(vs.window, "showWarningMessage").resolves(`Update ${installedButBelowMinimumPackage1}`);
 
@@ -95,7 +102,7 @@ describe("pub global", () => {
 	});
 
 	it("can prompt to update an out-of-date package", async () => {
-		privateApi.context.globalState.setPackageLastCheckedForUpdates(installedButOutOfDatePackage1, undefined);
+		setPackageLastCheckedForUpdatesForTest(installedButOutOfDatePackage1, undefined);
 
 		const installPrompt = sb.stub(vs.window, "showWarningMessage").resolves(`Update ${installedButOutOfDatePackage1}`);
 
@@ -111,7 +118,7 @@ describe("pub global", () => {
 	});
 
 	it("can auto-update a below-minimum package", async () => {
-		privateApi.context.globalState.setPackageLastCheckedForUpdates(installedButBelowMinimumPackage2, undefined);
+		setPackageLastCheckedForUpdatesForTest(installedButBelowMinimumPackage2, undefined);
 		const installPrompt = sb.stub(vs.window, "showWarningMessage");
 
 		// Ensure we're not prompted but it's updated.
@@ -144,7 +151,7 @@ describe("pub global", () => {
 
 		const installedVersion = await privateApi.pubGlobal.installIfRequired({ packageID: alreadyInstalledPackage });
 		assert.ok(installedVersion);
-		assert.equal(installPrompt.calledOnce, false);
+		assert.equal(installPrompt.called, false);
 	});
 });
 
