@@ -5,7 +5,7 @@ import * as sinon from "sinon";
 import * as vs from "vscode";
 import { DART_CREATE_PROJECT_TRIGGER_FILE } from "../../../shared/constants";
 import { DartProjectTemplate } from "../../../shared/interfaces";
-import { activate, defer, getRandomTempFolder, privateApi, sb, tryDelete } from "../../helpers";
+import { activate, defer, getRandomTempFolder, privateApi, sb } from "../../helpers";
 import { ChildProcessSpawnStub } from "../../mocks/child_process_spawn_stub";
 
 describe("dart commands", () => {
@@ -71,12 +71,6 @@ describe("dart commands", () => {
 		return executeCommand.withArgs("vscode.openFolder", sinon.match.any).resolves();
 	}
 
-	function tempFolderWithCleanup() {
-		const tempFolder = getRandomTempFolder();
-		defer(`Delete temp folder ${tempFolder}`, () => tryDelete(tempFolder));
-		return tempFolder;
-	}
-
 	it("shows an activation failure and does not fetch templates when no Dart SDK is configured", async () => {
 		const create = ChildProcessSpawnStub.dartCreate();
 		const showDartActivationFailure = sb.stub(privateApi.sdkUtils!, "showDartActivationFailure");
@@ -124,7 +118,7 @@ describe("dart commands", () => {
 	it("does nothing when the name input is cancelled", async () => {
 		stubTemplateFetch();
 		stubTemplatePick("console");
-		const tempFolder = tempFolderWithCleanup();
+		const tempFolder = getRandomTempFolder();
 		stubFolderPick(tempFolder);
 		const showInputBox = sb.stub(vs.window, "showInputBox").resolves();
 		const openFolder = stubOpenFolder();
@@ -140,7 +134,7 @@ describe("dart commands", () => {
 	});
 
 	it("validates project names against invalid, reserved and duplicate names", () => {
-		const tempFolder = tempFolderWithCleanup();
+		const tempFolder = getRandomTempFolder();
 		fs.mkdirSync(path.join(tempFolder, "existing_project"));
 
 		const validate = (value: string) => privateApi.dartCommands.validateDartProjectName(value, tempFolder);
@@ -175,7 +169,7 @@ describe("dart commands", () => {
 	it("shows an error when the destination folder already exists", async () => {
 		stubTemplateFetch();
 		stubTemplatePick("console");
-		const tempFolder = tempFolderWithCleanup();
+		const tempFolder = getRandomTempFolder();
 		stubFolderPick(tempFolder);
 		fs.mkdirSync(path.join(tempFolder, "existing_project"));
 		sb.stub(vs.window, "showInputBox").resolves("existing_project");
@@ -192,7 +186,7 @@ describe("dart commands", () => {
 	it("creates the project folder, trigger file, SDK setting and opens the folder", async () => {
 		stubTemplateFetch();
 		stubTemplatePick("console");
-		const tempFolder = tempFolderWithCleanup();
+		const tempFolder = getRandomTempFolder();
 		stubFolderPick(tempFolder);
 		sb.stub(vs.window, "showInputBox").resolves("my_test_project");
 		const openFolder = stubOpenFolder();
@@ -218,7 +212,7 @@ describe("dart commands", () => {
 
 	it("runs dart create for the selected template in the project folder", async () => {
 		const create = ChildProcessSpawnStub.dartCreate();
-		const tempFolder = tempFolderWithCleanup();
+		const tempFolder = getRandomTempFolder();
 
 		await vs.commands.executeCommand("_dart.create", tempFolder, "package");
 
