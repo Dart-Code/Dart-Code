@@ -7,7 +7,7 @@ import { ExtensionRestartReason } from "../../../shared/constants";
 import { PackageCacheData } from "../../../shared/pub/pub_add";
 import { PromiseCompleter } from "../../../shared/utils";
 import { fsPath } from "../../../shared/utils/fs";
-import { activate, createTempPubPackage, currentDoc, defer, getCodeActions, getRandomTempFolder, helloWorldExampleSubFolder, helloWorldFolder, helloWorldPubspec, privateApi, rangeOf, sb, setTestContent, tryDelete, waitForNextAnalysis } from "../../helpers";
+import { activate, createTempPubPackage, currentDoc, defer, getCodeActions, getRandomTempFolder, helloWorldExampleSubFolder, helloWorldFolder, helloWorldPubspec, privateApi, rangeOf, sb, setTestContent, waitForNextAnalysis } from "../../helpers";
 import { ChildProcessSpawnStub } from "../../mocks/child_process_spawn_stub";
 
 describe("pub add", () => {
@@ -513,7 +513,6 @@ describe("pub add", () => {
 	describe("package cache timer and disposal", () => {
 		function createTestCommand(options?: { cacheData?: PackageCacheData; autoDispose?: boolean }) {
 			const tempFolder = getRandomTempFolder();
-			defer("delete temp folder", () => tryDelete(tempFolder));
 			if (options?.cacheData)
 				fs.writeFileSync(path.join(tempFolder, "package_cache.json"), options.cacheData.toJson());
 			const storageUri = vs.Uri.file(tempFolder);

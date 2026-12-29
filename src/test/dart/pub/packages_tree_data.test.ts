@@ -8,7 +8,7 @@ import { PubDeps, PubDepsJson } from "../../../shared/pub/deps";
 import { MissingPackageMap, PackageMapLoader } from "../../../shared/pub/package_map";
 import { fsPath } from "../../../shared/utils/fs";
 import { ProjectFinder } from "../../../shared/vscode/utils";
-import { activate, defer, ensurePackageTreeNode, fixPath, getRandomTempFolder, makeTextTreeUsingCustomTree, privateApi, sb, tryDelete } from "../../helpers";
+import { activate, defer, ensurePackageTreeNode, fixPath, getRandomTempFolder, makeTextTreeUsingCustomTree, privateApi, sb } from "../../helpers";
 import { fakePostWorkspacePubDepsJsonWorkspace, fakePreWorkspacePubDepsJsonBasic, fakePreWorkspacePubDepsJsonSinglePackage } from "./deps_fixtures";
 
 describe("packages tree data", () => {
@@ -197,7 +197,6 @@ transitive dependencies
 
 	it("handles leaf files, folders, unreadable package folders, and unknown tree items", async () => {
 		const tempDir = getRandomTempFolder();
-		defer("remove temp folder", () => tryDelete(tempDir));
 		fs.mkdirSync(path.join(tempDir, "sub"));
 		fs.writeFileSync(path.join(tempDir, "example.dart"), "");
 
