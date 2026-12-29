@@ -211,6 +211,10 @@ describe("pub add", () => {
 
 	describe("returns the correct completion items", () => {
 		beforeEach(() => {
+			const originalCache = privateApi.addDependencyCommand.cache;
+			defer("Restore addDependencyCommand.cache", () => {
+				privateApi.addDependencyCommand.cache = originalCache;
+			});
 			privateApi.addDependencyCommand.cache = PackageCacheData.fromPackageNames([
 				"collection",
 				"convert",
@@ -372,6 +376,10 @@ describe("pub add", () => {
 
 	describe("prompt helpers", () => {
 		beforeEach(() => {
+			const originalCache = privateApi.addDependencyCommand.cache;
+			defer("Restore addDependencyCommand.cache", () => {
+				privateApi.addDependencyCommand.cache = originalCache;
+			});
 			privateApi.addDependencyCommand.cache = PackageCacheData.fromPackageNames([
 				"collection",
 				"convert",
