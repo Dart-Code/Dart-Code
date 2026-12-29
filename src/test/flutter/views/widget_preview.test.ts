@@ -76,11 +76,17 @@ describe("Flutter Widget Preview manager", () => {
 				return Promise.resolve(true);
 			},
 		};
+		const onDidChangeVisibility = new vs.EventEmitter<void>();
+		const onDidDispose = new vs.EventEmitter<void>();
+		defer("Dispose fake sidebar view emitters", () => {
+			onDidChangeVisibility.dispose();
+			onDidDispose.dispose();
+		});
 		const view: vs.WebviewView = {
 			badge: undefined,
 			description: undefined,
-			onDidChangeVisibility: new vs.EventEmitter<void>().event,
-			onDidDispose: new vs.EventEmitter<void>().event,
+			onDidChangeVisibility: onDidChangeVisibility.event,
+			onDidDispose: onDidDispose.event,
 			show: () => undefined,
 			title: undefined,
 			viewType: "sidebarWidgetPreview",

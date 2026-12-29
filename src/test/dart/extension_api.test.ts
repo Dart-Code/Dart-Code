@@ -15,9 +15,9 @@ describe("extension api", () => {
 
 		let didChange = false;
 		const sub = extApi.onDtdUriChanged(() => didChange = true);
+		defer("Dispose subscription", () => sub.dispose());
 		await commands.executeCommand("_dart.reloadExtension", ExtensionRestartReason.Test);
 		await waitForResult(() => didChange);
-		sub.dispose();
 	});
 
 	it("provides the Dart SDK and notifies of changes", async () => {
@@ -26,9 +26,9 @@ describe("extension api", () => {
 
 		let didChange = false;
 		const sub = extApi.onSdksChanged(() => didChange = true);
+		defer("Dispose subscription", () => sub.dispose());
 		await commands.executeCommand("_dart.reloadExtension", ExtensionRestartReason.Test);
 		await waitForResult(() => didChange);
-		sub.dispose();
 	});
 
 	it("coalesces overlapping extension reloads and disposes subscriptions without breaking the analyzer", async () => {
@@ -230,6 +230,14 @@ describe("extension api", () => {
 
 		sb.stub(privateApi.config, "configChangeDebounceDelayMs").get(() => 150);
 
+		let configsReset = false;
+		// Registered before setConfigForTest() so LIFO cleanup waits for the 150ms debounce
+		// after settings are restored while reloadStub is still active.
+		defer("Wait for debounced config reset", async () => {
+			if (!configsReset)
+				await delay(250);
+		});
+
 		// Change a restart-requiring setting and revert it before the 150ms debounce expires.
 		const origClosingLabels = workspace.getConfiguration("dart").get<boolean>("closingLabels");
 		await setConfigForTest("dart", "closingLabels", !origClosingLabels);
@@ -255,6 +263,7 @@ describe("extension api", () => {
 		await workspace.getConfiguration("dart").update("analyzerLogFile", undefined, ConfigurationTarget.Global);
 		await workspace.getConfiguration("dart").update("devToolsLogFile", undefined, ConfigurationTarget.Global);
 		await waitForResult(() => reloadStub.callCount === 2);
+		configsReset = true;
 	});
 
 	it("switches extensionLogFile and creates startup log files on configuration reload", async () => {
@@ -263,6 +272,21 @@ describe("extension api", () => {
 		const tempFolder = getRandomTempFolder();
 		const extLogPath = path.join(tempFolder, "extension.log");
 		const analyzerLogPath = path.join(tempFolder, "analyzer.log");
+
+		let configsReset = false;
+		// Registered after getRandomTempFolder() and before setConfigForTest() so LIFO cleanup
+		// restores log settings first, reloads to close log files and cancel any pending debounce,
+		// and then deletes tempFolder.
+		defer("Reload extension after restoring log settings", async () => {
+			if (configsReset)
+				return;
+			const infoSpy = sb.spy(privateApi.logger, "info");
+			await commands.executeCommand("_dart.reloadExtension", ExtensionRestartReason.Test);
+			// If an in-flight reload coalesced our request, reload once more so restored
+			// log settings take effect and tempFolder handles are closed before deletion.
+			if (infoSpy.withArgs(sinon.match("Skipping overlapping extension reload")).called)
+				await commands.executeCommand("_dart.reloadExtension", ExtensionRestartReason.Test);
+		});
 
 		sb.stub(privateApi.config, "configChangeDebounceDelayMs").get(() => 100);
 		await setConfigForTest("dart", "extensionLogFile", extLogPath);
@@ -277,6 +301,7 @@ describe("extension api", () => {
 		await workspace.getConfiguration("dart").update("extensionLogFile", undefined, ConfigurationTarget.Global);
 		await workspace.getConfiguration("dart").update("analyzerLogFile", undefined, ConfigurationTarget.Global);
 		await waitForResult(() => privateApi.analyzer !== initialAnalyzer && !privateApi.analyzer.isDisposed);
+		configsReset = true;
 	});
 
 	it("workspace.getOutline", async () => {

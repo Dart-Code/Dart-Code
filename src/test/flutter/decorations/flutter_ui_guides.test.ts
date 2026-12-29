@@ -3,11 +3,16 @@ import * as sinon from "sinon";
 import * as vs from "vscode";
 import { FlutterOutline } from "../../../shared/analysis/lsp/custom_protocol";
 import { ExtensionRestartReason } from "../../../shared/constants";
-import { activate, currentEditor, flutterHelloWorldCounterAppFile, flutterHelloWorldMainFile, getExpectedFlutterOutline, getPackages, openFile, privateApi, rangeOf, sb, setConfigForTest, setTestContent, waitForNextAnalysis, waitForResult } from "../../helpers";
+import { activate, currentEditor, defer, flutterHelloWorldCounterAppFile, flutterHelloWorldMainFile, getExpectedFlutterOutline, getPackages, openFile, privateApi, rangeOf, sb, setConfigForTest, setTestContent, waitForNextAnalysis, waitForResult } from "../../helpers";
 
 describe("flutter_ui_guides_decorations", () => {
 	before("get packages", () => getPackages());
 	beforeEach("activate", () => activate());
+	after("reload extension to disable UI guides", async () => {
+		// setConfigForTest() restores settings in afterEach; reload once after the suite if UI guides are still active.
+		if (privateApi.flutterUiGuideDecorations)
+			await vs.commands.executeCommand("_dart.reloadExtension", ExtensionRestartReason.Test);
+	});
 
 	async function enableUiGuides(customTracking = false) {
 		await setConfigForTest("dart", "previewFlutterUiGuides", true);
@@ -136,6 +141,10 @@ Widget build() {
 		await enableUiGuides(false);
 
 		const editor = currentEditor();
+		const origTabSize = editor.options.tabSize;
+		defer("Restore editor tabSize", () => {
+			editor.options.tabSize = origTabSize;
+		});
 		editor.options.tabSize = 4;
 		const getDecorations = spyBuildDecorations();
 
