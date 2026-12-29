@@ -9,6 +9,14 @@ describe("fix_code_action_provider", () => {
 	beforeEach("activate", () => activate());
 
 	it("modifies correct file when single edit is not in the original file", async () => {
+		defer("Revert modified class A file", async () => {
+			const doc = vs.workspace.textDocuments.find((d) => d.uri.scheme === "file" && fsPath(d.uri) === fsPath(helloWorldCreateMethodClassAFile));
+			if (doc?.isDirty) {
+				if (vs.window.activeTextEditor?.document !== doc)
+					await openFile(doc.uri);
+				await vs.commands.executeCommand("workbench.action.files.revert");
+			}
+		});
 		await openFile(helloWorldCreateMethodClassBFile);
 		await waitForNextAnalysis(() => uncommentTestFile());
 		const fixResults = await vs.commands.executeCommand<vs.CodeAction[]>("vscode.executeCodeActionProvider", currentDoc().uri, rangeOf("createNon||ExistentMethod"));
@@ -80,7 +88,7 @@ main() {
 
 		// TODO(dantup): This was failing in 3.12.0-327.4.beta even though it seems like the change was included, so
 		//  use a version above that and we'll see how it goes.
-		const functionBody = versionIsAtLeast(privateApi.dartCapabilities.version, "3.12.328-0") ? "" : "\n";
+		const functionBody = versionIsAtLeast(privateApi.dartCapabilities.version, "3.12.0-328") ? "" : "\n";
 		await ensureTestContent(`
 main() {
 	missing();
