@@ -2,7 +2,7 @@ import { strict as assert } from "assert";
 import * as sinon from "sinon";
 import * as vs from "vscode";
 import { fsPath } from "../../shared/utils/fs";
-import { activate, dartNested1Folder, dartNested1PubspecFile, dartNested2Folder, dartNestedFolder, deferUntilLast, openFile, privateApi, sb, setConfigForTest, setTestContent, waitForResult } from "../helpers";
+import { activate, dartNested1Folder, dartNested1PubspecFile, dartNested2Folder, dartNestedFolder, deferUntilLast, openFile, privateApi, restoreFileContent, sb, setConfigForTest, setTestContent, waitForResult } from "../helpers";
 
 describe("pub get", () => {
 
@@ -24,17 +24,7 @@ describe("pub get", () => {
 			// schedule a stray pub get after this test finishes.
 			sb.stub(privateApi.workspaceContext, "config").value({ ...privateApi.workspaceContext.config, disableAutomaticPub: true });
 			const infoLogs = sb.spy(privateApi.logger, "info");
-			const restoreEditor = vs.window.activeTextEditor?.document === doc
-				? vs.window.activeTextEditor
-				: await openFile(dartNested1PubspecFile);
-			if (restoreEditor.document.getText() !== originalContent) {
-				const all = new vs.Range(
-					restoreEditor.document.positionAt(0),
-					restoreEditor.document.positionAt(restoreEditor.document.getText().length),
-				);
-				await restoreEditor.edit((eb) => eb.replace(all, originalContent));
-				await restoreEditor.document.save();
-			}
+			await restoreFileContent(dartNested1PubspecFile, originalContent);
 			await waitForResult(
 				() => infoLogs.getCalls().some((call) => String(call.args[0]).includes('Workspace suppresses automatic "pub"')),
 				undefined,

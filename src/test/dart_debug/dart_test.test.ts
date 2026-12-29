@@ -1,5 +1,4 @@
 import { strict as assert } from "assert";
-import { writeFileSync } from "fs";
 import * as path from "path";
 import { SinonStub } from "sinon";
 import * as vs from "vscode";
@@ -13,7 +12,7 @@ import * as testUtils from "../../shared/utils/test";
 import { DartFileCoverage } from "../../shared/vscode/coverage";
 import { DartDebugClient } from "../dart_debug_client";
 import { captureStartDebuggingConfigs, captureTestDebugConfiguration, captureTestDebugConfigurationForItems, captureTestDebugConfigurations, createDebugClient, startDebugger, waitAllThrowIfTerminates } from "../debug_helpers";
-import { activateWithoutAnalysis, captureDebugSessionCustomEvents, checkTreeNodeResults, clearTestTree, currentEditor, customScriptExt, defer, deferUntilLast, delay, ensureHasRunWithArgsStarting, fakeCancellationToken, findProjectNode, findSuiteNode, getCodeLens, getExpectedOutline, getExpectedResults, getPackages, getResolvedDebugConfiguration, helloWorldExampleSubFolder, helloWorldExampleSubFolderPrinterFile, helloWorldExampleSubFolderProjectTestFile, helloWorldFolder, helloWorldMainLibFile, helloWorldPrinterFile, helloWorldProjectTestFile, helloWorldTestBrokenFile, helloWorldTestDupeNameFile, helloWorldTestDiscoveryFile, helloWorldTestDynamicFile, helloWorldTestEmptyFile, helloWorldTestEnvironmentFile, helloWorldTestMainFile, helloWorldTestSelective1File, helloWorldTestSelective2File, helloWorldTestShortFile, helloWorldTestTreeFile, isTestDoneSuccessNotification, logger, makeTestTextTree, openFile as openFileBasic, positionOf, prepareHasRunFile, privateApi, sb, setConfigForTest, setTestContent, waitForResult } from "../helpers";
+import { activateWithoutAnalysis, captureDebugSessionCustomEvents, checkTreeNodeResults, clearTestTree, currentEditor, customScriptExt, defer, deferRestoreFile, delay, ensureHasRunWithArgsStarting, fakeCancellationToken, findProjectNode, findSuiteNode, getCodeLens, getExpectedOutline, getExpectedResults, getPackages, getResolvedDebugConfiguration, helloWorldExampleSubFolder, helloWorldExampleSubFolderPrinterFile, helloWorldExampleSubFolderProjectTestFile, helloWorldFolder, helloWorldMainLibFile, helloWorldPrinterFile, helloWorldProjectTestFile, helloWorldTestBrokenFile, helloWorldTestDupeNameFile, helloWorldTestDiscoveryFile, helloWorldTestDynamicFile, helloWorldTestEmptyFile, helloWorldTestEnvironmentFile, helloWorldTestMainFile, helloWorldTestSelective1File, helloWorldTestSelective2File, helloWorldTestShortFile, helloWorldTestTreeFile, isTestDoneSuccessNotification, logger, makeTestTextTree, openFile as openFileBasic, positionOf, prepareHasRunFile, privateApi, sb, setConfigForTest, setTestContent, waitForResult } from "../helpers";
 
 describe("dart test debugger", () => {
 	// We have tests that require external packages.
@@ -413,11 +412,7 @@ describe("dart test debugger", () => {
 
 		const doc = await vs.workspace.openTextDocument(helloWorldTestDupeNameFile);
 		const editor = await vs.window.showTextDocument(doc);
-		const originalText = doc.getText();
-		defer("Restore dupe_name_test.dart", async () => {
-			writeFileSync(fsPath(helloWorldTestDupeNameFile), originalText);
-			await vs.commands.executeCommand("workbench.action.files.revert");
-		});
+		await deferRestoreFile(helloWorldTestDupeNameFile);
 
 		// Insert new lines and save to shift the line numbers on disk and in the outline.
 		await editor.edit((e) => e.insert(doc.positionAt(0), "// These\n// are\n// inserted\n// lines.\n\n"));
@@ -1441,19 +1436,9 @@ hello_world
 	 */
 	async function setSavedEmptyTestContent(content: string): Promise<vs.TextEditor> {
 		const editor = await openFile(helloWorldTestEmptyFile);
-		// empty_test.dart is a committed empty fixture; restore "" via VS Code edit+save
-		// (not writeFileSync + revert, which can race with file watchers or leave stale state)
-		// so a stale buffer from an earlier failure is never saved back as the baseline.
-		deferUntilLast("Restore empty_test.dart", async () => {
-			const restoreEditor = await openFileBasic(helloWorldTestEmptyFile);
-			const restoreDoc = restoreEditor.document;
-			if (restoreDoc.getText().length > 0) {
-				const all = new vs.Range(restoreDoc.positionAt(0), restoreDoc.positionAt(restoreDoc.getText().length));
-				await restoreEditor.edit((eb) => eb.replace(all, ""));
-			}
-			if (restoreDoc.isDirty)
-				await restoreDoc.save();
-		});
+		// empty_test.dart is a committed empty fixture; pass "" so a stale buffer
+		// from an earlier failure is never saved back as the baseline.
+		await deferRestoreFile(helloWorldTestEmptyFile, "");
 		await setTestContent(content);
 		await editor.document.save();
 		return editor;
