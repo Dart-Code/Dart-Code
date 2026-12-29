@@ -14,7 +14,7 @@ import { fsPath } from "../../../shared/utils/fs";
 import { waitFor } from "../../../shared/utils/promises";
 import { DartDebugClient, isProcessAlive, killProcessTree } from "../../dart_debug_client";
 import { CleanableDebugClient, terminateAndCleanupDebugClient } from "../../debug_helpers";
-import { activate, activateWithoutAnalysis, closeAllOpenFiles, closeFile, currentDoc, currentEditor, customScriptExt, defer, deferUntilLast, delay, documentEol, emptyFile, ext, fileSafeCurrentTestName, getFileSafeTestName, getPackages, getRandomTempFolder, helloWorldMainFile, logger, openFile, privateApi, runDeferredFunctions, sb, shouldDeleteTestLog, tryDelete } from "../../helpers";
+import { activate, activateWithoutAnalysis, closeAllOpenFiles, closeFile, currentDoc, currentEditor, customScriptExt, defer, deferUntilLast, delay, documentEol, emptyFile, ext, fileSafeCurrentTestName, getFileSafeTestName, getPackages, getRandomTempFolder, helloWorldMainFile, isTestDoneSuccessNotification, logger, openFile, privateApi, runDeferredFunctions, sb, shouldDeleteTestLog, tryDelete } from "../../helpers";
 
 describe("helpers", () => {
 	beforeEach("activate emptyFile", () => activate());
@@ -642,5 +642,26 @@ describe("getRandomTempFolder", () => {
 		});
 
 		assert.equal(fs.existsSync(tempFolder), true);
+	});
+});
+
+describe("isTestDoneSuccessNotification", () => {
+	const session: vs.DebugSession = {
+		configuration: { name: "Test", request: "launch", type: "dart" },
+		customRequest: () => Promise.resolve(undefined),
+		getDebugProtocolBreakpoint: () => Promise.resolve(undefined),
+		id: "test-session",
+		name: "Test",
+		type: "dart",
+		workspaceFolder: undefined,
+	};
+
+	it("returns true only for visible, non-skipped success notifications", () => {
+		const event = (body: Record<string, unknown>): vs.DebugSessionCustomEvent => ({ body, event: "dart.testNotification", session });
+		assert.equal(isTestDoneSuccessNotification(event({ hidden: false, result: "success", skipped: false, type: "testDone" })), true);
+		assert.equal(isTestDoneSuccessNotification(event({ hidden: false, result: "failure", skipped: false, type: "testDone" })), false);
+		assert.equal(isTestDoneSuccessNotification(event({ hidden: false, result: "error", skipped: false, type: "testDone" })), false);
+		assert.equal(isTestDoneSuccessNotification(event({ hidden: false, result: "success", skipped: true, type: "testDone" })), false);
+		assert.equal(isTestDoneSuccessNotification(event({ hidden: true, result: "success", skipped: false, type: "testDone" })), false);
 	});
 });
