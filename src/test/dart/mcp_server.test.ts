@@ -6,7 +6,7 @@ import { DartCapabilities } from "../../shared/capabilities/dart";
 import { dartVMPath } from "../../shared/constants";
 import { fsPath } from "../../shared/utils/fs";
 import { McpTools } from "../../shared/vscode/mcp";
-import { activate, activateWithoutAnalysis, closeAllOpenFiles, currentDoc, defer, emptyFile, fakeCancellationToken, getRandomTempFolder, helloWorldFolder, helloWorldPubspec, validateExpectedEnv as ensureExpectedEnvVariables, privateApi, sb, setConfigForTest, tryDelete, waitForResult } from "../helpers";
+import { activate, activateWithoutAnalysis, closeAllOpenFiles, currentDoc, defer, emptyFile, fakeCancellationToken, getRandomTempFolder, helloWorldFolder, helloWorldPubspec, validateExpectedEnv as ensureExpectedEnvVariables, privateApi, sb, setConfigForTest, waitForResult } from "../helpers";
 
 /** Extracts all string values from `LanguageModelTextPart` entries in a tool result. */
 function getToolResultText(result: vs.LanguageModelToolResult | undefined): string[] {
@@ -130,7 +130,6 @@ describe("MCP server", () => {
 
 	it("passes --log-file when configured and supported by the SDK", async () => {
 		const tempFolder = getRandomTempFolder();
-		defer("Delete temp folder", () => tryDelete(tempFolder));
 		const logFile = path.join(tempFolder, "mcp.log");
 		await setConfigForTest("dart", "mcpServerLogFile", logFile);
 
@@ -155,7 +154,6 @@ describe("MCP server", () => {
 		defer("Dispose MCP change listener", () => sub.dispose());
 
 		const tempFolder = getRandomTempFolder();
-		defer("Delete temp folder", () => tryDelete(tempFolder));
 
 		await setConfigForTest("dart", "mcpServer", false);
 		await waitForResult(() => changeCount === 1);

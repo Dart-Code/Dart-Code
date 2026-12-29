@@ -13,7 +13,7 @@ import { DartPackageUriLinkProvider } from "../../../shared/vscode/terminal/pack
 import { DartPackageUriLink, findFileUriLinks, findPackageUriLinks } from "../../../shared/vscode/terminal_link_provider_utils";
 import { clearCaches } from "../../../shared/vscode/utils";
 import { WorkspaceContext } from "../../../shared/workspace";
-import { activate, currentDoc, defer, emptyFile, fakeCancellationToken, getRandomTempFolder, helloWorldExampleSubFolder, helloWorldFolder, helloWorldMainFile, helloWorldMainLibFile, helloWorldPubspec, logger, openFile, rangeOf, sb, setTestContent, tryDelete } from "../../helpers";
+import { activate, currentDoc, defer, emptyFile, fakeCancellationToken, getRandomTempFolder, helloWorldExampleSubFolder, helloWorldFolder, helloWorldMainFile, helloWorldMainLibFile, helloWorldPubspec, logger, openFile, rangeOf, sb, setTestContent } from "../../helpers";
 
 function terminalLinkContext(line: string): vs.TerminalLinkContext {
 	return { line, terminal: undefined as unknown as vs.Terminal };
@@ -429,7 +429,6 @@ describe("DartPackageUriTerminalLinkProvider", () => {
 
 	it("deduplicates resolved links in a Pub Workspace sharing a root package_config.json", async () => {
 		const tempFolder = fsPath(vs.Uri.file(getRandomTempFolder()));
-		defer("delete temp folder", () => tryDelete(tempFolder));
 		clearCaches();
 		defer("clear caches", () => clearCaches());
 		sb.stub(vs.workspace, "workspaceFolders").get(() => [
