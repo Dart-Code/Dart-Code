@@ -11,6 +11,14 @@ import { ChildProcessSpawnStub } from "../../mocks/child_process_spawn_stub";
 describe("dart commands", () => {
 	before("activate", () => activate());
 
+	beforeEach("preserve lastUsedNewProjectPath", () => {
+		const originalLastUsedNewProjectPath = privateApi.context.profileState.lastUsedNewProjectPath;
+		defer("Restore lastUsedNewProjectPath", () => {
+			if (privateApi.context.profileState.lastUsedNewProjectPath !== originalLastUsedNewProjectPath)
+				privateApi.context.profileState.lastUsedNewProjectPath = originalLastUsedNewProjectPath;
+		});
+	});
+
 	type TemplatePickItem = vs.QuickPickItem & { template: DartProjectTemplate };
 
 	const consoleTemplate: DartProjectTemplate = {
