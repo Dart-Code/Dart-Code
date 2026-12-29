@@ -1,7 +1,9 @@
 import { strict as assert } from "assert";
+import * as fs from "fs";
 import * as vs from "vscode";
 import { platformEol } from "../../../shared/constants";
-import { activate, currentDoc, currentEditor, delay, documentEol, positionOf, setConfigForTest, setTestContent } from "../../helpers";
+import { fsPath } from "../../../shared/utils/fs";
+import { activate, currentDoc, currentEditor, defer, delay, documentEol, openFile, positionOf, setConfigForTest, setTestContent } from "../../helpers";
 
 const formattingOptions: vs.FormattingOptions = { tabSize: 2, insertSpaces: true };
 
@@ -12,15 +14,11 @@ describe("dart_formatting_edit_provider", () => {
 	const unformattedContent = `   main ( ) {     }${platformEol}`;
 	const formattedContent = `main() {}${platformEol}`;
 
-	async function formatDocument(expectResult = true): Promise<void> {
+	async function formatDocument(): Promise<void> {
 		const formatResult = await vs.commands.executeCommand<vs.TextEdit[]>("vscode.executeFormatDocumentProvider", currentDoc().uri, formattingOptions);
-		if (expectResult) {
-			assert.ok(formatResult);
-			assert.ok(formatResult.length);
-			await currentEditor().edit((b) => formatResult.forEach((f) => b.replace(f.range, f.newText)));
-		} else {
-			assert.ok(!formatResult);
-		}
+		assert.ok(formatResult);
+		assert.ok(formatResult.length);
+		await currentEditor().edit((b) => formatResult.forEach((f) => b.replace(f.range, f.newText)));
 	}
 
 	async function formatOnType(searchText: string, character: string): Promise<void> {
@@ -29,6 +27,24 @@ describe("dart_formatting_edit_provider", () => {
 		assert.ok(formatResult);
 		assert.ok(formatResult.length);
 		await currentEditor().edit((b) => formatResult.forEach((f) => b.replace(f.range, f.newText)));
+	}
+
+	/**
+	 * Replaces the current document's content, saves it, and schedules a deferred
+	 * restore of the original fixture file on disk and in the editor.
+	 */
+	async function setAndSaveTestContent(content: string): Promise<void> {
+		const doc = currentDoc();
+		const filePath = fsPath(doc.uri);
+		const originalContent = fs.readFileSync(filePath);
+		defer("Restore fixture file", async () => {
+			fs.writeFileSync(filePath, originalContent);
+			if (vs.window.activeTextEditor?.document !== doc)
+				await openFile(doc.uri);
+			await vs.commands.executeCommand("workbench.action.files.revert");
+		});
+		await setTestContent(content);
+		await doc.save();
 	}
 
 	it("formats the document", async () => {
@@ -41,23 +57,20 @@ describe("dart_formatting_edit_provider", () => {
 		// Verify the test runner's default settings (configured in helpers.ts) disable
 		// formatOnSave so tests saving files are not unexpectedly formatted in IDEs
 		// (such as Antigravity) that enable formatOnSave by default for end users.
-		await setTestContent(unformattedContent);
-		await currentDoc().save();
+		await setAndSaveTestContent(unformattedContent);
 		assert.equal(currentDoc().getText(), unformattedContent);
 	});
 
 	it("formats the document on save", async () => {
 		await setConfigForTest("editor", "formatOnSave", true);
-		await setTestContent(unformattedContent);
-		await currentDoc().save();
+		await setAndSaveTestContent(unformattedContent);
 		assert.equal(currentDoc().getText(), formattedContent);
 	});
 
 	it("does not format the document if disabled", async () => {
 		await setConfigForTest("editor", "formatOnSave", true);
 		await setConfigForTest("dart", "enableSdkFormatter", false);
-		await setTestContent(unformattedContent);
-		await currentDoc().save();
+		await setAndSaveTestContent(unformattedContent);
 		assert.equal(currentDoc().getText(), unformattedContent);
 	});
 
@@ -66,8 +79,7 @@ describe("dart_formatting_edit_provider", () => {
 		await setConfigForTest("editor", "formatOnSave", true);
 		await setConfigForTest("dart", "enableSdkFormatter", true);
 		await delay(100);
-		await setTestContent(unformattedContent);
-		await currentDoc().save();
+		await setAndSaveTestContent(unformattedContent);
 		assert.equal(currentDoc().getText(), formattedContent);
 	});
 
