@@ -9,9 +9,28 @@ import { waitFor } from "../../../shared/utils/promises";
 import { DocumentPositionTracker, DocumentRangeTracker, SingleDocumentOffsetTracker, SingleDocumentPositionTracker } from "../../../shared/vscode/trackers";
 import { activate, closeFile, currentDoc, currentEditor, defer, delay, helloWorldFolder, positionOf, rangeOf, setTestContent, tryDelete } from "../../helpers";
 
+/** Registers a listener disposable to be disposed after the current test. */
+function disposeAfterTest(disposable: vs.Disposable): void {
+	defer("Dispose listener", () => disposable.dispose());
+}
+
+/** Reverts and closes open editors, including untitled documents skipped by `closeAllOpenFiles()`. */
+async function revertAndCloseOpenEditors(): Promise<void> {
+	for (const doc of vs.workspace.textDocuments.filter((d) => !d.isClosed && d.isDirty)) {
+		await vs.window.showTextDocument(doc);
+		await vs.commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+	}
+	if (vs.window.tabGroups.all.some((tg) => tg.tabs.length > 0))
+		await vs.commands.executeCommand("workbench.action.closeAllEditors");
+}
+
 describe("offset tracker", () => {
 	beforeEach("activate emptyFile", () => activate());
-	const tracker = new SingleDocumentOffsetTracker();
+	let tracker: SingleDocumentOffsetTracker;
+	beforeEach("create tracker", () => {
+		tracker = new SingleDocumentOffsetTracker();
+		defer("Dispose tracker", () => tracker.dispose());
+	});
 
 	it("handles insertions before tracked position", async () => {
 		const editor = currentEditor();
@@ -22,7 +41,7 @@ describe("offset tracker", () => {
 		tracker.trackDoc(doc, [originalOffset]);
 
 		let updatedValues: Map<number, number> | undefined;
-		tracker.onOffsetsChanged(([_, offsetMap]) => updatedValues = offsetMap);
+		disposeAfterTest(tracker.onOffsetsChanged(([_, offsetMap]) => updatedValues = offsetMap));
 
 		// Insert a character before our position.
 		await editor.edit((eb) => eb.insert(new vs.Position(0, 0), "_"));
@@ -40,7 +59,7 @@ describe("offset tracker", () => {
 		tracker.trackDoc(doc, [originalOffset]);
 
 		let updatedValues: Map<number, number> | undefined;
-		tracker.onOffsetsChanged(([_, offsetMap]) => updatedValues = offsetMap);
+		disposeAfterTest(tracker.onOffsetsChanged(([_, offsetMap]) => updatedValues = offsetMap));
 
 		// Delete a character before our position.
 		await editor.edit((eb) => eb.delete(new vs.Range(new vs.Position(0, 0), new vs.Position(0, 1))));
@@ -58,7 +77,7 @@ describe("offset tracker", () => {
 		tracker.trackDoc(doc, [originalOffset]);
 
 		let updatedValues: Map<number, number> | undefined;
-		tracker.onOffsetsChanged(([_, offsetMap]) => updatedValues = offsetMap);
+		disposeAfterTest(tracker.onOffsetsChanged(([_, offsetMap]) => updatedValues = offsetMap));
 
 		// Replace a character before our position.
 		await editor.edit((eb) => eb.replace(new vs.Range(new vs.Position(0, 0), new vs.Position(0, 1)), "_"));
@@ -76,7 +95,7 @@ describe("offset tracker", () => {
 		tracker.trackDoc(doc, [originalOffset]);
 
 		let updatedValues: Map<number, number> | undefined;
-		tracker.onOffsetsChanged(([_, offsetMap]) => updatedValues = offsetMap);
+		disposeAfterTest(tracker.onOffsetsChanged(([_, offsetMap]) => updatedValues = offsetMap));
 
 		// Insert text after our position.
 		await editor.edit((eb) => eb.insert(new vs.Position(0, 7), "NEW TEXT"));
@@ -94,7 +113,7 @@ describe("offset tracker", () => {
 		tracker.trackDoc(doc, [originalOffset]);
 
 		let updatedValues: Map<number, number> | undefined;
-		tracker.onOffsetsChanged(([_, offsetMap]) => updatedValues = offsetMap);
+		disposeAfterTest(tracker.onOffsetsChanged(([_, offsetMap]) => updatedValues = offsetMap));
 
 		// Insert text after our position.
 		await editor.edit((eb) => eb.replace(new vs.Range(new vs.Position(0, 2), new vs.Position(0, 8)), "THIS IS NEW TEXT"));
@@ -112,7 +131,7 @@ describe("offset tracker", () => {
 		tracker.trackDoc(doc, [originalOffset]);
 
 		let updatedValues: Map<number, number> | undefined;
-		tracker.onOffsetsChanged(([_, offsetMap]) => updatedValues = offsetMap);
+		disposeAfterTest(tracker.onOffsetsChanged(([_, offsetMap]) => updatedValues = offsetMap));
 
 		// Make multiple edits so that we still expect to key using the original
 		// offset but the value is updated based on its current value each time.
@@ -135,8 +154,7 @@ describe("offset tracker", () => {
 		tracker.trackDoc(doc, [originalOffset]);
 
 		let updatedValues: Map<number, number> | undefined;
-		const sub = tracker.onOffsetsChanged(([_, offsetMap]) => updatedValues = offsetMap);
-		defer("Dispose listener", () => sub.dispose());
+		disposeAfterTest(tracker.onOffsetsChanged(([_, offsetMap]) => updatedValues = offsetMap));
 
 		await editor.edit((eb) => eb.insert(new vs.Position(0, 7), "NEW TEXT"));
 
@@ -153,8 +171,7 @@ describe("offset tracker", () => {
 		tracker.trackDoc(doc, [originalOffset]);
 
 		let updatedValues: Map<number, number> | undefined;
-		const sub = tracker.onOffsetsChanged(([_, offsetMap]) => updatedValues = offsetMap);
-		defer("Dispose listener", () => sub.dispose());
+		disposeAfterTest(tracker.onOffsetsChanged(([_, offsetMap]) => updatedValues = offsetMap));
 
 		await editor.edit((eb) => eb.delete(new vs.Range(new vs.Position(0, 0), new vs.Position(0, 5))));
 
@@ -166,7 +183,11 @@ describe("offset tracker", () => {
 describe("position tracker", () => {
 	beforeEach("activate emptyFile", () => activate());
 
-	const tracker = new SingleDocumentPositionTracker();
+	let tracker: SingleDocumentPositionTracker;
+	beforeEach("create tracker", () => {
+		tracker = new SingleDocumentPositionTracker();
+		defer("Dispose tracker", () => tracker.dispose());
+	});
 
 	it("handles insertions before tracked position", async () => {
 		const editor = currentEditor();
@@ -177,7 +198,7 @@ describe("position tracker", () => {
 		tracker.trackDoc(doc, [originalPosition]);
 
 		let updatedValues: Map<Position, Position> | undefined;
-		tracker.onPositionsChanged(([_, positionMap]) => updatedValues = positionMap);
+		disposeAfterTest(tracker.onPositionsChanged(([_, positionMap]) => updatedValues = positionMap));
 
 		// Insert a character before our position.
 		await editor.edit((eb) => eb.insert(new vs.Position(0, 0), "_"));
@@ -195,7 +216,7 @@ describe("position tracker", () => {
 		tracker.trackDoc(doc, [originalPosition]);
 
 		let updatedValues: Map<Position, Position> | undefined;
-		tracker.onPositionsChanged(([_, positionMap]) => updatedValues = positionMap);
+		disposeAfterTest(tracker.onPositionsChanged(([_, positionMap]) => updatedValues = positionMap));
 
 		// Delete a character before our position.
 		await editor.edit((eb) => eb.delete(new vs.Range(new vs.Position(0, 0), new vs.Position(0, 1))));
@@ -213,7 +234,7 @@ describe("position tracker", () => {
 		tracker.trackDoc(doc, [originalPosition]);
 
 		let updatedValues: Map<Position, Position> | undefined;
-		tracker.onPositionsChanged(([_, positionMap]) => updatedValues = positionMap);
+		disposeAfterTest(tracker.onPositionsChanged(([_, positionMap]) => updatedValues = positionMap));
 
 		// Replace a character before our position.
 		await editor.edit((eb) => eb.replace(new vs.Range(new vs.Position(0, 0), new vs.Position(0, 1)), "_"));
@@ -231,7 +252,7 @@ describe("position tracker", () => {
 		tracker.trackDoc(doc, [originalPosition]);
 
 		let updatedValues: Map<Position, Position> | undefined;
-		tracker.onPositionsChanged(([_, positionMap]) => updatedValues = positionMap);
+		disposeAfterTest(tracker.onPositionsChanged(([_, positionMap]) => updatedValues = positionMap));
 
 		// Insert text after our position.
 		await editor.edit((eb) => eb.insert(new vs.Position(0, 7), "NEW TEXT"));
@@ -249,7 +270,7 @@ describe("position tracker", () => {
 		tracker.trackDoc(doc, [originalPosition]);
 
 		let updatedValues: Map<Position, Position> | undefined;
-		tracker.onPositionsChanged(([_, positionMap]) => updatedValues = positionMap);
+		disposeAfterTest(tracker.onPositionsChanged(([_, positionMap]) => updatedValues = positionMap));
 
 		// Insert text after our position.
 		await editor.edit((eb) => eb.replace(new vs.Range(new vs.Position(0, 2), new vs.Position(0, 8)), "THIS IS NEW TEXT"));
@@ -267,7 +288,7 @@ describe("position tracker", () => {
 		tracker.trackDoc(doc, [originalPosition]);
 
 		let updatedValues: Map<Position, Position> | undefined;
-		tracker.onPositionsChanged(([_, positionMap]) => updatedValues = positionMap);
+		disposeAfterTest(tracker.onPositionsChanged(([_, positionMap]) => updatedValues = positionMap));
 
 		// Make multiple edits so that we still expect to key using the original
 		// offset but the value is updated based on its current value each time.
@@ -290,8 +311,7 @@ describe("position tracker", () => {
 		tracker.trackDoc(doc, [originalPosition]);
 
 		let updatedValues: Map<Position, Position> | undefined;
-		const sub = tracker.onPositionsChanged(([_, positionMap]) => updatedValues = positionMap);
-		defer("Dispose listener", () => sub.dispose());
+		disposeAfterTest(tracker.onPositionsChanged(([_, positionMap]) => updatedValues = positionMap));
 
 		await editor.edit((eb) => eb.insert(new vs.Position(0, 7), "NEW TEXT"));
 
@@ -309,8 +329,7 @@ describe("position tracker", () => {
 		tracker.trackDoc(doc, [originalPosition]);
 
 		let updatedValues: Map<Position, Position> | undefined;
-		const sub = tracker.onPositionsChanged(([_, positionMap]) => updatedValues = positionMap);
-		defer("Dispose listener", () => sub.dispose());
+		disposeAfterTest(tracker.onPositionsChanged(([_, positionMap]) => updatedValues = positionMap));
 
 		await editor.edit((eb) => eb.delete(new vs.Range(new vs.Position(0, 0), new vs.Position(0, 5))));
 
@@ -322,6 +341,7 @@ describe("position tracker", () => {
 
 describe("multi-document position tracker", () => {
 	beforeEach("activate", () => activate(null));
+	afterEach("revert and close open editors", revertAndCloseOpenEditors);
 
 	it("tracks changes in multiple documents", async () => {
 		const tracker = new DocumentPositionTracker();
@@ -519,6 +539,7 @@ describe("multi-document position tracker", () => {
 
 describe("multi-document range tracker", () => {
 	beforeEach("activate", () => activate(null));
+	afterEach("revert and close open editors", revertAndCloseOpenEditors);
 
 	it("tracks changes in multiple documents", async () => {
 		const tracker = new DocumentRangeTracker();
