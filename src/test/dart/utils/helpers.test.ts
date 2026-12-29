@@ -14,7 +14,7 @@ import { fsPath } from "../../../shared/utils/fs";
 import { waitFor } from "../../../shared/utils/promises";
 import { DartDebugClient, isProcessAlive, killProcessTree } from "../../dart_debug_client";
 import { CleanableDebugClient, terminateAndCleanupDebugClient } from "../../debug_helpers";
-import { activate, activateWithoutAnalysis, closeAllOpenFiles, closeFile, currentDoc, currentEditor, customScriptExt, defer, deferUntilLast, delay, documentEol, emptyFile, ext, fileSafeCurrentTestName, getFileSafeTestName, getPackages, getRandomTempFolder, helloWorldMainFile, isTestDoneSuccessNotification, logger, openFile, privateApi, runDeferredFunctions, sb, shouldDeleteTestLog, tryDelete } from "../../helpers";
+import { activate, activateWithoutAnalysis, captureDebugSessionCustomEvents, closeAllOpenFiles, closeFile, currentDoc, currentEditor, customScriptExt, defer, deferUntilLast, delay, documentEol, emptyFile, ext, fileSafeCurrentTestName, getFileSafeTestName, getPackages, getRandomTempFolder, helloWorldMainFile, isTestDoneSuccessNotification, logger, openFile, privateApi, rangeOf, runDeferredFunctions, sb, setTestContent, shouldDeleteTestLog, tryDelete } from "../../helpers";
 
 describe("helpers", () => {
 	beforeEach("activate emptyFile", () => activate());
@@ -48,6 +48,17 @@ describe("helpers", () => {
 
 		assert.equal(openEvents, 1);
 		assert.equal(closeEvents, 1);
+	});
+
+	it("rangeOf throws on a single | and returns the range between two |", async () => {
+		await setTestContent("void main() {}");
+
+		assert.throws(
+			() => rangeOf("void |main()"),
+			/Couldn't find a second \| in search text/,
+		);
+		const range = rangeOf("void |main|()");
+		assert.deepEqual(range, new vs.Range(0, 5, 0, 9));
 	});
 
 	it("openFile skips showTextDocument when the target file is already the active editor unless a different column is requested", async () => {
@@ -663,5 +674,17 @@ describe("isTestDoneSuccessNotification", () => {
 		assert.equal(isTestDoneSuccessNotification(event({ hidden: false, result: "error", skipped: false, type: "testDone" })), false);
 		assert.equal(isTestDoneSuccessNotification(event({ hidden: false, result: "success", skipped: true, type: "testDone" })), false);
 		assert.equal(isTestDoneSuccessNotification(event({ hidden: true, result: "success", skipped: false, type: "testDone" })), false);
+	});
+});
+
+describe("captureDebugSessionCustomEvents", () => {
+	it("propagates async rejections from startDebug immediately", async function () {
+		this.timeout(2000);
+		const startError = new Error("startDebug failed");
+
+		await assert.rejects(
+			() => captureDebugSessionCustomEvents(() => Promise.reject(startError)),
+			(err) => err === startError,
+		);
 	});
 });

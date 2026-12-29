@@ -230,7 +230,18 @@ export async function activateWithoutAnalysis(file?: vs.Uri | null): Promise<boo
 	return editorChanged;
 }
 
+let attachLoggingTimer: NodeJS.Timeout | undefined;
+
+function clearAttachLoggingTimer(): void {
+	if (attachLoggingTimer) {
+		clearTimeout(attachLoggingTimer);
+		attachLoggingTimer = undefined;
+	}
+}
+
 export function attachLoggingWhenExtensionAvailable(attempt = 1) {
+	clearAttachLoggingTimer();
+
 	if (logger && !(logger instanceof BufferedLogger)) {
 		console.warn("Logging was already set up!");
 		return;
@@ -242,7 +253,10 @@ export function attachLoggingWhenExtensionAvailable(attempt = 1) {
 	}
 
 	if (attempt < 50) {
-		setTimeout(() => attachLoggingWhenExtensionAvailable(attempt + 1), 100);
+		attachLoggingTimer = setTimeout(() => {
+			attachLoggingTimer = undefined;
+			attachLoggingWhenExtensionAvailable(attempt + 1);
+		}, 100);
 	} else {
 		console.warn(`Failed to set up logging after ${attempt} attempts`);
 	}
@@ -574,18 +588,19 @@ export async function clearTestTree(): Promise<void> {
 /**
  * Closes all editor tabs with the provided URIs.
  */
-function closeTabs(uris: vs.Uri[]): void {
+async function closeTabs(uris: vs.Uri[]): Promise<void> {
 	const uriSet = new Set<string>();
 	uris.forEach((uri) => uriSet.add(uri.toString()));
 
+	const closePromises: Array<Thenable<boolean>> = [];
 	const allTextTabs = vs.window.tabGroups.all.flatMap((tg) => tg.tabs);
 	for (const tab of allTextTabs) {
 		const tabInput = tab.input as { uri?: vs.Uri } | undefined;
 		const tabUriString = tabInput?.uri?.toString();
-		if (tabUriString && uriSet.has(tabUriString)) {
-			void vs.window.tabGroups.close(tab);
-		}
+		if (tabUriString && uriSet.has(tabUriString))
+			closePromises.push(vs.window.tabGroups.close(tab));
 	}
+	await Promise.all(closePromises);
 }
 
 export async function forceDocumentCloseEvents(fileUri?: vs.Uri) {
@@ -614,14 +629,14 @@ export async function forceDocumentCloseEvents(fileUri?: vs.Uri) {
 		openedDummyUris.push(dummyUri);
 	}
 
-	closeTabs(openedDummyUris);
+	await closeTabs(openedDummyUris);
 }
 
 /**
  * Closes a file, and ensures VS Code's onDidCloseTextDocument event fires.
  */
 export async function closeFile(fileUri: vs.Uri): Promise<void> {
-	closeTabs([fileUri]);
+	await closeTabs([fileUri]);
 	await forceDocumentCloseEvents(fileUri);
 }
 
@@ -776,6 +791,8 @@ export async function runDeferredFunctions(hookName: string, items: DeferredFunc
 		throw firstError;
 	logger.info(`Done running deferred functions!`);
 }
+afterEach("clear attach logging timer", clearAttachLoggingTimer);
+
 afterEach("run deferred functions", async function () {
 	const items = [...deferredItems.reverse(), ...deferredToLastItems.reverse()];
 	deferredItems.length = 0;
@@ -949,7 +966,9 @@ export function rangeOf(searchText: string, doc?: vs.TextDocument, inside?: vs.R
 	const startOffset = searchText.indexOf("|");
 	assert.notEqual(startOffset, -1, `Couldn't find a | in search text (${searchText})`);
 	const endOffset = searchText.lastIndexOf("|");
-	assert.notEqual(endOffset, -1, `Couldn't find a second | in search text (${searchText})`);
+	// A single | causes lastIndexOf to return startOffset, passing end before start
+	// (which vs.Range swaps to the character before |, or collapses at offset 0).
+	assert.notEqual(endOffset, startOffset, `Couldn't find a second | in search text (${searchText})`);
 
 	const startSearchAt = inside ? doc.offsetAt(inside.start) : 0;
 	const endSearchAt = inside ? doc.offsetAt(inside.end) : -1;
@@ -1387,7 +1406,7 @@ function deleteFileIfExists(filePath: string) {
 	}
 }
 
-export async function captureDebugSessionCustomEvents(startDebug: () => void, expectMultipleSessions = false): Promise<vs.DebugSessionCustomEvent[]> {
+export async function captureDebugSessionCustomEvents(startDebug: () => PromiseOr<unknown>, expectMultipleSessions = false): Promise<vs.DebugSessionCustomEvent[]> {
 	let totalSessionsStarted = 0;
 	const sessions = new Set<vs.DebugSession>();
 	let startSub: IAmDisposable | undefined;
@@ -1417,9 +1436,10 @@ export async function captureDebugSessionCustomEvents(startDebug: () => void, ex
 	});
 
 	try {
-		startDebug();
+		// Propagate synchronous throws and async rejections from startDebug immediately instead of waiting for timeout.
+		const startResult = Promise.resolve(startDebug());
 		await withTimeout(
-			Promise.all([startPromise, endPromise]),
+			Promise.all([startPromise, endPromise, startResult]),
 			"Debug session did not start and terminate",
 			120,
 		);
