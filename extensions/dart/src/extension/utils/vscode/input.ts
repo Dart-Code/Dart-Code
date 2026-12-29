@@ -90,9 +90,16 @@ export async function showSimpleSettingsEditor(title: string, placeholder: strin
 	}
 }
 
+type MultiEnumPickableSetting = Extract<PickableSetting, { settingKind: "MULTI_ENUM" }>;
+type MultiEnumQuickPickItem = vs.QuickPickItem & { isDoNotAskNextTime?: boolean };
+
+/**
+ * Prompts the user to edit a single setting according to its `settingKind` and
+ * returns `true` if a change was accepted (or toggled), or `false` if cancelled.
+ */
 export async function editSetting(setting: PickableSetting, showDoNotAskNextTime = false): Promise<boolean> {
 	const title = setting.label;
-	let placeholder = `Select an option for ${setting.label} (or 'Escape' to cancel)`;
+	const placeholder = `Select an option for ${setting.label} (or 'Escape' to cancel)`;
 	const prompt = setting.detail;
 	switch (setting.settingKind) {
 		case "STRING": {
@@ -106,7 +113,7 @@ export async function editSetting(setting: PickableSetting, showDoNotAskNextTime
 			const quickPick = vs.window.createQuickPick();
 			quickPick.placeholder = placeholder;
 			quickPick.title = title;
-			quickPick.items = setting.enumValues!.map((v) => ({ label: v } satisfies vs.QuickPickItem));
+			quickPick.items = setting.enumValues.map((label) => ({ label }));
 			quickPick.activeItems = quickPick.items.filter((item) => item.label === setting.currentValue);
 
 			const accepted = await new Promise<boolean>((resolve) => {
@@ -115,11 +122,11 @@ export async function editSetting(setting: PickableSetting, showDoNotAskNextTime
 				quickPick.show();
 			});
 			const enumResult = accepted && quickPick.activeItems.length ? quickPick.activeItems[0].label : undefined;
+			quickPick.dispose();
 
 			if (enumResult !== undefined)
 				await setting.setValue(enumResult);
 
-			quickPick.dispose();
 			return accepted;
 		}
 		case "TOGGLE": {
@@ -127,51 +134,7 @@ export async function editSetting(setting: PickableSetting, showDoNotAskNextTime
 			return true;
 		}
 		case "MULTI_ENUM": {
-			placeholder = `Select ${setting.label} (or 'Escape' to cancel)`;
-			const quickPick = vs.window.createQuickPick<vs.QuickPickItem & { isDoNotAskNextTime?: boolean }>();
-			const doNotAskOption = showDoNotAskNextTime ? setting.doNotAskNextTimeOption : undefined;
-			const doNotAskOptionChecked = doNotAskOption && (doNotAskOption.inverted ? !doNotAskOption.currentValue : doNotAskOption.currentValue);
-			quickPick.canSelectMany = true;
-			quickPick.placeholder = placeholder;
-			quickPick.title = title;
-			const items: Array<vs.QuickPickItem & { isDoNotAskNextTime?: boolean }> = [];
-			for (const enumValue of setting.enumValues) {
-				items.push({ label: enumValue } satisfies vs.QuickPickItem);
-			}
-			if (doNotAskOption) {
-				items.push({ kind: vs.QuickPickItemKind.Separator, label: "" });
-				items.push({ label: "Don't ask next time", isDoNotAskNextTime: true, });
-			}
-			quickPick.items = items;
-			quickPick.selectedItems = items.filter((item) => setting.currentValue.includes(item.label) || (doNotAskOptionChecked && item.isDoNotAskNextTime));
-
-			const accepted = await new Promise<boolean>((resolve) => {
-				quickPick.onDidAccept(() => {
-					// Settings that require a selection treat an empty accept as a cancel.
-					if (setting.requireSelection && !quickPick.selectedItems.some((item) => !item.isDoNotAskNextTime)) {
-						resolve(false);
-						return;
-					}
-					resolve(true);
-				});
-				quickPick.onDidHide(() => resolve(false));
-				quickPick.show();
-			});
-			const selectedValues = quickPick.selectedItems.filter((item) => !item.isDoNotAskNextTime).map((item) => item.label);
-			const doNotAskOptionSelected = quickPick.selectedItems.some((item) => item.isDoNotAskNextTime);
-
-			if (accepted) {
-				// Apply the new value before the do-not-ask option so its callback
-				// can observe the updated value (for example to persist it as a default).
-				await setting.setValue(selectedValues);
-				if (doNotAskOption) {
-					const doNotAskConfigValue = doNotAskOption.inverted ? !doNotAskOptionSelected : doNotAskOptionSelected;
-					await doNotAskOption.setValue(doNotAskConfigValue);
-				}
-			}
-
-			quickPick.dispose();
-			return accepted;
+			return editMultiEnumSetting(setting, showDoNotAskNextTime);
 		}
 		case "BOOL": {
 			const boolResult = await vs.window.showQuickPick(
@@ -187,4 +150,50 @@ export async function editSetting(setting: PickableSetting, showDoNotAskNextTime
 			return accepted;
 		}
 	}
+}
+
+/**
+ * Prompts the user to select multiple values for a `MULTI_ENUM` setting, optionally
+ * including a "Don't ask next time" checkbox item, and returns whether the selection was accepted.
+ */
+async function editMultiEnumSetting(setting: MultiEnumPickableSetting, showDoNotAskNextTime: boolean): Promise<boolean> {
+	const quickPick = vs.window.createQuickPick<MultiEnumQuickPickItem>();
+	const doNotAskOption = showDoNotAskNextTime ? setting.doNotAskNextTimeOption : undefined;
+	const doNotAskOptionChecked = doNotAskOption && (doNotAskOption.inverted ? !doNotAskOption.currentValue : doNotAskOption.currentValue);
+	quickPick.canSelectMany = true;
+	quickPick.placeholder = `Select ${setting.label} (or 'Escape' to cancel)`;
+	quickPick.title = setting.label;
+
+	const items: MultiEnumQuickPickItem[] = setting.enumValues.map((label) => ({ label }));
+	if (doNotAskOption) {
+		items.push({ kind: vs.QuickPickItemKind.Separator, label: "" });
+		items.push({ label: "Don't ask next time", isDoNotAskNextTime: true });
+	}
+	quickPick.items = items;
+	quickPick.selectedItems = items.filter((item) => setting.currentValue.includes(item.label) || (doNotAskOptionChecked && item.isDoNotAskNextTime));
+
+	const accepted = await new Promise<boolean>((resolve) => {
+		quickPick.onDidAccept(() => {
+			// Settings that require a selection treat an empty accept as a cancel.
+			const hasSelectedValue = quickPick.selectedItems.some((item) => !item.isDoNotAskNextTime);
+			resolve(!setting.requireSelection || hasSelectedValue);
+		});
+		quickPick.onDidHide(() => resolve(false));
+		quickPick.show();
+	});
+	const selectedValues = quickPick.selectedItems.filter((item) => !item.isDoNotAskNextTime).map((item) => item.label);
+	const doNotAskOptionSelected = quickPick.selectedItems.some((item) => item.isDoNotAskNextTime);
+	quickPick.dispose();
+
+	if (accepted) {
+		// Apply the new value before the do-not-ask option so its callback
+		// can observe the updated value (for example to persist it as a default).
+		await setting.setValue(selectedValues);
+		if (doNotAskOption) {
+			const doNotAskConfigValue = doNotAskOption.inverted ? !doNotAskOptionSelected : doNotAskOptionSelected;
+			await doNotAskOption.setValue(doNotAskConfigValue);
+		}
+	}
+
+	return accepted;
 }

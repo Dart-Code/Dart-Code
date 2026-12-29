@@ -679,6 +679,29 @@ describe("flutter commands", () => {
 			assert.deepEqual(draft.platforms, ["ios"]);
 		});
 
+		it("leaves draft values unchanged when cancelling enum or multi-enum sub-pickers", async () => {
+			const projectFolder = getRandomTempFolder();
+			const draft = newDraft({ androidLanguage: "kotlin", platforms: ["ios"] });
+			stubCreateInputBoxActions([
+				{ kind: "settings" },
+				{ kind: "accept", value: "cancelled_subpicker_project" },
+			]);
+			stubCreateQuickPickActions([
+				{ kind: "top-level-setting", label: "Android Language" },
+				{ kind: "cancel" },
+				{ kind: "top-level-setting", label: "Platforms" },
+				{ kind: "cancel" },
+				{ kind: "cancel" },
+			]);
+
+			const result = await privateApi.flutterCommands.promptForNameWithSettings("cancelled_subpicker_project", projectFolder, draft);
+
+			assert.equal(result.name, "cancelled_subpicker_project");
+			assert.equal(result.openedSettingsEditor, true);
+			assert.equal(draft.androidLanguage, "kotlin");
+			assert.deepEqual(draft.platforms, ["ios"]);
+		});
+
 		it("continues after cancelling the settings editor", async () => {
 			const projectFolder = getRandomTempFolder();
 			const draft = newDraft();
