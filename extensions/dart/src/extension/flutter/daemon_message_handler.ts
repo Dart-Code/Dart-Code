@@ -1,9 +1,54 @@
-import { window } from "vscode";
+import { LogOutputChannel, window } from "vscode";
 import { LogCategory, LogSeverity } from "../../../../../src/shared/enums";
 import { DaemonLog, DaemonLogMessage, ShowMessage } from "../../../../../src/shared/flutter/daemon_interfaces";
 import { IAmDisposable, IFlutterDaemon } from "../../../../../src/shared/interfaces";
 import { EmittingLogger } from "../../../../../src/shared/logging";
-import { getOutputChannel } from "../commands/channels";
+import { getLogOutputChannel } from "../commands/channels";
+
+function isDaemonProtocolTraffic(line: string): boolean {
+	const text = line.trimStart();
+	return text.startsWith("==>") || text.startsWith("<==");
+}
+
+function containsToolEnv(line: string): boolean {
+	return line.includes("toolEnv");
+}
+
+function writeDaemonLogLine(channel: LogOutputChannel, severity: LogSeverity, line: string): void {
+	if (containsToolEnv(line))
+		return;
+	if (isDaemonProtocolTraffic(line)) {
+		channel.trace(line);
+		return;
+	}
+	switch (severity) {
+		case LogSeverity.Error:
+			channel.error(line ? `[ERR] ${line}` : "");
+			break;
+		case LogSeverity.Warn:
+			channel.warn(line);
+			break;
+		case LogSeverity.Info:
+			channel.info(line);
+			break;
+	}
+}
+
+function writeDaemonMessage(channel: LogOutputChannel, level: string, line: string): void {
+	if (containsToolEnv(line))
+		return;
+	switch (level) {
+		case "error":
+			channel.error(line);
+			break;
+		case "warning":
+			channel.warn(line);
+			break;
+		default:
+			channel.info(line);
+			break;
+	}
+}
 
 export function setUpDaemonMessageHandler(logger: EmittingLogger, context: { subscriptions: IAmDisposable[] }, daemon: IFlutterDaemon) {
 	function showShouldOutput(log: DaemonLog | DaemonLogMessage): boolean {
@@ -27,24 +72,23 @@ export function setUpDaemonMessageHandler(logger: EmittingLogger, context: { sub
 		return !!knownErrorStrings.find((s) => message.includes(s));
 	}
 
-	const channel = getOutputChannel("flutter daemon", true);
+	const channel = getLogOutputChannel("flutter daemon", true);
 
-	// Forward FlutterDaemon errors (including raw stderr and process termination)
-	// into the "flutter daemon" output channel so startup failures before the JSON protocol connects are visible.
-	// TODO(dantup): Convert this to a VS Code LogOutputChannel backed by logger.onLog:
-	//   https://github.com/Dart-Code/Dart-Code/issues/6650
-	context.subscriptions.push(logger.onCategoryLog(LogCategory.FlutterDaemon, (m) => {
-		if (m.severity !== LogSeverity.Error)
+	// Forward FlutterDaemon logs (including raw stderr and process termination)
+	// into the "flutter daemon" log channel so startup failures before the JSON protocol connects are visible.
+	// Raw JSON-RPC traffic stays at trace so the default view is not filled with protocol dumps.
+	context.subscriptions.push(logger.onLog((m) => {
+		if (m.category !== LogCategory.FlutterDaemon)
 			return;
 		for (const line of m.message.trimEnd().split(/\r?\n/))
-			channel.appendLine(line ? `[ERR] ${line}` : "");
+			writeDaemonLogLine(channel, m.severity, line);
 	}));
 
 	context.subscriptions.push(daemon.registerForDaemonLog((l: DaemonLog) => {
 		if (showShouldOutput(l))
 			channel.show(true);
 		const prefix = l.error && l.log ? "[ERR] " : "";
-		channel.appendLine(`${prefix}${l.log}`);
+		channel.info(`${prefix}${l.log}`);
 	}));
 	context.subscriptions.push(daemon.registerForDaemonLogMessage((l: DaemonLogMessage) => {
 		if (showShouldOutput(l))
@@ -53,7 +97,7 @@ export function setUpDaemonMessageHandler(logger: EmittingLogger, context: { sub
 			? "[ERR] "
 			: l.level === "warning"
 				? "[WARN]" : "";
-		channel.appendLine(`${prefix}${l.message}`);
+		writeDaemonMessage(channel, l.level, `${prefix}${l.message}`);
 	}));
 	context.subscriptions.push(daemon.registerForDaemonShowMessage((l: ShowMessage) => {
 		const title = l.title.trim().endsWith(".") ? l.title.trim() : `${l.title.trim()}.`;

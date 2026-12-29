@@ -389,12 +389,12 @@ describe("flutter daemon", () => {
 	function createIsolatedDaemon(options?: { isolateLogger?: boolean; portFromLocalExtension?: number }) {
 		assert.ok(privateApi.createFlutterDaemonForTest, "Expected createFlutterDaemonForTest to be defined");
 		const channel = privateApi.getOutputChannel("flutter daemon");
-		const appendLine = sb.spy(channel, "appendLine");
+		const loggedLines = spyDaemonLogLines(channel);
 		const testDaemon = privateApi.createFlutterDaemonForTest(options);
 		defer("dispose test daemon", () => testDaemon.dispose());
 
 		const getAppendedDaemonLines = () => {
-			const lines = appendLine.getCalls().map((c) => c.args[0]);
+			const lines = loggedLines();
 			if (!options?.isolateLogger)
 				return lines;
 			const dividerIndex = lines.lastIndexOf("--");
@@ -849,7 +849,7 @@ describe("flutter daemon", () => {
 
 		it("routes daemon.log events to the flutter daemon output channel and only reveals it for known actionable errors", async () => {
 			const channel = privateApi.getOutputChannel("flutter daemon");
-			const appendLine = sb.spy(channel, "appendLine");
+			const loggedLines = spyDaemonLogLines(channel);
 			const show = sb.stub(channel, "show");
 
 			await sendDaemonNotification("daemon.log", { error: false, log: "Device scan complete" });
@@ -861,7 +861,7 @@ describe("flutter daemon", () => {
 			await sendDaemonNotification("daemon.log", { error: true, log: "Android emulator stderr: failed to start" });
 
 			assert.deepStrictEqual(
-				appendLine.getCalls().map((c) => c.args[0]),
+				loggedLines(),
 				[
 					"Device scan complete",
 					"Android emulator stderr ignored when not an error",
@@ -875,7 +875,7 @@ describe("flutter daemon", () => {
 
 		it("routes daemon.logMessage events with level prefixes and only reveals output for known actionable errors", async () => {
 			const channel = privateApi.getOutputChannel("flutter daemon");
-			const appendLine = sb.spy(channel, "appendLine");
+			const loggedLines = spyDaemonLogLines(channel);
 			const show = sb.stub(channel, "show");
 
 			await sendDaemonNotification("daemon.logMessage", { level: "info", message: "Daemon ready" });
@@ -889,7 +889,7 @@ describe("flutter daemon", () => {
 			await sendDaemonNotification("daemon.logMessage", { level: "error", message: "Address these issues and try again." });
 
 			assert.deepStrictEqual(
-				appendLine.getCalls().map((c) => c.args[0]),
+				loggedLines(),
 				[
 					"Daemon ready",
 					"[WARN]Slow device response",
@@ -918,5 +918,48 @@ describe("flutter daemon", () => {
 			assert.equal(showError.calledOnceWithExactly("Daemon failure. Unable to connect."), true);
 			assert.equal(warnSpy.calledOnceWithExactly("Unexpected daemon.showMessage type: unexpected"), true);
 		});
+
+		it("keeps raw daemon protocol traffic at trace and omits toolEnv", () => {
+			const channel = privateApi.getOutputChannel("flutter daemon");
+			const loggedLines = spyDaemonLogLines(channel);
+
+			privateApi.logger.info("Spawning flutter with args [\"daemon\"]", LogCategory.FlutterDaemon);
+			privateApi.logger.info("..  with {\"toolEnv\":{\"FLUTTER_ROOT\":\"/flutter\"}}", LogCategory.FlutterDaemon);
+			privateApi.logger.info("==> [{\"method\":\"daemon.version\"}]", LogCategory.FlutterDaemon);
+			privateApi.logger.info("<== [{\"event\":\"daemon.connected\"}]", LogCategory.FlutterDaemon);
+			privateApi.logger.info("Device scan complete", LogCategory.FlutterDaemon);
+			privateApi.logger.error("Failed to spawn process", LogCategory.FlutterDaemon);
+
+			assert.equal(loggedLines().filter((line) => line.trimStart().startsWith("==>") || line.trimStart().startsWith("<==")).length, 2);
+			assert.equal(loggedLines().some((line) => line.includes("toolEnv")), false);
+			assert.deepStrictEqual(loggedLines(), [
+				"Spawning flutter with args [\"daemon\"]",
+				"==> [{\"method\":\"daemon.version\"}]",
+				"<== [{\"event\":\"daemon.connected\"}]",
+				"Device scan complete",
+				"[ERR] Failed to spawn process",
+			]);
+		});
 	});
 });
+
+function spyDaemonLogLines(channel: vs.OutputChannel): () => string[] {
+	const lines: string[] = [];
+	const record = (line: string) => lines.push(line);
+	const logChannel = channel as vs.OutputChannel & {
+		info?: (line: string) => void,
+		warn?: (line: string) => void,
+		error?: (line: string) => void,
+		trace?: (line: string) => void,
+	};
+	if (logChannel.info)
+		sb.stub(logChannel, "info").callsFake(record);
+	if (logChannel.warn)
+		sb.stub(logChannel, "warn").callsFake(record);
+	if (logChannel.error)
+		sb.stub(logChannel, "error").callsFake(record);
+	if (logChannel.trace)
+		sb.stub(logChannel, "trace").callsFake(record);
+	sb.stub(channel, "appendLine").callsFake(record);
+	return () => lines;
+}
