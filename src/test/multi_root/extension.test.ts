@@ -42,7 +42,7 @@ describe("extension", () => {
 		assert.ok(sdks.dart);
 		assert.notEqual(sdks.dart.toLowerCase().indexOf("flutter"), -1);
 	});
-	it("resolves the correct debug config for a nested project", async () => {
+	it("resolves the correct debug config for a second workspace root", async () => {
 		await activateWithoutAnalysis();
 		const resolvedConfig = await privateApi.debugProvider.resolveDebugConfigurationWithSubstitutedVariables!(
 			vs.workspace.workspaceFolders![1],
