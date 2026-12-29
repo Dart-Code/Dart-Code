@@ -13,7 +13,7 @@ import * as testUtils from "../../shared/utils/test";
 import { DartFileCoverage } from "../../shared/vscode/coverage";
 import { DartDebugClient } from "../dart_debug_client";
 import { captureStartDebuggingConfigs, captureTestDebugConfiguration, captureTestDebugConfigurationForItems, captureTestDebugConfigurations, createDebugClient, startDebugger, waitAllThrowIfTerminates } from "../debug_helpers";
-import { activateWithoutAnalysis, captureDebugSessionCustomEvents, checkTreeNodeResults, clearTestTree, currentEditor, customScriptExt, defer, delay, ensureHasRunWithArgsStarting, fakeCancellationToken, findProjectNode, findSuiteNode, getCodeLens, getExpectedOutline, getExpectedResults, getPackages, getResolvedDebugConfiguration, helloWorldExampleSubFolder, helloWorldExampleSubFolderPrinterFile, helloWorldExampleSubFolderProjectTestFile, helloWorldFolder, helloWorldMainLibFile, helloWorldPrinterFile, helloWorldProjectTestFile, helloWorldTestBrokenFile, helloWorldTestDupeNameFile, helloWorldTestDiscoveryFile, helloWorldTestDynamicFile, helloWorldTestEmptyFile, helloWorldTestEnvironmentFile, helloWorldTestMainFile, helloWorldTestSelective1File, helloWorldTestSelective2File, helloWorldTestShortFile, helloWorldTestTreeFile, isTestDoneSuccessNotification, logger, makeTestTextTree, openFile as openFileBasic, positionOf, prepareHasRunFile, privateApi, sb, setConfigForTest, setTestContent, waitForResult } from "../helpers";
+import { activateWithoutAnalysis, captureDebugSessionCustomEvents, checkTreeNodeResults, clearTestTree, currentEditor, customScriptExt, defer, deferUntilLast, delay, ensureHasRunWithArgsStarting, fakeCancellationToken, findProjectNode, findSuiteNode, getCodeLens, getExpectedOutline, getExpectedResults, getPackages, getResolvedDebugConfiguration, helloWorldExampleSubFolder, helloWorldExampleSubFolderPrinterFile, helloWorldExampleSubFolderProjectTestFile, helloWorldFolder, helloWorldMainLibFile, helloWorldPrinterFile, helloWorldProjectTestFile, helloWorldTestBrokenFile, helloWorldTestDupeNameFile, helloWorldTestDiscoveryFile, helloWorldTestDynamicFile, helloWorldTestEmptyFile, helloWorldTestEnvironmentFile, helloWorldTestMainFile, helloWorldTestSelective1File, helloWorldTestSelective2File, helloWorldTestShortFile, helloWorldTestTreeFile, isTestDoneSuccessNotification, logger, makeTestTextTree, openFile as openFileBasic, positionOf, prepareHasRunFile, privateApi, sb, setConfigForTest, setTestContent, waitForResult } from "../helpers";
 
 describe("dart test debugger", () => {
 	// We have tests that require external packages.
@@ -487,12 +487,6 @@ hello_world
 		await setConfigForTest("dart", "showSkippedTests", false);
 		const errorSpy = sb.spy(privateApi.logger, "error");
 		const emptyTestPath = fsPath(helloWorldTestEmptyFile);
-		defer("Restore empty_test.dart", async () => {
-			writeFileSync(emptyTestPath, "");
-			await vs.commands.executeCommand("workbench.action.files.revert");
-		});
-		writeFileSync(emptyTestPath, "");
-		const editor = await openFile(helloWorldTestEmptyFile);
 		const skippedContent = `
 import 'package:test/test.dart';
 
@@ -503,8 +497,7 @@ void main() {
   test('visible test', () {});
 }
 		`.trim();
-		await setTestContent(skippedContent);
-		await editor.document.save();
+		const editor = await setSavedEmptyTestContent(skippedContent);
 		await getExpectedOutline(editor.document);
 		privateApi.testDiscoverer?.forceUpdate(helloWorldTestEmptyFile);
 
@@ -736,9 +729,7 @@ hello_world
 	});
 
 	it("can run tests outside of main()", async function () {
-		writeFileSync(fsPath(helloWorldTestEmptyFile), "");
-		await openFile(helloWorldTestEmptyFile);
-		await setTestContent(`
+		await setSavedEmptyTestContent(`
 import 'package:test/test.dart';
 
 void main() {
@@ -755,7 +746,6 @@ void t() {
   });
 }
 		`.trim());
-		await currentEditor().document.save();
 
 		await checkRunSingleTestFromCodeLens(this, helloWorldTestEmptyFile, "tes^t1", "group2 test1"); // We won't build the full name because we can't see it.
 	});
@@ -763,14 +753,7 @@ void t() {
 	it("shows a hint when a computed --name filter matches no tests", async () => {
 		// https://github.com/Dart-Code/Dart-Code/issues/6694
 		await setConfigForTest("dart", "testInvocationMode", "name");
-		const emptyTestPath = fsPath(helloWorldTestEmptyFile);
-		defer("Restore empty_test.dart", async () => {
-			writeFileSync(emptyTestPath, "");
-			await vs.commands.executeCommand("workbench.action.files.revert");
-		});
-		writeFileSync(emptyTestPath, "");
-		const editor = await openFile(helloWorldTestEmptyFile);
-		await setTestContent(`
+		await setSavedEmptyTestContent(`
 import 'package:test/test.dart';
 
 void main() {
@@ -787,7 +770,6 @@ void main() {
   });
 }
 		`.trim());
-		await editor.document.save();
 
 		const rawConfig = await captureTestDebugConfiguration(
 			helloWorldTestEmptyFile,
@@ -807,9 +789,7 @@ void main() {
 	});
 
 	it("keeps test model updated as documents change", async () => {
-		writeFileSync(fsPath(helloWorldTestEmptyFile), "");
-		await openFile(helloWorldTestEmptyFile);
-		await setTestContent(`
+		await setSavedEmptyTestContent(`
 import 'package:test/test.dart';
 import 'package:test_reflective_loader/test_reflective_loader.dart';
 
@@ -832,7 +812,6 @@ class MyTest {
   }
 }
 		`.trim());
-		await currentEditor().document.save();
 		await getExpectedOutline();
 
 
@@ -868,13 +847,7 @@ test/empty_test.dart
 
 	it("discovers, runs by name, and matches triple-quoted interpolated test and group names end-to-end", async function () {
 		// https://github.com/Dart-Code/Dart-Code/issues/6709
-		defer("Restore empty_test.dart", async () => {
-			writeFileSync(fsPath(helloWorldTestEmptyFile), "");
-			await vs.commands.executeCommand("workbench.action.files.revert");
-		});
-		writeFileSync(fsPath(helloWorldTestEmptyFile), "");
-		await openFile(helloWorldTestEmptyFile);
-		await setTestContent(`
+		await setSavedEmptyTestContent(`
 import 'package:test/test.dart';
 
 void main() {
@@ -897,7 +870,6 @@ void main() {
   });
 }
 		`.trim());
-		await currentEditor().document.save();
 		await getExpectedOutline();
 		privateApi.testDiscoverer?.forceUpdate(helloWorldTestEmptyFile);
 
@@ -941,13 +913,7 @@ hello_world
 
 	it("populates runtime groups and tests under dynamic groups without phantom duplicates", async () => {
 		// https://github.com/Dart-Code/Dart-Code/issues/3910
-		defer("Restore empty_test.dart", async () => {
-			writeFileSync(fsPath(helloWorldTestEmptyFile), "");
-			await vs.commands.executeCommand("workbench.action.files.revert");
-		});
-		writeFileSync(fsPath(helloWorldTestEmptyFile), "");
-		await openFile(helloWorldTestEmptyFile);
-		await setTestContent(`
+		await setSavedEmptyTestContent(`
 import 'package:test/test.dart';
 
 void main() {
@@ -988,7 +954,6 @@ void main() {
   });
 }
 		`.trim());
-		await currentEditor().document.save();
 		await getExpectedOutline();
 		privateApi.testDiscoverer?.forceUpdate(helloWorldTestEmptyFile);
 
@@ -1049,13 +1014,7 @@ hello_world
 	it("reports errors thrown in main() before setUp() in TestController and clears them when fixed", async () => {
 		// https://github.com/Dart-Code/Dart-Code/issues/6437
 		const emptyTestPath = fsPath(helloWorldTestEmptyFile);
-		defer("Restore empty_test.dart", async () => {
-			writeFileSync(emptyTestPath, "");
-			await vs.commands.executeCommand("workbench.action.files.revert");
-		});
-		writeFileSync(emptyTestPath, "");
-		const editor = await openFile(helloWorldTestEmptyFile);
-		await setTestContent(`
+		const editor = await setSavedEmptyTestContent(`
 import "package:test/test.dart";
 
 void main() {
@@ -1074,7 +1033,6 @@ class Foo {
   }
 }
 		`.trim());
-		await editor.document.save();
 		await getExpectedOutline(editor.document);
 		privateApi.testDiscoverer?.forceUpdate(helloWorldTestEmptyFile);
 
@@ -1180,13 +1138,7 @@ hello_world
 		// https://github.com/Dart-Code/Dart-Code/issues/6443
 		const emptyTestPath = fsPath(helloWorldTestEmptyFile);
 		const utilsPath = path.join(path.dirname(emptyTestPath), "utils.dart");
-		defer("Restore empty_test.dart", async () => {
-			writeFileSync(emptyTestPath, "");
-			await vs.commands.executeCommand("workbench.action.files.revert");
-		});
-		writeFileSync(emptyTestPath, "");
-		const editor = await openFile(helloWorldTestEmptyFile);
-		await setTestContent(`
+		const editor = await setSavedEmptyTestContent(`
 import "package:test/test.dart";
 
 import "utils.dart";
@@ -1212,7 +1164,6 @@ void main() {
   });
 }
 		`.trim());
-		await editor.document.save();
 		await getExpectedOutline(editor.document);
 		privateApi.testDiscoverer?.forceUpdate(helloWorldTestEmptyFile);
 
@@ -1482,6 +1433,30 @@ hello_world
 		assert.equal(testDoneNotifications.length, 1);
 		const testDoneNotification = testDoneNotifications[0];
 		assert.ok(testDoneNotification, JSON.stringify(customEvents.map((e) => e.body as unknown), undefined, 4));
+	}
+
+	/**
+	 * Opens empty_test.dart, replaces and saves its content, and restores it to empty
+	 * via VS Code edit+save after the test.
+	 */
+	async function setSavedEmptyTestContent(content: string): Promise<vs.TextEditor> {
+		const editor = await openFile(helloWorldTestEmptyFile);
+		// empty_test.dart is a committed empty fixture; restore "" via VS Code edit+save
+		// (not writeFileSync + revert, which can race with file watchers or leave stale state)
+		// so a stale buffer from an earlier failure is never saved back as the baseline.
+		deferUntilLast("Restore empty_test.dart", async () => {
+			const restoreEditor = await openFileBasic(helloWorldTestEmptyFile);
+			const restoreDoc = restoreEditor.document;
+			if (restoreDoc.getText().length > 0) {
+				const all = new vs.Range(restoreDoc.positionAt(0), restoreDoc.positionAt(restoreDoc.getText().length));
+				await restoreEditor.edit((eb) => eb.replace(all, ""));
+			}
+			if (restoreDoc.isDirty)
+				await restoreDoc.save();
+		});
+		await setTestContent(content);
+		await editor.document.save();
+		return editor;
 	}
 
 	async function runWithoutDebugging(file: vs.Uri, args?: string[], ...otherEvents: Array<Promise<unknown>>): Promise<void> {
