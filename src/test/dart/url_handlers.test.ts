@@ -7,17 +7,19 @@ import * as vs from "vscode";
 import { FlutterCapabilities } from "../../shared/capabilities/flutter";
 import { dartCodeExtensionIdentifier, FLUTTER_CREATE_PROJECT_TRIGGER_FILE } from "../../shared/constants";
 import { FlutterCreateTriggerData } from "../../shared/interfaces";
-import { getChildFolders } from "../../shared/utils/fs";
+import { fsPath, getChildFolders } from "../../shared/utils/fs";
 import { DartUriHandler } from "../../shared/vscode/uri_handlers/uri_handler";
-import { activate, privateApi, sb, tryDelete } from "../helpers";
+import { activate, defer, privateApi, sb, tryDelete } from "../helpers";
 
 describe("URL handler", () => {
 	const urlHandler = new DartUriHandler(new FlutterCapabilities("1.0.0"));
 	const tempPath = path.join(os.tmpdir(), dartCodeExtensionIdentifier, "flutter", "sample", "my.sample.id");
 
 	before(() => activate(null));
-	beforeEach("clear out sample folder", () => tryDelete(tempPath));
-	afterEach("clear out sample folder", () => tryDelete(tempPath));
+	beforeEach("clear out sample folder", () => {
+		tryDelete(tempPath);
+		defer("clear out sample folder", () => tryDelete(tempPath));
+	});
 
 	it("URL handler creates trigger file with sample ID in it", async () => {
 		// Intercept executeCommand for openFolder so we don't spawn a new instance of Code!
@@ -31,7 +33,10 @@ describe("URL handler", () => {
 		assert.equal(childFolders.length, 1);
 
 		const projectFolder = childFolders[0];
-		assert.ok(openFolderCommand.calledOnce);
+		assert.equal(openFolderCommand.calledOnce, true);
+		const openedUri: unknown = openFolderCommand.firstCall.args[1];
+		assert.ok(openedUri instanceof vs.Uri);
+		assert.equal(fsPath(openedUri), fsPath(vs.Uri.file(projectFolder)));
 
 		const triggerFile = path.join(projectFolder, FLUTTER_CREATE_PROJECT_TRIGGER_FILE);
 		assert.ok(fs.existsSync(triggerFile));
@@ -43,10 +48,14 @@ describe("URL handler", () => {
 	});
 
 	it("Rejects sample IDs that do not conform", async () => {
+		const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
+		const openFolderCommand = executeCommand.withArgs("vscode.openFolder", sinon.match.any).resolves();
 		const showErrorMessage = sb.stub(vs.window, "showErrorMessage");
 
 		await urlHandler.handleUri(vs.Uri.parse(`vscode://Dart-Code.dart-code/flutter/sample/my fake/sample`));
 
-		assert(showErrorMessage.calledOnce);
+		assert.equal(openFolderCommand.notCalled, true);
+		assert.equal(showErrorMessage.calledOnce, true);
+		assert.deepStrictEqual(showErrorMessage.firstCall.args, ["my fake/sample is not a valid Flutter sample identifier"]);
 	});
 });

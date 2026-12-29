@@ -3,7 +3,7 @@ import * as sinon from "sinon";
 import * as vs from "vscode";
 import { dartRecommendedConfig, openSettingsAction } from "../../../shared/constants";
 import { fsPath } from "../../../shared/utils/fs";
-import { activate, closeAllOpenFiles, currentEditor, defer, helloWorldMainFile, positionOf, rangeOf, sb, select, setTestContent, waitForResult } from "../../helpers";
+import { activate, closeAllOpenFiles, currentEditor, defer, helloWorldMainFile, openFile, positionOf, rangeOf, sb, select, setTestContent, waitForResult } from "../../helpers";
 
 describe("edit commands", () => {
 	beforeEach("activate", () => activate());
@@ -127,12 +127,18 @@ describe("edit commands", () => {
 		});
 
 		it("opens document without moving cursor when lineNumber is omitted", async () => {
-			await closeAllOpenFiles();
+			await openFile(helloWorldMainFile);
+			// Use a position away from both (0, 0) and firstNonWhitespaceCharacterIndex (col 2).
+			const initialPosition = new vs.Position(4, 5);
+			select(new vs.Range(initialPosition, initialPosition));
 
 			await vs.commands.executeCommand("_dart.jumpToLineColInUri", helloWorldMainFile);
 
 			const editor = currentEditor();
 			assert.equal(fsPath(editor.document.uri), fsPath(helloWorldMainFile));
+			assert.equal(editor.selection.start.line, initialPosition.line);
+			assert.equal(editor.selection.start.character, initialPosition.character);
+			assert.equal(editor.selection.isEmpty, true);
 		});
 
 		it("positions cursor at 1-based lineNumber and columnNumber", async () => {

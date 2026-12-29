@@ -18,10 +18,11 @@ describe("pub outdated", () => {
 
 	it("does nothing when folder selection is cancelled", async () => {
 		await closeAllOpenFiles();
-		sb.stub(vs.window, "showQuickPick").resolves();
+		const showQuickPick = sb.stub(vs.window, "showQuickPick").resolves();
 		const dartSpawn = ChildProcessSpawnStub.dartPub();
 		const flutterSpawn = ChildProcessSpawnStub.flutterPub();
 		await vs.commands.executeCommand("dart.listOutdatedPackages");
+		assert.equal(showQuickPick.calledOnce, true);
 		dartSpawn.assertCalls([]);
 		flutterSpawn.assertCalls([]);
 	});

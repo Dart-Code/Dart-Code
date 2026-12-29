@@ -1,7 +1,8 @@
+import { strict as assert } from "assert";
 import * as vs from "vscode";
-import { activate, closeAllOpenFiles, ensureTestContent, rangeOf, select, setTestContent, waitForEditorChange } from "../../helpers";
+import { activate, closeAllOpenFiles, defer, ensureTestContent, rangeOf, sb, select, setTestContent, waitForEditorChange } from "../../helpers";
 
-describe("toggle dartdoc comment", () => {
+describe("toggle line comment", () => {
 	beforeEach("activate", () => activate());
 
 	it("adds doubles to uncommented code", async () => {
@@ -111,7 +112,18 @@ bar() {
 
 	it("does nothing when there is no active editor", async () => {
 		await closeAllOpenFiles();
+		assert.equal(vs.window.activeTextEditor, undefined);
+
+		const onDidChangeTextDocument = sb.spy();
+		const subscription = vs.workspace.onDidChangeTextDocument(onDidChangeTextDocument);
+		defer("Dispose text document change listener", () => subscription.dispose());
+		const showErrorMessage = sb.spy(vs.window, "showErrorMessage");
+
 		await vs.commands.executeCommand("dart.toggleLineComment");
+
+		assert.equal(vs.window.activeTextEditor, undefined);
+		assert.equal(onDidChangeTextDocument.called, false);
+		assert.equal(showErrorMessage.called, false);
 	});
 
 	it("handles blank lines, mixed comment prefixes, and multiple selections on the same line", async () => {
