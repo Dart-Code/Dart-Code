@@ -146,7 +146,7 @@ function parseElement(html: string, id: string): { classes: string[]; src: strin
 /**
  * Executes the webview script in an isolated VM context backed by mock DOM, storage, and theme APIs.
  */
-function createHarness(html: string, frameId: "devToolsFrame" | "widgetPreviewFrame", options?: { initialState?: unknown; autoCompleteAuth?: boolean; onPost?: (m: unknown) => void }) {
+function createHarness(html: string, frameId: "devToolsFrame" | "widgetPreviewFrame", options?: { initialState?: unknown; autoCompleteAuth?: boolean; onPost?: (m: unknown) => unknown }) {
 	const { bodyContent, scriptContent } = parseAndAssertStrictHtml(html);
 	let background = "#1e1e1e";
 	const bodyClassList = new MockClassList(["vscode-dark"]);
@@ -169,7 +169,14 @@ function createHarness(html: string, frameId: "devToolsFrame" | "widgetPreviewFr
 	};
 	const authFrames: MockFrameElement[] = [];
 	const sentToExtension: unknown[] = [];
+	const pendingPosts: Array<Promise<unknown>> = [];
 	const savedStates: unknown[] = [];
+	async function flushPendingPosts(): Promise<void> {
+		while (pendingPosts.length) {
+			const batch = pendingPosts.splice(0);
+			await Promise.all(batch);
+		}
+	}
 	const clipboardWrites: string[] = [];
 	const keyboardEvents: unknown[] = [];
 	const winListeners = new Map<string, Array<(e: unknown) => unknown>>();
@@ -218,7 +225,12 @@ function createHarness(html: string, frameId: "devToolsFrame" | "widgetPreviewFr
 		URL,
 		acquireVsCodeApi: () => ({
 			getState: () => options?.initialState,
-			postMessage: (m: unknown) => { sentToExtension.push(m); options?.onPost?.(m); },
+			postMessage: (m: unknown) => {
+				sentToExtension.push(m);
+				const result = options?.onPost?.(m);
+				if (result !== undefined)
+					pendingPosts.push(Promise.resolve(result));
+			},
 			setState: (s: unknown) => { savedStates.push(s); },
 		}),
 		clearTimeout,
@@ -241,9 +253,9 @@ function createHarness(html: string, frameId: "devToolsFrame" | "widgetPreviewFr
 	assert.ok(observers.length > 0, "Expected MutationObserver.observe(document.body, ...) to be called");
 
 	return {
-		authFrames, clipboardWrites, frame, keyboardEvents, messageBody, messageContainer, messageTitle, retryButton, savedStates, sentToExtension,
-		clickRetry: () => { for (const fn of retryListeners) fn(); },
-		dispatchMessage: async (event: { data: unknown; origin: string; source: unknown }) => { for (const fn of winListeners.get("message") ?? []) await fn(event); },
+		authFrames, clipboardWrites, flushPendingPosts, frame, keyboardEvents, messageBody, messageContainer, messageTitle, retryButton, savedStates, sentToExtension,
+		clickRetry: async () => { for (const fn of retryListeners) await fn(); await flushPendingPosts(); },
+		dispatchMessage: async (event: { data: unknown; origin: string; source: unknown }) => { for (const fn of winListeners.get("message") ?? []) await fn(event); await flushPendingPosts(); },
 		dispatchWindowKeydown: () => { docObj.activeElement = docBody; for (const fn of winListeners.get("keydown") ?? []) fn({}); },
 		simulateThemeChange: (isLight: boolean, bg: string) => {
 			background = bg;
@@ -251,7 +263,7 @@ function createHarness(html: string, frameId: "devToolsFrame" | "widgetPreviewFr
 			bodyClassList.toggle("vscode-dark", !isLight);
 			for (const cb of observers) cb([{ attributeName: "class", type: "attributes" }]);
 		},
-		triggerLoad: async () => { for (const fn of winListeners.get("load") ?? []) await fn({}); },
+		triggerLoad: async () => { for (const fn of winListeners.get("load") ?? []) await fn({}); await flushPendingPosts(); },
 	};
 }
 
@@ -357,7 +369,7 @@ describe("DevTools and Widget Preview webviews", () => {
 		await Promise.resolve();
 
 		const openInBrowser = sb.stub(privateApi.envUtils, "openInBrowser").resolves(true);
-		const harness = createHarness(rec.latestHtml, "devToolsFrame", { onPost: (m) => void rec.fireReceiveMessage(m) });
+		const harness = createHarness(rec.latestHtml, "devToolsFrame", { onPost: (m) => rec.fireReceiveMessage(m) });
 		const hostToken = getHostToken(rec.postedMessages[0]);
 
 		// Initial unload renders plain-text placeholder without srcdoc and skips sendTheme.
@@ -450,7 +462,7 @@ describe("DevTools and Widget Preview webviews", () => {
 			const port = uri.authority.split(":").pop() ?? "80";
 			return Promise.resolve(vs.Uri.parse(`https://${port}-firebase.cluster.cloudworkstations.dev${uri.path}?${uri.query}`));
 		});
-		const raceHarness = createHarness(rec.latestHtml, "devToolsFrame", { autoCompleteAuth: false, onPost: (m) => void rec.fireReceiveMessage(m) });
+		const raceHarness = createHarness(rec.latestHtml, "devToolsFrame", { autoCompleteAuth: false, onPost: (m) => rec.fireReceiveMessage(m) });
 		await sidebar.setUrls({ authUrls: ["wss://127.0.0.1:54321/ws"], viewUrl: "http://127.0.0.1:9100/inspector?c=fb" }, false);
 		const pendingLoad = raceHarness.dispatchMessage({ data: rec.postedMessages.at(-1), origin: "vscode-webview://host", source: null });
 		assert.equal(raceHarness.authFrames.length, 1);
@@ -478,7 +490,7 @@ describe("DevTools and Widget Preview webviews", () => {
 
 		// State restore on load validates http(s) origin.
 		const stateKey = getStateKey(rec.latestHtml);
-		const restored = createHarness(rec.latestHtml, "devToolsFrame", { initialState: { [stateKey]: { frameUrl: "https://restored.example:8443/inspector" } }, onPost: (m) => void rec.fireReceiveMessage(m) });
+		const restored = createHarness(rec.latestHtml, "devToolsFrame", { initialState: { [stateKey]: { frameUrl: "https://restored.example:8443/inspector" } }, onPost: (m) => rec.fireReceiveMessage(m) });
 		await restored.triggerLoad();
 		assert.equal(restored.frame.src, "https://restored.example:8443/inspector");
 		openInBrowser.resetHistory();
@@ -594,7 +606,7 @@ describe("DevTools and Widget Preview webviews", () => {
 		defer("Dispose logging view", () => { for (const p of [...(privateApi.devTools.devToolsEmbeddedViews.logging ?? [])]) p.dispose(); });
 
 		const rec = panels[0];
-		const harness = createHarness(rec.latestHtml, "devToolsFrame", { onPost: (m) => void rec.fireReceiveMessage(m) });
+		const harness = createHarness(rec.latestHtml, "devToolsFrame", { onPost: (m) => rec.fireReceiveMessage(m) });
 
 		// Rejects unauthenticated host command and frame messages before setUrls.
 		await harness.dispatchMessage({ data: { command: "setUrls", urls: { viewUrl: "https://evil.example/" } }, origin: "https://evil.example", source: null });
@@ -635,7 +647,7 @@ describe("DevTools and Widget Preview webviews", () => {
 
 		const rec = createRecorder();
 		await provider.resolveWebviewView(fakeView(rec), { state: undefined }, fakeCancellationToken);
-		const harness = createHarness(rec.latestHtml, "devToolsFrame", { onPost: (m) => void rec.fireReceiveMessage(m) });
+		const harness = createHarness(rec.latestHtml, "devToolsFrame", { onPost: (m) => rec.fireReceiveMessage(m) });
 
 		await harness.dispatchMessage({ data: { command: "_dart-code.setUrl", url: "https://evil.example/" }, origin: "https://evil.example", source: null });
 		assert.equal(harness.frame.src, "about:blank");
@@ -728,7 +740,7 @@ describe("DevTools and Widget Preview webviews", () => {
 		const stateKey = getStateKey(rec.latestHtml);
 		const harness = createHarness(rec.latestHtml, "widgetPreviewFrame", {
 			initialState: { [stateKey]: { frameUrl: "https://stale.example/" } },
-			onPost: (m) => void rec.fireReceiveMessage(m),
+			onPost: (m) => rec.fireReceiveMessage(m),
 		});
 		await harness.triggerLoad();
 		assert.equal(harness.frame.src, "about:blank");
@@ -739,7 +751,7 @@ describe("DevTools and Widget Preview webviews", () => {
 		assert.equal(harness.retryButton.classList.contains("hidden"), false);
 
 		// Clicking Retry posts retry command back to the extension host.
-		harness.clickRetry();
+		await harness.clickRetry();
 		assert.equal(retryCount, 1);
 
 		// Live transitions via showMessage and setUrls require valid hostToken.
@@ -855,7 +867,7 @@ describe("DevTools and Widget Preview webviews", () => {
 		assert.equal(retryCount, 1);
 
 		// Verify hostToken on the active second view is intact for subsequent updates.
-		const harness2 = createHarness(rec2.latestHtml, "widgetPreviewFrame", { onPost: (m) => void rec2.fireReceiveMessage(m) });
+		const harness2 = createHarness(rec2.latestHtml, "widgetPreviewFrame", { onPost: (m) => rec2.fireReceiveMessage(m) });
 		await harness2.triggerLoad();
 		assert.ok(harness2.frame.src.startsWith("http://127.0.0.1:9300/?theme="));
 
