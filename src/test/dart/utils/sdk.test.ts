@@ -254,7 +254,6 @@ describe("runCustomGetSDKCommand", () => {
 		// should use the directory containing the .code-workspace file as the default working directory (cwd)
 		// when command.cwd is not specified, rather than workspaceFolders[0].
 		const fakeWorkspaceDir = getRandomTempFolder();
-		defer("delete fakeWorkspaceDir", () => tryDelete(fakeWorkspaceDir));
 		const fakeWorkspaceFile = vs.Uri.file(path.join(fakeWorkspaceDir, "my.code-workspace"));
 		sb.stub(vs.workspace, "workspaceFile").get(() => fakeWorkspaceFile);
 		const spawnSpy = sb.spy(childProcess, "spawn");
@@ -271,7 +270,6 @@ describe("runCustomGetSDKCommand", () => {
 		// In an unsaved multi-root workspace, vs.workspace.workspaceFile uses the "untitled" scheme and has
 		// no directory on disk, so getWorkspaceBaseDirectory() must ignore it and use workspaceFolders[0].
 		const secondFolder = getRandomTempFolder();
-		defer("delete secondFolder", () => tryDelete(secondFolder));
 		sb.stub(vs.workspace, "workspaceFile").get(() => vs.Uri.parse("untitled:1797610395938"));
 		sb.stub(vs.workspace, "workspaceFolders").get(() => [
 			{ index: 0, name: "hello_world", uri: helloWorldFolder },
@@ -363,9 +361,7 @@ describe("SdkUtils", () => {
 	}
 
 	function createTempDir() {
-		const dir = fsPath(vs.Uri.file(fs.realpathSync(getRandomTempFolder())));
-		defer("delete temp dir", () => tryDelete(dir));
-		return dir;
+		return fsPath(vs.Uri.file(fs.realpathSync(getRandomTempFolder())));
 	}
 
 	function touchFile(filePath: string, content = "") {

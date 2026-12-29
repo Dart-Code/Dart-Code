@@ -14,7 +14,7 @@ import { fsPath } from "../../../shared/utils/fs";
 import { waitFor } from "../../../shared/utils/promises";
 import { getActiveRealFileEditor } from "../../../shared/vscode/editors";
 import { startFakeDebugSession } from "../../debug_helpers";
-import { activate, closeAllOpenFiles, defer, delay, flutterHelloWorldMainFile, getRandomTempFolder, helloWorldFolder, helloWorldMainFile, openFile, privateApi, sb, setConfigForTest, tryDelete, waitForResult } from "../../helpers";
+import { activate, closeAllOpenFiles, defer, delay, flutterHelloWorldMainFile, getRandomTempFolder, helloWorldFolder, helloWorldMainFile, openFile, privateApi, sb, setConfigForTest, waitForResult } from "../../helpers";
 
 // These are basic tests for DTD. There are also some tests in `../dart_debug`.
 describe("dart tooling daemon", () => {
@@ -755,7 +755,6 @@ describe("dart tooling daemon", () => {
 
 	it("settles dtdUri and connected and prompts to reload when process fails to spawn asynchronously", async () => {
 		const tempFolder = getRandomTempFolder();
-		defer("Delete temp folder", () => tryDelete(tempFolder));
 		const missingWorkingDirectory = path.join(tempFolder, "missing_folder");
 		const reloadPrompts: string[] = [];
 
