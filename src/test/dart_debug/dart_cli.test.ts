@@ -8,7 +8,6 @@ import * as vs from "vscode";
 import { runAnywayAction, showErrorsAction } from "../../shared/constants";
 import { DartVsCodeLaunchArgs } from "../../shared/debugging/interfaces";
 import { DebuggerType } from "../../shared/enums";
-import { versionIsAtLeast } from "../../shared/utils";
 import { sortBy } from "../../shared/utils/array";
 import { fsPath, getRandomInt } from "../../shared/utils/fs";
 import { DartDebugClient } from "../dart_debug_client";
@@ -57,7 +56,15 @@ describe("dart cli debugger", () => {
 				],
 			}
 		));
-		const session: vs.DebugSession = await new Promise((resolve) => vs.debug.onDidStartDebugSession(resolve));
+		const session = await new Promise<vs.DebugSession>((resolve) => {
+			const sub = vs.debug.onDidStartDebugSession((s) => {
+				if (s.name === "Dart" && s.configuration.program === fsPath(helloWorldMainFile)) {
+					sub.dispose();
+					resolve(s);
+				}
+			});
+			defer("Dispose onDidStartDebugSession listener", () => sub.dispose());
+		});
 		await delay(300);
 		await vs.debug.stopDebugging(session);
 	});
@@ -114,7 +121,7 @@ describe("dart cli debugger", () => {
 			// Although we have errors, they're in test scripts, so we expect
 			// them to be ignored.
 			assert(config);
-			assert(!showErrorMessage.calledOnce);
+			assert.equal(showErrorMessage.called, false);
 
 			await waitAllThrowIfTerminates(dc,
 				dc.configurationSequence(),
@@ -124,7 +131,7 @@ describe("dart cli debugger", () => {
 			);
 		});
 		it("in the test script being run", async () => {
-			const tempTestScript = getTempProjectFile();
+			const tempTestScript = getTempTestFile();
 			await writeBrokenDartCodeIntoFileForTest(tempTestScript);
 
 			const showErrorMessage = sb.stub(vs.window, "showErrorMessage");
@@ -653,9 +660,6 @@ void printSomething() {
 	});
 
 	it("can fetch slices of stack frames", async () => {
-		// TODO: This might be unreliable until dev channel gets this.
-		const expectFullCount = !versionIsAtLeast(privateApi.dartCapabilities.version, "2.12.0-0");
-
 		await openFile(helloWorldStack60File);
 		const config = await startDebugger(dc, helloWorldStack60File);
 		await dc.hitBreakpoint(config, {
@@ -683,9 +687,9 @@ void printSomething() {
 		// For the first frame, we'll always get 1 + batchSize because we may short-cut going to the VM.
 		assert.equal(stack1.body.totalFrames, 21); // Expect n + 20
 		assert.equal(stack2.body.stackFrames.length, 9);
-		assert.equal(stack2.body.totalFrames, expectFullCount ? fullStackFrameCount : 30); // offset+length+20
+		assert.equal(stack2.body.totalFrames, 30); // offset+length+20
 		assert.equal(stack3.body.stackFrames.length, 10);
-		assert.equal(stack3.body.totalFrames, expectFullCount ? fullStackFrameCount : 40); // offset+length+20
+		assert.equal(stack3.body.totalFrames, 40); // offset+length+20
 		assert.equal(stack4.body.stackFrames.length, fullStackFrameCount - 20); // Full minus the 20 already fetched.
 		assert.equal(stack4.body.totalFrames, fullStackFrameCount); // Always expect full count for rest
 		const frameNames = [
@@ -1472,6 +1476,7 @@ insp=<inspected variable>
 
 		it("to a Dart script launched externally using --write-service-info and can unpause to run it to completion", async () => {
 			const tempVmServiceInfoFile = path.join(os.tmpdir(), `dart-vm-service-${getRandomInt(0x1000, 0x10000).toString(16)}.json`);
+			defer("delete tempVmServiceInfoFile", () => tryDelete(tempVmServiceInfoFile));
 			const vmArgs = [
 				`--write-service-info=${vs.Uri.file(tempVmServiceInfoFile).toString()}`,
 			];
@@ -1513,9 +1518,7 @@ insp=<inspected variable>
 			});
 			await dc.terminateRequest();
 
-			await process.exitCode;
+			assert.equal(await process.exitCode, 0);
 		});
-
-		it("and reports failure to connect to the Observatory");
 	});
 });
