@@ -1,8 +1,7 @@
 import { strict as assert } from "assert";
-import * as vs from "vscode";
 import { DebuggerType } from "../../../shared/enums";
 import { startFakeDebugSession } from "../../debug_helpers";
-import { activate, currentDoc, deferUntilLast, delay, openFile, setConfigForTest, setTestContent } from "../../helpers";
+import { activate, currentDoc, deferRestoreFile, delay, setConfigForTest, setTestContent } from "../../helpers";
 
 describe("hot reloads on save", () => {
 	beforeEach("activate emptyFile", () => activate());
@@ -16,29 +15,6 @@ describe("hot reloads on save", () => {
 		});
 	}
 
-	/**
-	 * Captures the original contents of `doc` and schedules a deferred restore via
-	 * the editor so saving does not dirty the tracked fixture or race with
-	 * out-of-band disk writes.
-	 */
-	function deferRestoreFixtureFile(doc: vs.TextDocument): void {
-		const originalContent = doc.getText();
-		// Use deferUntilLast so setConfigForTest() and fake debug session cleanup run first.
-		deferUntilLast("Restore fixture file", async () => {
-			const editor = vs.window.activeTextEditor?.document === doc
-				? vs.window.activeTextEditor
-				: await openFile(doc.uri);
-			if (editor.document.getText() !== originalContent) {
-				const all = new vs.Range(
-					editor.document.positionAt(0),
-					editor.document.positionAt(editor.document.getText().length),
-				);
-				await editor.edit((eb) => eb.replace(all, originalContent));
-				await editor.document.save();
-			}
-		});
-	}
-
 	it("for Dart", async () => {
 		await setConfigForTest("dart", "hotReloadOnSave", "manual");
 		await setConfigForTest("dart", "flutterHotReloadOnSave", "never");
@@ -46,7 +22,7 @@ describe("hot reloads on save", () => {
 		const session = startSession(DebuggerType.Dart);
 
 		const doc = currentDoc();
-		deferRestoreFixtureFile(doc);
+		await deferRestoreFile(doc.uri);
 		await setTestContent(doc.getText() + "// 1 ");
 
 		assert.equal(session.hotReloadCount, 0);
@@ -62,7 +38,7 @@ describe("hot reloads on save", () => {
 		const session = startSession(DebuggerType.Flutter);
 
 		const doc = currentDoc();
-		deferRestoreFixtureFile(doc);
+		await deferRestoreFile(doc.uri);
 		await setTestContent(doc.getText() + "// 1 ");
 
 		assert.equal(session.hotReloadCount, 0);
@@ -78,7 +54,7 @@ describe("hot reloads on save", () => {
 		const session = startSession(DebuggerType.Flutter, false);
 
 		const doc = currentDoc();
-		deferRestoreFixtureFile(doc);
+		await deferRestoreFile(doc.uri);
 		await setTestContent(doc.getText() + "// 1 ");
 
 		assert.equal(session.hotReloadCount, 0);

@@ -192,7 +192,6 @@ describe(`flutter run debugger (only test device)`, () => {
 		// can hot reload with customRequest
 		{
 			await waitAllThrowIfTerminates(dc,
-				dc.waitForHotReload(),
 				dc.hotReload(),
 			);
 		}

@@ -769,6 +769,7 @@ export interface DeferredFunction {
 const deferredItems: DeferredFunction[] = [];
 const deferredToLastItems: DeferredFunction[] = [];
 const deferredToTestRunEndItems: DeferredFunction[] = [];
+const deferredRestoreFiles = new Set<string>();
 export async function runDeferredFunctions(hookName: string, items: DeferredFunction[], state?: "failed" | "passed" | "pending"): Promise<void> {
 	logger.info(`Running deferred functions!`);
 	let firstError: Error | undefined;
@@ -797,6 +798,7 @@ afterEach("run deferred functions", async function () {
 	const items = [...deferredItems.reverse(), ...deferredToLastItems.reverse()];
 	deferredItems.length = 0;
 	deferredToLastItems.length = 0;
+	deferredRestoreFiles.clear();
 	await runDeferredFunctions("afterEach", items, this.currentTest ? this.currentTest.state : undefined);
 });
 after("run test-run deferred functions", async () => {
@@ -1483,24 +1485,58 @@ export function ensureHasRunWithArgsStarting(root: string, name: string, expecte
 		throw new Error(`Contents:\n${contents}\nExpected start:\n${expectedArgs}`);
 }
 
+/**
+ * Restores `uri` to `content` via the VS Code editor and saves if modified, or
+ * directly on disk if the buffer is already clean and differs from disk (for
+ * example, after an out-of-band write not yet reloaded by VS Code).
+ * Uses editor edit+save rather than out-of-band `fs.writeFileSync` + revert,
+ * which can cause VS Code save hangs.
+ */
+export async function restoreFileContent(uri: vs.Uri, content: string): Promise<void> {
+	const filePath = fsPath(uri);
+	if (!fs.existsSync(filePath))
+		return;
+	const editor = await openFile(uri);
+	const doc = editor.document;
+	if (doc.getText() !== content) {
+		const all = new vs.Range(doc.positionAt(0), doc.positionAt(doc.getText().length));
+		await editor.edit((eb) => eb.replace(all, content));
+	}
+	if (doc.isDirty)
+		await doc.save();
+	// Buffer is already clean and matches content; restore out-of-band disk writes directly so both stay in sync.
+	else if (await fs.promises.readFile(filePath, "utf8") !== content)
+		await fs.promises.writeFile(filePath, content);
+}
+
+/**
+ * Captures the current content of `uri` (or uses `originalContent` if provided)
+ * and restores it via the editor in `deferUntilLast` so saved test edits do not
+ * dirty tracked fixtures. No-ops if `uri` is already registered for this test.
+ */
+export async function deferRestoreFile(uri: vs.Uri, originalContent?: string): Promise<void> {
+	const filePath = fsPath(uri);
+	if (deferredRestoreFiles.has(filePath))
+		return;
+	deferredRestoreFiles.add(filePath);
+	const content = originalContent ?? (await vs.workspace.openTextDocument(uri)).getText();
+	// Use deferUntilLast so config resets and debug session cleanup run before restoring.
+	deferUntilLast(`Restore ${path.basename(filePath)}`, () => restoreFileContent(uri, content));
+}
+
 export async function saveTrivialChangeToFile(uri: vs.Uri) {
+	await deferRestoreFile(uri);
 	const editor = await openFile(uri);
 	const doc = editor.document;
 	await setTestContent(doc.getText() + " // test");
 	await doc.save();
 }
 
-export function makeTrivialChangeToFileDirectly(uri: vs.Uri): Promise<void> {
-	return new Promise((resolve, reject) => {
-		const filePath = fsPath(uri);
-		const originalContents = fs.readFileSync(filePath).toString();
-		fs.writeFile(filePath, originalContents + " // test", (error) => {
-			if (error)
-				reject(error);
-			else
-				resolve();
-		});
-	});
+export async function makeTrivialChangeToFileDirectly(uri: vs.Uri): Promise<void> {
+	const filePath = fsPath(uri);
+	const originalContents = fs.readFileSync(filePath, "utf8");
+	await deferRestoreFile(uri, originalContents);
+	await fs.promises.writeFile(filePath, originalContents + " // test");
 }
 
 // Watches a promise and reports every 10s while it's unresolved. This is to aid tracking
