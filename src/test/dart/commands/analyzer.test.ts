@@ -15,7 +15,7 @@ import { SpawnedProcess } from "../../../shared/interfaces";
 import { DartToolingDaemon } from "../../../shared/services/tooling_daemon";
 import { fsPath } from "../../../shared/utils/fs";
 import { AnalyzerUpdateDiagnosticInformationFeature, UpdateDiagnosticInformationRequest } from "../../../shared/vscode/analyzer_update_diagnostic_information";
-import { activate, defer, fakeCancellationToken, helloWorldFolder, helloWorldMainFile, helloWorldMainLibFile, privateApi, sb, setConfigForTest, tryDelete, waitForResult } from "../../helpers";
+import { activate, defer, emptyFile, ensureTestContent, fakeCancellationToken, helloWorldFolder, helloWorldMainFile, helloWorldMainLibFile, openFile, privateApi, sb, setConfigForTest, setTestContent, tryDelete, waitForResult } from "../../helpers";
 import { ChildProcessSpawnStub } from "../../mocks/child_process_spawn_stub";
 
 describe("toggle show TODOs", () => {
@@ -859,6 +859,42 @@ describe("analyzer", () => {
 
 			assert.deepStrictEqual(await provideCodeActions(doc, range, context, fakeCancellationToken, () => null), []);
 			assert.deepStrictEqual(await provideCodeActions(doc, range, context, fakeCancellationToken, () => undefined), []);
+		});
+
+		it("does not apply snippet text edit when document version has changed", async () => {
+			const editor = await openFile(emptyFile);
+			const staleVersion = editor.document.version;
+			const modifiedContent = "void main() {\n  // modified\n}\n";
+			await setTestContent(modifiedContent);
+			assert.notEqual(editor.document.version, staleVersion);
+			const showErrorMessage = sb.stub(vs.window, "showErrorMessage").resolves();
+
+			await vs.commands.executeCommand(
+				"_dart.applySnippetTextEdit",
+				staleVersion,
+				emptyFile,
+				new vs.TextEdit(new vs.Range(0, 0, 0, 0), "inserted($1)\n"),
+			);
+
+			assert.ok(showErrorMessage.calledOnceWithExactly("Unable to apply snippet, document was modified"));
+			assert.equal(editor.document.getText().replace(/\r\n/g, "\n"), modifiedContent);
+		});
+
+		it("applies snippet text edit when document version matches", async () => {
+			const editor = await openFile(emptyFile);
+			await setTestContent("void main() {\n  // placeholder\n}\n");
+			const currentVersion = editor.document.version;
+			const showErrorMessage = sb.stub(vs.window, "showErrorMessage").resolves();
+
+			await vs.commands.executeCommand(
+				"_dart.applySnippetTextEdit",
+				currentVersion,
+				emptyFile,
+				new vs.TextEdit(new vs.Range(1, 0, 1, 16), "  print(${1:'hi'});"),
+			);
+
+			assert.ok(showErrorMessage.notCalled);
+			await ensureTestContent("void main() {\n  print('hi');\n}\n");
 		});
 	});
 
