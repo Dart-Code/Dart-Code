@@ -11,7 +11,7 @@ import { VmServiceInfo } from "../../../shared/services/tooling_daemon_services"
 import { PromiseCompleter } from "../../../shared/utils";
 import { fsPath, homeRelativePath, isWithinPathOrEqual } from "../../../shared/utils/fs";
 import { ResolvedDartDebugConfig, resolveWithProvider, startFakeDebugSession } from "../../debug_helpers";
-import { activate, currentDoc, defer, ensureArrayContainsArray, FakeQuickPick, getLaunchConfiguration, getRandomTempFolder, helloWorldExampleSubFolderMainFile, helloWorldFolder, helloWorldMainFile, helloWorldTestMainFile, myPackageThingFile, privateApi, sb, setConfigForTest, setTestContent, tryDelete, waitForResult } from "../../helpers";
+import { activate, currentDoc, defer, ensureArrayContainsArray, FakeQuickPick, getLaunchConfiguration, getRandomTempFolder, helloWorldExampleSubFolderMainFile, helloWorldFolder, helloWorldMainFile, helloWorldTestMainFile, myPackageThingFile, privateApi, sb, setConfigForTest, setTestContent, waitForResult } from "../../helpers";
 
 describe("debug commands", () => {
 	before("activate", () => activate());
@@ -1468,7 +1468,6 @@ describe("debug commands", () => {
 
 		it("resolves single Flutter project in multi-root workspace when active editor is in a Dart package", async () => {
 			const root = fsPath(vs.Uri.file(getRandomTempFolder()));
-			defer("delete temp workspace", () => tryDelete(root));
 			const dartPkg = createProject(root, "dart_pkg", false);
 			const flutterApp = createProject(root, "flutter_app", true);
 			const { workspaceFolders } = stubWorkspace([dartPkg.projectFolder, flutterApp.projectFolder], dartPkg.mainFile);
@@ -1489,7 +1488,6 @@ describe("debug commands", () => {
 
 		it("prompts when multiple Flutter projects exist without an active Flutter editor and aborts if cancelled", async () => {
 			const root = fsPath(vs.Uri.file(getRandomTempFolder()));
-			defer("delete temp workspace", () => tryDelete(root));
 			const dartPkg = createProject(root, "dart_pkg", false);
 			const flutterApp1 = createProject(root, "flutter_app_1", true);
 			const flutterApp2 = createProject(root, "flutter_app_2", true);
@@ -1528,7 +1526,6 @@ describe("debug commands", () => {
 
 		it("resolves nested Flutter project in single-folder monorepo with or without an active editor", async () => {
 			const root = fsPath(vs.Uri.file(getRandomTempFolder()));
-			defer("delete temp workspace", () => tryDelete(root));
 			const monorepoRoot = path.join(root, "monorepo");
 			fs.mkdirSync(monorepoRoot, { recursive: true });
 			const nestedFlutterApp = createProject(monorepoRoot, path.join("apps", "my_flutter_app"), true);
@@ -1553,7 +1550,6 @@ describe("debug commands", () => {
 
 		it("skips pubspec lookup in forced-Flutter workspaces without pubspec.yaml", async () => {
 			const root = fsPath(vs.Uri.file(getRandomTempFolder()));
-			defer("delete temp workspace", () => tryDelete(root));
 			const bazelRoot = path.join(root, "bazel_workspace");
 			fs.mkdirSync(bazelRoot, { recursive: true });
 			stubWorkspace([bazelRoot]);

@@ -2,7 +2,7 @@ import { strict as assert } from "assert";
 import * as fs from "fs";
 import * as path from "path";
 import { CoverageParser } from "../../../shared/test/coverage";
-import { activate, defer, getRandomTempFolder, privateApi, sb, tryDelete } from "../../helpers";
+import { activate, getRandomTempFolder, privateApi, sb } from "../../helpers";
 
 describe("coverage", () => {
 	beforeEach("activate", () => activate());
@@ -67,7 +67,6 @@ end_of_record
 
 	it("reads and parses an LCOV file from disk", () => {
 		const tempFolder = getRandomTempFolder();
-		defer("delete temp folder", () => tryDelete(tempFolder));
 		const lcovPath = path.join(tempFolder, "lcov.info");
 		fs.writeFileSync(lcovPath, "SF:lib/main.dart\nDA:1,1\nend_of_record\n");
 
@@ -84,7 +83,6 @@ end_of_record
 
 	it("logs an error and returns empty results when reading a missing LCOV file", () => {
 		const tempFolder = getRandomTempFolder();
-		defer("delete temp folder", () => tryDelete(tempFolder));
 		const missingPath = path.join(tempFolder, "missing.info");
 
 		const loggerError = sb.spy(privateApi.logger, "error");
