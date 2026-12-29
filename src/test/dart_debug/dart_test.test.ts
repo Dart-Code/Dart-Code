@@ -589,32 +589,32 @@ hello_world
 			// Only tests that pass a test selection are affected by the invocation
 			// mode, so only those run in both modes here.
 
-			it("can run tests from codelens", async () => {
+			it("can run tests from codelens", async function () {
 				const search = `test^(".split() splits`;
 				const testName = "String .split() splits the string on the delimiter";
 
-				await checkRunSingleTestFromCodeLens(helloWorldTestMainFile, search, testName);
+				await checkRunSingleTestFromCodeLens(this, helloWorldTestMainFile, search, testName);
 			});
 
-			it("can run tests from codelens with greater than", async () => {
+			it("can run tests from codelens with greater than", async function () {
 				const search = `test^("without quotes List<String>`;
 				const testName = "greater than without quotes List<String>";
 
-				await checkRunSingleTestFromCodeLens(helloWorldTestMainFile, search, testName, { captureConfigOnly: runByLine });
+				await checkRunSingleTestFromCodeLens(this, helloWorldTestMainFile, search, testName, { captureConfigOnly: runByLine });
 			});
 
-			it("can run tests from codelens with greater than after quote", async () => {
+			it("can run tests from codelens with greater than after quote", async function () {
 				const search = `test^('with quotes ">= foo`;
 				const testName = `greater than with quotes ">= foo"`;
 
-				await checkRunSingleTestFromCodeLens(helloWorldTestMainFile, search, testName, { captureConfigOnly: runByLine });
+				await checkRunSingleTestFromCodeLens(this, helloWorldTestMainFile, search, testName, { captureConfigOnly: runByLine });
 			});
 
-			it("can run tests from codelens with backticks", async () => {
+			it("can run tests from codelens with backticks", async function () {
 				const search = `test^('\`with backticks`;
 				const testName = "`with backticks`";
 
-				await checkRunSingleTestFromCodeLens(helloWorldTestMainFile, search, testName, { captureConfigOnly: runByLine });
+				await checkRunSingleTestFromCodeLens(this, helloWorldTestMainFile, search, testName, { captureConfigOnly: runByLine });
 			});
 
 			it("warns if multiple tests run when one was expected", async function () {
@@ -676,9 +676,9 @@ hello_world
 				describe("dynamic tests", () => {
 					const issues = [4021, 4150, 4168, 4099, 4250];
 					for (const issueNumber of issues) {
-						it(`DartCode issue ${issueNumber}`, async () => {
+						it(`DartCode issue ${issueNumber}`, async function () {
 							const issueText = `^https://github.com/Dart-Code/Dart-Code/issues/${issueNumber}`;
-							await checkRunSingleTestFromCodeLens(helloWorldTestDynamicFile, issueText, undefined, { lineDelta: 1 }); // delta +1 because comment is on line before the test
+							await checkRunSingleTestFromCodeLens(this, helloWorldTestDynamicFile, issueText, undefined, { lineDelta: 1 }); // delta +1 because comment is on line before the test
 						});
 					}
 				});
@@ -735,7 +735,7 @@ hello_world
 		});
 	});
 
-	it("can run tests outside of main()", async () => {
+	it("can run tests outside of main()", async function () {
 		writeFileSync(fsPath(helloWorldTestEmptyFile), "");
 		await openFile(helloWorldTestEmptyFile);
 		await setTestContent(`
@@ -757,7 +757,7 @@ void t() {
 		`.trim());
 		await currentEditor().document.save();
 
-		await checkRunSingleTestFromCodeLens(helloWorldTestEmptyFile, "tes^t1", "group2 test1"); // We won't build the full name because we can't see it.
+		await checkRunSingleTestFromCodeLens(this, helloWorldTestEmptyFile, "tes^t1", "group2 test1"); // We won't build the full name because we can't see it.
 	});
 
 	it("shows a hint when a computed --name filter matches no tests", async () => {
@@ -866,7 +866,7 @@ test/empty_test.dart
 		);
 	});
 
-	it("discovers, runs by name, and matches triple-quoted interpolated test and group names end-to-end", async () => {
+	it("discovers, runs by name, and matches triple-quoted interpolated test and group names end-to-end", async function () {
 		// https://github.com/Dart-Code/Dart-Code/issues/6709
 		defer("Restore empty_test.dart", async () => {
 			writeFileSync(fsPath(helloWorldTestEmptyFile), "");
@@ -928,8 +928,8 @@ hello_world
 
 		// Running individual triple-quoted interpolated tests and groups by name must match and pass.
 		await setConfigForTest("dart", "testInvocationMode", "name");
-		await checkRunSingleTestFromCodeLens(helloWorldTestEmptyFile, `test^('''hello $x'''`, "hello $x");
-		await checkRunSingleTestFromCodeLens(helloWorldTestEmptyFile, `test^('''\n  multiline`, "  multiline $x\n");
+		await checkRunSingleTestFromCodeLens(this, helloWorldTestEmptyFile, `test^('''hello $x'''`, "hello $x");
+		await checkRunSingleTestFromCodeLens(this, helloWorldTestEmptyFile, `test^('''\n  multiline`, "  multiline $x\n");
 
 		const grpOutlineItem = suiteItem.children.get(`GROUP:${fsPath(helloWorldTestEmptyFile)}:grp $x`);
 		assert.ok(grpOutlineItem, "Expected triple-quoted dynamic group item in test tree");
@@ -1441,7 +1441,7 @@ hello_world
 		return lines.join("\n").trim();
 	}
 
-	async function checkRunSingleTestFromCodeLens(fileUri: vs.Uri, search: string, testName: string | undefined, { lineDelta = 0, captureConfigOnly = false }: { lineDelta?: number; captureConfigOnly?: boolean } = {}) {
+	async function checkRunSingleTestFromCodeLens(test: Mocha.Context, fileUri: vs.Uri, search: string, testName: string | undefined, { lineDelta = 0, captureConfigOnly = false }: { lineDelta?: number; captureConfigOnly?: boolean } = {}) {
 		const editor = await openFile(fileUri);
 
 		const fileCodeLens = await getCodeLens(editor.document);
@@ -1454,7 +1454,7 @@ hello_world
 			// If there's no command, skip the test. This happens very infrequently and appears to be a VS Code
 			// race condition. Rather than failing our test runs, skip.
 			// TODO: Remove this if https://github.com/microsoft/vscode/issues/79805 gets a reliable fix.
-			return;
+			test.skip();
 		}
 
 		const runAction = codeLensForTest.find((cl) => cl.command!.title === "Run")!;
