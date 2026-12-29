@@ -4,11 +4,10 @@ import * as path from "path";
 import * as vs from "vscode";
 import { executableNames } from "../../../shared/constants";
 import { fsPath } from "../../../shared/utils/fs";
-import { activate, defer, extApi, flutterHelloWorldExampleFolder, flutterHelloWorldFolder, flutterHelloWorldMainFile, getPackages, openFile, sb } from "../../helpers";
+import { activate, defer, extApi, flutterHelloWorldExampleFolder, flutterHelloWorldFolder, flutterHelloWorldMainFile, openFile, sb } from "../../helpers";
 
 describe("flutter tasks", () => {
-	before("activate", () => activate());
-	before("get packages", () => getPackages());
+	beforeEach("activate", () => activate(null));
 
 	it("flutter.task.genl10n runs in the passed URI's project regardless of the active editor", async () => {
 		const executeTask = sb.stub(vs.tasks, "executeTask").resolves(undefined);
