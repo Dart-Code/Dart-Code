@@ -172,7 +172,6 @@ describe("runCustomGetSDKCommand", () => {
 	// 2. The "DB_TEST_DART_PATH" env variable is the SDK path to print as output
 	const shellExt = isWin ? ".bat" : ".sh";
 	const executable = path.join(fsPath(helloWorldFolder), "scripts", `custom_dart_path${shellExt}`);
-	before(() => fs.chmodSync(executable, "775"));
 
 	beforeEach("activate", async () => {
 		await activate();
@@ -855,8 +854,12 @@ describe("SdkUtils", () => {
 				undefined,
 				undefined,
 			);
-			privateApi.sdkUtils!.hasShownActivationFailure = false;
-			privateApi.sdkUtils!.handleMissingSdks(wc);
+			const sdkUtils = privateApi.sdkUtils;
+			assert.ok(sdkUtils);
+			const origHasShownActivationFailure = sdkUtils.hasShownActivationFailure;
+			defer("restore hasShownActivationFailure", () => sdkUtils.hasShownActivationFailure = origHasShownActivationFailure);
+			sdkUtils.hasShownActivationFailure = false;
+			sdkUtils.handleMissingSdks(wc);
 
 			assert.equal(registeredCommands.size, 5);
 
@@ -912,8 +915,12 @@ describe("SdkUtils", () => {
 				undefined,
 				undefined,
 			);
-			privateApi.sdkUtils!.hasShownActivationFailure = false;
-			privateApi.sdkUtils!.handleMissingSdks(wcFlutterNoDart);
+			const sdkUtils = privateApi.sdkUtils;
+			assert.ok(sdkUtils);
+			const origHasShownActivationFailure = sdkUtils.hasShownActivationFailure;
+			defer("restore hasShownActivationFailure", () => sdkUtils.hasShownActivationFailure = origHasShownActivationFailure);
+			sdkUtils.hasShownActivationFailure = false;
+			sdkUtils.handleMissingSdks(wcFlutterNoDart);
 			timeoutCallbacks.pop()!();
 			assert.ok(showFluttersDartStub.calledOnce);
 
@@ -1480,9 +1487,8 @@ describe("SdkUtils", () => {
 			privateApi.clearCaches();
 			defer("clear caches", () => privateApi.clearCaches());
 
-			const origPath = process.env.PATH;
+			useIsolatedSdkSearch();
 			process.env.PATH = `${snapBinDir}${path.delimiter}${path.join(realFlutterSdk, "bin")}`;
-			defer("restore PATH", () => process.env.PATH = origPath);
 
 			// Configure an invalid workspace-level dart.flutterSdkPath so warnIfBadConfigSdk is triggered once realFlutterSdk is found on PATH.
 			const badFlutterPath = path.join(tempDir, "bad-flutter-sdk");
@@ -1518,9 +1524,7 @@ describe("SdkUtils", () => {
 			privateApi.clearCaches();
 			defer("clear caches", () => privateApi.clearCaches());
 
-			const origPath = process.env.PATH;
-			process.env.PATH = "";
-			defer("restore PATH", () => process.env.PATH = origPath);
+			useIsolatedSdkSearch();
 
 			await setConfigForTest("dart", "flutterSdkPath", flutterSdk);
 			await setConfigForTest("dart", "sdkPath", undefined);
@@ -1799,6 +1803,8 @@ describe("ensureFlutterInitialized", () => {
 
 	it("shows cancellable progress for slow initialization and kills the process when cancelled", async () => {
 		const clock = sb.useFakeTimers({ shouldClearNativeTimers: true, toFake: ["setTimeout", "clearTimeout"] });
+		// Root afterEach runs deferred functions before sb.restore(), so restore fake timers before cleanup runs.
+		defer("restore fake timers", () => clock.restore());
 		const spawn = ChildProcessSpawnStub.flutterHelp({ manual: true });
 		const progressCts = new vs.CancellationTokenSource();
 		defer("dispose progress CTS", () => progressCts.dispose());
