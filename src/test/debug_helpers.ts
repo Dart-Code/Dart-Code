@@ -140,9 +140,16 @@ export async function terminateAndCleanupDebugClient(
 		}
 	} else {
 		try {
-			dc.stop().catch((e) => logger.warn(e));
+			// Bound dc.stop() because disconnectRequest() has no timeout and can hang after termination.
+			await withTimeout(dc.stop(), "Timed out stopping debug client!", 5);
 		} catch (e) {
 			logger.warn(e);
+			// Force-kill the adapter process if disconnectRequest() timed out or failed.
+			try {
+				await dc.stopAdapter();
+			} catch (e2) {
+				logger.warn(e2);
+			}
 		}
 	}
 
@@ -305,19 +312,28 @@ export async function captureTestDebugConfigurationForItems(fileUri: Uri, select
 	return configs[0];
 }
 
-/// Waits for all the provided promises, but throws if the debugger terminates before they complete.
-export function waitAllThrowIfTerminates(dc: DartDebugClient, ...promises: Array<Promise<unknown>>) {
-	let didCompleteSuccessfully = false;
-	return Promise.race([
-		(async () => {
-			await dc.waitForEvent("terminated", "waitAllThrowIfTerminates", 180000);
+/** Waits for all the provided promises, but throws if the debugger terminates before they complete. */
+export function waitAllThrowIfTerminates(dc: DartDebugClient, ...promises: Array<Promise<unknown>>): Promise<void> {
+	return new Promise<void>((resolve, reject) => {
+		let timeout: NodeJS.Timeout | undefined;
+		// Clean up the listener and grace timer so they do not leak when promises settle first.
+		const cleanup = () => {
+			dc.off("terminated", onTerminated);
+			if (timeout) {
+				clearTimeout(timeout);
+				timeout = undefined;
+			}
+		};
+		const onTerminated = () => {
 			// Wait a small amount to allow other awaited tasks to complete.
-			await delay(500);
-			if (!didCompleteSuccessfully)
-				throw Error("Terminated while waiting for other promises!");
-		})(),
-		Promise.all(promises).then(() => didCompleteSuccessfully = true),
-	]);
+			timeout = setTimeout(() => {
+				cleanup();
+				reject(new Error("Terminated while waiting for other promises!"));
+			}, 500);
+		};
+		dc.once("terminated", onTerminated);
+		Promise.all(promises).finally(cleanup).then(() => resolve(), reject);
+	});
 }
 
 export function ensureVariable(variables: DebugProtocol.Variable[], evaluateName: string | undefined, name: string, value: string | { starts?: string, ends?: string }) {
@@ -485,13 +501,18 @@ class DartProcess {
 	private exited = false;
 
 	constructor(public readonly process: SpawnedProcess) {
-		this.vmServiceUri = new Promise((resolve) => {
+		this.vmServiceUri = new Promise((resolve, reject) => {
 			process.stdout.on("data", (data: Buffer | string) => {
 				const match = vmServiceListeningBannerPattern.exec(data.toString());
 				if (match)
 					resolve(match[1]);
 			});
+			// Reject if the process fails or exits before printing the banner instead of hanging indefinitely.
+			process.once("exit", (code, signal) => reject(new Error(`Process exited before printing VM service URI (code=${code}, signal=${signal}).`)));
+			process.once("error", reject);
 		});
+		// Callers such as --write-service-info tests may ignore vmServiceUri, so avoid unhandled rejections.
+		void this.vmServiceUri.catch(() => undefined);
 		this.exitCode = new Promise<number | null>((resolve) => {
 			process.on("exit", (code) => { this.exited = true; resolve(code); });
 		});
@@ -505,12 +526,19 @@ export async function killFlutterTester(): Promise<void> {
 	if (!privateApi)
 		return;
 
+	let foundLingeringProcess = false;
 	await new Promise<void>((resolve) => {
 		const proc = isWin
 			? privateApi.safeToolSpawn(undefined, "taskkill", ["/IM", "flutter_tester.exe", "/F"])
 			: privateApi.safeToolSpawn(undefined, "pkill", ["-f", `[f]lutter_tester.*${escapeRegExp(fs.realpathSync(testProjectsFolder))}`]);
+		// Resolve on spawn error so teardown cannot hang if taskkill/pkill fails to launch.
+		proc.on("error", (error) => {
+			logger.warn(`Failed to terminate lingering flutter_tester processes: ${error?.message}`, LogCategory.CI);
+			resolve();
+		});
 		proc.on("exit", (code: number) => {
 			if (isWin ? code !== 128 : code === 0) {
+				foundLingeringProcess = true;
 				logger.warn(`flutter_tester process(s) remained after test (${currentTestName}). These have been terminated to avoid affecting future tests, ` +
 					`but may indicate something is not cleaning up correctly`, LogCategory.CI);
 			}
@@ -518,7 +546,8 @@ export async function killFlutterTester(): Promise<void> {
 		});
 	});
 
-	if (!isWin) {
+	// Only dump running processes on POSIX when pkill actually terminated lingering flutter_tester processes.
+	if (!isWin && foundLingeringProcess) {
 		await new Promise<void>((resolve) => {
 			const proc2 = privateApi.safeToolSpawn(undefined, "ps", ["-x"]);
 
@@ -526,8 +555,11 @@ export async function killFlutterTester(): Promise<void> {
 			proc2.stdout.on("data", (data: Buffer | string) => logger.info(data.toString()));
 			proc2.stderr.setEncoding("utf8");
 			proc2.stderr.on("data", (data: Buffer | string) => logger.info(data.toString()));
-			proc2.on("error", (error) => logger.info(error?.message));
-			proc2.on("data", (data: Buffer | string) => logger.info(data.toString()));
+			// Resolve on spawn error so teardown cannot hang if ps fails to launch.
+			proc2.on("error", (error) => {
+				logger.info(error?.message);
+				resolve();
+			});
 
 			proc2.on("exit", () => resolve());
 		});
