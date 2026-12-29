@@ -20,17 +20,27 @@ describe("packages tree", () => {
 		const packageNode = ensurePackageTreeNode(topLevel, DART_DEP_PROJECT_NODE_CONTEXT, "hello_world");
 
 		const dependencyGroups = await privateApi.packagesTreeProvider.getChildren(packageNode);
-		const directDependencies = await privateApi.packagesTreeProvider.getChildren(dependencyGroups?.find((node) => node.label === "direct dependencies"));
-		const devDependencies = await privateApi.packagesTreeProvider.getChildren(dependencyGroups?.find((node) => node.label === "dev dependencies"));
-		const transitiveDependencies = await privateApi.packagesTreeProvider.getChildren(dependencyGroups?.find((node) => node.label === "transitive dependencies"));
+		const directDependenciesGroup = dependencyGroups?.find((node) => node.label === "direct dependencies");
+		const devDependenciesGroup = dependencyGroups?.find((node) => node.label === "dev dependencies");
+		const transitiveDependenciesGroup = dependencyGroups?.find((node) => node.label === "transitive dependencies");
+		assert.ok(directDependenciesGroup);
+		assert.ok(devDependenciesGroup);
+		assert.ok(transitiveDependenciesGroup);
+
+		const directDependencies = await privateApi.packagesTreeProvider.getChildren(directDependenciesGroup);
+		const devDependencies = await privateApi.packagesTreeProvider.getChildren(devDependenciesGroup);
+		const transitiveDependencies = await privateApi.packagesTreeProvider.getChildren(transitiveDependenciesGroup);
+		assert.ok(directDependencies && directDependencies.length > 0);
+		assert.ok(devDependencies && devDependencies.length > 0);
+		assert.ok(transitiveDependencies && transitiveDependencies.length > 0);
 
 		ensurePackageTreeNode(directDependencies, DART_DEP_DEPENDENCY_PACKAGE_NODE_CONTEXT, "my_package");
 		ensurePackageTreeNode(devDependencies, DART_DEP_DEV_DEPENDENCY_PACKAGE_NODE_CONTEXT, "test");
 		ensurePackageTreeNode(transitiveDependencies, DART_DEP_TRANSITIVE_DEPENDENCY_PACKAGE_NODE_CONTEXT, "file");
 
-		const transitiveNames = new Set(transitiveDependencies?.map((node) => renderedItemLabel(node)));
+		const transitiveNames = new Set(transitiveDependencies.map((node) => renderedItemLabel(node)));
 		assert.ok(!transitiveNames.has("hello_world"));
-		for (const dep of [...(directDependencies ?? []), ...(devDependencies ?? [])])
+		for (const dep of [...directDependencies, ...devDependencies])
 			assert.ok(!transitiveNames.has(renderedItemLabel(dep)), `Expected ${renderedItemLabel(dep)} not to be in transitive dependencies`);
 	});
 
@@ -58,13 +68,13 @@ describe("packages tree", () => {
 		const topLevel = await privateApi.packagesTreeProvider.getChildren(undefined);
 		const packageNode = ensurePackageTreeNode(topLevel, DART_DEP_PROJECT_NODE_CONTEXT, "hello_world");
 
-		// If "pub deps json" is supported, the packages will be inside a "direct dependencies" node, otherwise
-		// they'll just be inside the packages folder directly.
-		const packagesContainer =
-			(await privateApi.packagesTreeProvider.getChildren(packageNode))!.find((node) => node.label === "direct dependencies");
+		const dependencyGroups = await privateApi.packagesTreeProvider.getChildren(packageNode);
+		const packagesContainer = dependencyGroups?.find((node) => node.label === "direct dependencies");
+		assert.ok(packagesContainer);
 		const packagesNodes = await privateApi.packagesTreeProvider.getChildren(packagesContainer);
+		assert.ok(packagesNodes && packagesNodes.length > 0);
 
-		const self = packagesNodes!.find((node) => node.label === "hello_world");
+		const self = packagesNodes.find((node) => node.label === "hello_world");
 		assert.equal(self, undefined);
 	});
 

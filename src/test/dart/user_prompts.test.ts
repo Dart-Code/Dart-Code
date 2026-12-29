@@ -2,18 +2,25 @@ import { strict as assert } from "assert";
 import * as sinon from "sinon";
 import * as vs from "vscode";
 import { DartCapabilities } from "../../shared/capabilities/dart";
-import { CommandSource, ExtensionRestartReason, alwaysOpenAction, doNotAskAgainAction, flutterExtensionIdentifier, flutterSurveyDataUrl, iUnderstandAction, installFlutterExtensionPromptKey, longRepeatPromptThreshold, moreInfoAction, noAction, noRepeatPromptThreshold, notTodayAction, openAction, sdkDeprecationInformationUrl, skipThisSurveyAction, takeSurveyAction, twoHoursInMs, useRecommendedSettingsPromptKey, wantToTryDevToolsPrompt } from "../../shared/constants";
+import { CommandSource, ExtensionRestartReason, alwaysOpenAction, cursorInstallMcpServer, doNotAskAgainAction, flutterExtensionIdentifier, flutterSurveyDataUrl, iUnderstandAction, installFlutterExtensionPromptKey, longRepeatPromptThreshold, moreInfoAction, noAction, noRepeatPromptThreshold, notTodayAction, openAction, sdkDeprecationInformationUrl, skipThisSurveyAction, takeSurveyAction, twoHoursInMs, useRecommendedSettingsPromptKey, wantToTryDevToolsPrompt } from "../../shared/constants";
 import { Analytics, Logger } from "../../shared/interfaces";
 import { nullLogger } from "../../shared/logging";
 import { waitFor } from "../../shared/utils/promises";
 import { showDevToolsNotificationIfAppropriate, showFlutterSurveyNotificationIfAppropriate, showSdkDeprecationNoticeIfAppropriate } from "../../shared/vscode/user_prompts";
 import * as vsUtils from "../../shared/vscode/utils";
-import { activateWithoutAnalysis, clearAllContext, flutterTestSurveyID, logger, privateApi, sb, waitForResult } from "../helpers";
+import { activateWithoutAnalysis, clearAllContext, defer, flutterTestSurveyID, logger, privateApi, sb, waitForResult } from "../helpers";
+
+/**
+ * Clears all stored extension context state before a test and schedules an awaited reset via `defer()`.
+ */
+async function clearAndDeferContextReset(): Promise<void> {
+	await clearAllContext(privateApi.context);
+	defer("clearExtensionContext", () => clearAllContext(privateApi.context));
+}
 
 describe("DevTools notification", () => {
 	beforeEach("activate", () => activateWithoutAnalysis());
-	beforeEach("clearExtensionContext", () => clearAllContext(privateApi.context));
-	afterEach("clearExtensionContext", () => clearAllContext(privateApi.context));
+	beforeEach("clearExtensionContext", clearAndDeferContextReset);
 
 	it("is shown from a blank slate and updates context values", async () => {
 		const showInformationMessage = sb.stub(vs.window, "showInformationMessage");
@@ -180,8 +187,7 @@ describe("DevTools notification", () => {
 
 describe("Survey notification", () => {
 	beforeEach("activate", () => activateWithoutAnalysis());
-	beforeEach("clearExtensionContext", () => clearAllContext(privateApi.context));
-	afterEach("clearExtensionContext", () => clearAllContext(privateApi.context));
+	beforeEach("clearExtensionContext", clearAndDeferContextReset);
 
 	let fetch: sinon.SinonStub;
 	beforeEach("setUpSurveyJsonMock", () => {
@@ -348,19 +354,33 @@ describe("Survey notification", () => {
 	});
 
 	it("does not show before survey opens", async () => {
+		const showInformationMessage = sb.stub(vs.window, "showInformationMessage").resolves(undefined);
 		assert.equal(await showFlutterSurveyNotificationIfAppropriate(privateApi.context, privateApi.webClient, mockAnalytics, privateApi.workspaceContext, (url) => privateApi.envUtils.openInBrowser(url), immediatelyBeforeSurveyOpensDate, logger), false);
+		assert.equal(showInformationMessage.called, false);
 		assert.equal(surveyShown.called, false);
 	});
 	it("shows after survey opens", async () => {
-		assert.equal(await showFlutterSurveyNotificationIfAppropriate(privateApi.context, privateApi.webClient, mockAnalytics, privateApi.workspaceContext, (url) => privateApi.envUtils.openInBrowser(url), immediatelyAfterSurveyOpensDate, logger), true);
+		const showInformationMessage = sb.stub(vs.window, "showInformationMessage").resolves(undefined);
+		const res = await showFlutterSurveyNotificationIfAppropriate(privateApi.context, privateApi.webClient, mockAnalytics, privateApi.workspaceContext, (url) => privateApi.envUtils.openInBrowser(url), immediatelyAfterSurveyOpensDate, logger);
+		// Let the unawaited showInformationMessage().then(...) callback settle before context teardown.
+		await new Promise((resolve) => setImmediate(resolve));
+		assert.equal(res, true);
+		assert.equal(showInformationMessage.calledOnce, true);
 		assert.equal(surveyShown.calledOnce, true);
 	});
 	it("shows before survey closes", async () => {
-		assert.equal(await showFlutterSurveyNotificationIfAppropriate(privateApi.context, privateApi.webClient, mockAnalytics, privateApi.workspaceContext, (url) => privateApi.envUtils.openInBrowser(url), immediatelyBeforeSurveyClosesDate, logger), true);
+		const showInformationMessage = sb.stub(vs.window, "showInformationMessage").resolves(undefined);
+		const res = await showFlutterSurveyNotificationIfAppropriate(privateApi.context, privateApi.webClient, mockAnalytics, privateApi.workspaceContext, (url) => privateApi.envUtils.openInBrowser(url), immediatelyBeforeSurveyClosesDate, logger);
+		// Let the unawaited showInformationMessage().then(...) callback settle before context teardown.
+		await new Promise((resolve) => setImmediate(resolve));
+		assert.equal(res, true);
+		assert.equal(showInformationMessage.calledOnce, true);
 		assert.equal(surveyShown.calledOnce, true);
 	});
 	it("does not show after survey closes", async () => {
+		const showInformationMessage = sb.stub(vs.window, "showInformationMessage").resolves(undefined);
 		assert.equal(await showFlutterSurveyNotificationIfAppropriate(privateApi.context, privateApi.webClient, mockAnalytics, privateApi.workspaceContext, (url) => privateApi.envUtils.openInBrowser(url), immediatelyAfterSurveyClosesDate, logger), false);
+		assert.equal(showInformationMessage.called, false);
 		assert.equal(surveyShown.called, false);
 	});
 
@@ -453,8 +473,7 @@ describe("SDK deprecation notice", () => {
 	beforeEach("set showWarningMessage stub", () => {
 		showWarningMessage = sb.stub(vs.window, "showWarningMessage").resolves();
 	});
-	beforeEach("clearExtensionContext", () => clearAllContext(privateApi.context));
-	afterEach("clearExtensionContext", () => clearAllContext(privateApi.context));
+	beforeEach("clearExtensionContext", clearAndDeferContextReset);
 
 
 	function configure(options: {
@@ -642,8 +661,7 @@ describe("Startup user prompts", () => {
 	let showInformationMessage: sinon.SinonStub;
 
 	beforeEach("activate", () => activateWithoutAnalysis());
-	beforeEach("clearExtensionContext", () => clearAllContext(privateApi.context));
-	afterEach("clearExtensionContext", () => clearAllContext(privateApi.context));
+	beforeEach("clearExtensionContext", clearAndDeferContextReset);
 	beforeEach("set up stubs", () => {
 		showInformationMessage = sb.stub(vs.window, "showInformationMessage").resolves(noAction);
 		privateApi.context.profileState.setHasPrompted(installFlutterExtensionPromptKey, true);
@@ -659,8 +677,11 @@ describe("Startup user prompts", () => {
 	it("prompts for recommended settings with Dart when Flutter is not used", async () => {
 		const getConfiguration = sb.stub(vs.workspace, "getConfiguration").callThrough();
 		getConfiguration.withArgs("", null).returns({ inspect: () => undefined } as unknown as vs.WorkspaceConfiguration);
+		const setHasPromptedSpy = sb.spy(privateApi.context.profileState, "setHasPrompted");
 
 		await privateApi.showUserPrompts();
+
+		await waitForResult(() => setHasPromptedSpy.calledWithExactly(useRecommendedSettingsPromptKey, true), "Expected recommended settings prompt to settle");
 
 		assert.equal(showInformationMessage.calledOnce, true);
 		assert.equal(showInformationMessage.firstCall.args[0], "Would you like to use recommended VS Code settings for Dart?");
@@ -670,8 +691,11 @@ describe("Startup user prompts", () => {
 		sb.stub(privateApi.workspaceContext, "hasAnyFlutterProjects").value(true);
 		const getConfiguration = sb.stub(vs.workspace, "getConfiguration").callThrough();
 		getConfiguration.withArgs("", null).returns({ inspect: () => undefined } as unknown as vs.WorkspaceConfiguration);
+		const setHasPromptedSpy = sb.spy(privateApi.context.profileState, "setHasPrompted");
 
 		await privateApi.showUserPrompts();
+
+		await waitForResult(() => setHasPromptedSpy.calledWithExactly(useRecommendedSettingsPromptKey, true), "Expected recommended settings prompt to settle");
 
 		assert.equal(showInformationMessage.calledOnce, true);
 		assert.equal(showInformationMessage.firstCall.args[0], "Would you like to use recommended VS Code settings for Dart & Flutter?");
@@ -680,8 +704,11 @@ describe("Startup user prompts", () => {
 	it("prompts to install Dart MCP server in Cursor when Flutter is not used", async () => {
 		privateApi.context.profileState.setHasPrompted(useRecommendedSettingsPromptKey, true);
 		sb.stub(vs.env, "appName").value("Cursor");
+		const setHasPromptedSpy = sb.spy(privateApi.context.globalState, "setHasPrompted");
 
 		await privateApi.showUserPrompts();
+
+		await waitForResult(() => setHasPromptedSpy.calledWithExactly(cursorInstallMcpServer, true), "Expected Cursor MCP prompt to settle");
 
 		assert.equal(showInformationMessage.calledOnce, true);
 		assert.equal(showInformationMessage.firstCall.args[0], "Would you like to install the Dart MCP server?");
@@ -691,8 +718,11 @@ describe("Startup user prompts", () => {
 		privateApi.context.profileState.setHasPrompted(useRecommendedSettingsPromptKey, true);
 		sb.stub(privateApi.workspaceContext, "hasAnyFlutterProjects").value(true);
 		sb.stub(vs.env, "appName").value("Cursor");
+		const setHasPromptedSpy = sb.spy(privateApi.context.globalState, "setHasPrompted");
 
 		await privateApi.showUserPrompts();
+
+		await waitForResult(() => setHasPromptedSpy.calledWithExactly(cursorInstallMcpServer, true), "Expected Cursor MCP prompt to settle");
 
 		assert.equal(showInformationMessage.calledOnce, true);
 		assert.equal(showInformationMessage.firstCall.args[0], "Would you like to install the Dart and Flutter MCP server?");

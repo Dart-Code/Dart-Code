@@ -18,10 +18,13 @@ describe("packages tree", () => {
 		const topLevel = await privateApi.packagesTreeProvider.getChildren(undefined);
 		const helloWorld = ensurePackageTreeNode(topLevel, DART_DEP_PROJECT_NODE_CONTEXT, "hello_world");
 
-		const packagesContainer = (await privateApi.packagesTreeProvider.getChildren(helloWorld))!.find((node) => node.label === "direct dependencies");
+		const dependencyGroups = await privateApi.packagesTreeProvider.getChildren(helloWorld);
+		const packagesContainer = dependencyGroups?.find((node) => node.label === "direct dependencies");
+		assert.ok(packagesContainer);
 		const packagesNodes = await privateApi.packagesTreeProvider.getChildren(packagesContainer);
+		assert.ok(packagesNodes && packagesNodes.length > 0);
 
-		const self = packagesNodes!.find((node) => node.label === "hello_world");
+		const self = packagesNodes.find((node) => node.label === "hello_world");
 		assert.equal(self, undefined);
 	});
 
