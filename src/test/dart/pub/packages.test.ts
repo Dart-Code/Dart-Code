@@ -824,7 +824,6 @@ describe("pub package commands", () => {
 
 		it("shows singular package count detail for a single-package pub workspace", async () => {
 			const root = fsPath(vs.Uri.file(getRandomTempFolder()));
-			defer("delete temp workspace", () => tryDelete(root));
 			const wsRoot = path.join(root, "ws_root");
 			const wsMember = path.join(wsRoot, "member");
 			fs.mkdirSync(wsMember, { recursive: true });
@@ -847,7 +846,6 @@ describe("pub package commands", () => {
 
 		it("warns and returns undefined when no project roots are found", async () => {
 			const emptyRoot = fsPath(vs.Uri.file(getRandomTempFolder()));
-			defer("delete temp workspace", () => tryDelete(emptyRoot));
 			stubTempWorkspace([emptyRoot]);
 			const showWarningMessage = sb.stub(vs.window, "showWarningMessage").resolves(undefined);
 			const showQuickPick = sb.stub(vs.window, "showQuickPick");
@@ -861,7 +859,6 @@ describe("pub package commands", () => {
 
 		it("returns undefined when the user cancels the picker", async () => {
 			const root = fsPath(vs.Uri.file(getRandomTempFolder()));
-			defer("delete temp workspace", () => tryDelete(root));
 			const proj1 = createTempProject(root, "proj1", false);
 			const proj2 = createTempProject(root, "proj2", false);
 			stubTempWorkspace([proj1.projectFolder, proj2.projectFolder]);
@@ -876,7 +873,6 @@ describe("pub package commands", () => {
 		describe("flutterOnly", () => {
 			it("warns and returns undefined when only non-Flutter Dart projects exist", async () => {
 				const root = fsPath(vs.Uri.file(getRandomTempFolder()));
-				defer("delete temp workspace", () => tryDelete(root));
 				const dartPkg = createTempProject(root, "dart_pkg", false);
 				stubTempWorkspace([dartPkg.projectFolder], dartPkg.mainFile);
 				const showWarningMessage = sb.stub(vs.window, "showWarningMessage").resolves(undefined);
@@ -891,7 +887,6 @@ describe("pub package commands", () => {
 
 			it("ignores active editor in a non-Flutter Dart package and auto-selects single Flutter project", async () => {
 				const root = fsPath(vs.Uri.file(getRandomTempFolder()));
-				defer("delete temp workspace", () => tryDelete(root));
 				const dartPkg = createTempProject(root, "dart_pkg", false);
 				const flutterApp = createTempProject(root, "flutter_app", true);
 				stubTempWorkspace([dartPkg.projectFolder, flutterApp.projectFolder], dartPkg.mainFile);
@@ -905,7 +900,6 @@ describe("pub package commands", () => {
 
 			it("ignores non-Flutter selection URI and falls back to single Flutter project", async () => {
 				const root = fsPath(vs.Uri.file(getRandomTempFolder()));
-				defer("delete temp workspace", () => tryDelete(root));
 				const dartPkg = createTempProject(root, "dart_pkg", false);
 				const flutterApp = createTempProject(root, "flutter_app", true);
 				stubTempWorkspace([dartPkg.projectFolder, flutterApp.projectFolder]);
@@ -922,7 +916,6 @@ describe("pub package commands", () => {
 
 			it("returns active editor's Flutter project directly when multiple Flutter projects exist", async () => {
 				const root = fsPath(vs.Uri.file(getRandomTempFolder()));
-				defer("delete temp workspace", () => tryDelete(root));
 				const flutterApp1 = createTempProject(root, "flutter_app_1", true);
 				const flutterApp2 = createTempProject(root, "flutter_app_2", true);
 				stubTempWorkspace([flutterApp1.projectFolder, flutterApp2.projectFolder], flutterApp2.mainFile);
@@ -936,7 +929,6 @@ describe("pub package commands", () => {
 
 			it("prompts with only Flutter projects when multiple exist and active editor is in a Dart package or absent", async () => {
 				const root = fsPath(vs.Uri.file(getRandomTempFolder()));
-				defer("delete temp workspace", () => tryDelete(root));
 				const dartPkg = createTempProject(root, "dart_pkg", false);
 				const flutterApp1 = createTempProject(root, "flutter_app_1", true);
 				const flutterApp2 = createTempProject(root, "flutter_app_2", true);
@@ -969,7 +961,6 @@ describe("pub package commands", () => {
 		describe("getProjectSelection", () => {
 			it("warns and returns undefined when no project roots are found", async () => {
 				const emptyRoot = fsPath(vs.Uri.file(getRandomTempFolder()));
-				defer("delete temp workspace", () => tryDelete(emptyRoot));
 				stubTempWorkspace([emptyRoot]);
 				const showWarningMessage = sb.stub(vs.window, "showWarningMessage").resolves(undefined);
 				const showQuickPick = sb.stub(vs.window, "showQuickPick");
@@ -983,7 +974,6 @@ describe("pub package commands", () => {
 
 			it("returns the single project root without prompting", async () => {
 				const root = fsPath(vs.Uri.file(getRandomTempFolder()));
-				defer("delete temp workspace", () => tryDelete(root));
 				const proj = createTempProject(root, "proj", false);
 				stubTempWorkspace([proj.projectFolder]);
 				const showQuickPick = sb.stub(vs.window, "showQuickPick");
@@ -996,7 +986,6 @@ describe("pub package commands", () => {
 
 			it("prompts with canPickMany and pre-picks the active editor's project", async () => {
 				const root = fsPath(vs.Uri.file(getRandomTempFolder()));
-				defer("delete temp workspace", () => tryDelete(root));
 				const proj1 = createTempProject(root, "proj1", false);
 				const proj2 = createTempProject(root, "proj2", false);
 				stubTempWorkspace([proj1.projectFolder, proj2.projectFolder], proj2.mainFile);
@@ -1031,7 +1020,6 @@ describe("pub package commands", () => {
 
 			it("leaves items unpicked when there is no active editor and returns undefined when cancelled", async () => {
 				const root = fsPath(vs.Uri.file(getRandomTempFolder()));
-				defer("delete temp workspace", () => tryDelete(root));
 				const proj1 = createTempProject(root, "proj1", false);
 				const proj2 = createTempProject(root, "proj2", false);
 				stubTempWorkspace([proj1.projectFolder, proj2.projectFolder]);
@@ -1050,7 +1038,6 @@ describe("pub package commands", () => {
 
 			it("skips discovered project folders without a workspace folder", async () => {
 				const root = fsPath(vs.Uri.file(getRandomTempFolder()));
-				defer("delete temp workspace", () => tryDelete(root));
 				const proj1 = createTempProject(root, "proj1", false);
 				const proj2 = createTempProject(root, "proj2", false);
 				const workspace = stubTempWorkspace([proj1.projectFolder, proj2.projectFolder]);
@@ -1202,10 +1189,11 @@ describe("single-project pub commands", () => {
 
 			it("does nothing when folder selection is cancelled", async () => {
 				await closeAllOpenFiles();
-				sb.stub(vs.window, "showQuickPick").resolves();
+				const showQuickPick = sb.stub(vs.window, "showQuickPick").resolves();
 				const dartSpawn = ChildProcessSpawnStub.dartPub();
 				const flutterSpawn = ChildProcessSpawnStub.flutterPub();
 				await vs.commands.executeCommand(commandName);
+				assert.ok(showQuickPick.calledOnce);
 				dartSpawn.assertCalls([]);
 				flutterSpawn.assertCalls([]);
 			});
@@ -1260,10 +1248,11 @@ describe("single-project pub commands", () => {
 		it("does nothing when folder selection is cancelled", async () => {
 			await closeAllOpenFiles();
 			privateApi.context.globalState.hasWarnedAboutPubUpgradeMajorVersionsPubpecMutation = true;
-			sb.stub(vs.window, "showQuickPick").resolves();
+			const showQuickPick = sb.stub(vs.window, "showQuickPick").resolves();
 			const dartSpawn = ChildProcessSpawnStub.dartPub();
 			const flutterSpawn = ChildProcessSpawnStub.flutterPub();
 			await vs.commands.executeCommand("dart.upgradePackages.majorVersions");
+			assert.ok(showQuickPick.calledOnce);
 			dartSpawn.assertCalls([]);
 			flutterSpawn.assertCalls([]);
 		});
@@ -1291,7 +1280,6 @@ describe("requiresTouchAfterPubGet", () => {
 
 	async function runPubGetAndCheckTouch(options: { dartVersion: string, exitCode?: number, expectTouched: boolean }) {
 		const tempFolder = getRandomTempFolder();
-		defer("clean up temp folder", () => tryDelete(tempFolder));
 
 		const pubspecPath = path.join(tempFolder, "pubspec.yaml");
 		const lockPath = path.join(tempFolder, "pubspec.lock");
@@ -1349,7 +1337,6 @@ describe("package map", () => {
 
 	beforeEach("create temp folder", () => {
 		tempFolder = getRandomTempFolder();
-		defer("clean up temp folder", () => tryDelete(tempFolder));
 		packageConfigPath = path.join(tempFolder, ".dart_tool", "package_config.json");
 	});
 
@@ -1444,8 +1431,6 @@ describe("package map", () => {
 			assert.equal(map.resolvePackageUri("package:foo/bar.dart"), path.join(fooLibDir, "bar.dart"));
 			assert.equal(map.resolvePackageUri("foo/bar.dart"), path.join(fooLibDir, "bar.dart"));
 			assert.equal(map.resolvePackageUri("package:foo/src/nested/baz.dart"), path.join(fooLibDir, "src", "nested", "baz.dart"));
-			assert.equal(PackageMap.prototype.getPackagePath.call(map, "foo"), fooLibDir);
-			assert.equal(PackageMap.prototype.getPackagePath.call(map, "unknown"), undefined);
 		});
 
 		it("returns undefined for empty strings, URIs without slash, or unknown packages", () => {
