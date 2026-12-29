@@ -1,3 +1,4 @@
+import { DebugProtocol } from "@vscode/debugprotocol";
 import { strict as assert } from "assert";
 import * as path from "path";
 import * as vs from "vscode";
@@ -87,6 +88,7 @@ describe("web debugger", () => {
 		const config = await startDebugger(dc, webHelloWorldIndexFile);
 		await waitAllThrowIfTerminates(dc,
 			dc.configurationSequence(),
+			dc.flutterAppStarted(),
 			dc.launch(config),
 		);
 
@@ -105,6 +107,7 @@ describe("web debugger", () => {
 		config.noDebug = true;
 		await waitAllThrowIfTerminates(dc,
 			dc.configurationSequence(),
+			dc.flutterAppStarted(),
 			dc.launch(config),
 		);
 
@@ -150,14 +153,11 @@ describe("web debugger", () => {
 	});
 
 	shared.it("hot restarts successfully", async () => {
-		// If we restart too fast, things fail :-/
-		await delay(500);
-
 		await waitAllThrowIfTerminates(dc,
 			dc.assertOutputContains("stdout", "Restarted app"),
 			// Wait for restarted main() to complete so it cannot hit breakpoints set by a subsequent shared test.
 			dc.assertOutputContains("stdout", "TString: String"),
-			dc.customRequest("hotRestart"),
+			dc.startReload(),
 		);
 	});
 
@@ -293,6 +293,11 @@ describe("web debugger", () => {
 			this.skip();
 
 		await openFile(webHelloWorldMainFile);
+		let didStop = false;
+		dc.on("stopped", (e: DebugProtocol.StoppedEvent) => {
+			if (e.body?.reason !== "entry")
+				didStop = true;
+		});
 		await waitAllThrowIfTerminates(dc,
 			watchPromise("logs_expected_text->setBreakpointsRequest", dc.setBreakpointsRequest({
 				breakpoints: [{
@@ -303,8 +308,12 @@ describe("web debugger", () => {
 				}],
 				source: { path: fsPath(webHelloWorldMainFile) },
 			})).then(() => watchPromise("logs_expected_text->startReload", dc.startReload())),
-			watchPromise("logs_expected_text->assertOutputContainsYear", dc.assertOutputContains("stdout", `The {year} is ${(new Date()).getFullYear()}\n`)),
+			watchPromise("logs_expected_text->assertRestarted", dc.assertOutputContains("stdout", "Restarted app")),
+			watchPromise("logs_expected_text->assertOutputContainsYear", dc.assertOutputContains("stdout", `The {year} is ${(new Date()).getFullYear()}\n`))
+				// Wait briefly after the log output so a late stopped event is still caught.
+				.then(() => delay(500)),
 		);
+		assert.equal(didStop, false, "Expected logpoint not to stop execution");
 	});
 
 	// Skipped due to https://github.com/dart-lang/webdev/issues/837.
