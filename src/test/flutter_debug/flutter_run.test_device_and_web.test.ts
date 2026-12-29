@@ -3,6 +3,7 @@ import { strict as assert } from "assert";
 import * as path from "path";
 import * as vs from "vscode";
 import { DebuggerType, VmService, VmServiceExtension } from "../../shared/enums";
+import { withTimeout } from "../../shared/utils";
 import { fsPath } from "../../shared/utils/fs";
 import { DartDebugClient } from "../dart_debug_client";
 import { createDebugClient, ensureFrameCategories, ensureMapEntries, ensureNoVariable, ensureVariable, ensureVariableEvaluateName, ensureVariableWithIndex, flutterTestDeviceId, flutterTestDeviceIsWeb, isExternalPackage, isLocalPackage, isSdkFrame, isUserCode, killFlutterTester, startDebugger, waitAllThrowIfTerminates, waitForFlutterTestDevice } from "../debug_helpers";
@@ -76,14 +77,15 @@ describe(`flutter run debugger (launch on ${flutterTestDeviceId})`, () => {
 				// verified: false,
 			}),
 			dc.flutterAppStarted()
-				// These waitForResults also ensure the app has started (and therefore passed
+				// This waitForResult also ensures the app has started (and therefore passed
 				// the breakpoint location) before we check that we didn't stop.
 				.then(() => waitForResult(() => privateApi.debugCommands.vmServices.serviceIsRegistered(VmService.HotReload) === expectHotReload, "Hot reload registered"))
+				// Keep running for a short period to ensure we didn't stop unexpectedly
+				// and that debug-only service extensions do not register later.
+				.then(() => delay(1000))
 				.then(() => waitForResult(() => privateApi.debugCommands.vmServices.serviceExtensionIsLoaded(VmServiceExtension.DebugPaint) === expectOtherServices, "Debug paint loaded"))
 				.then(() => waitForResult(() => privateApi.debugCommands.vmServices.serviceExtensionIsLoaded(VmServiceExtension.DebugBanner) === expectOtherServices, "Debug banner loaded"))
 				.then(() => waitForResult(() => privateApi.debugCommands.vmServices.serviceExtensionIsLoaded(VmServiceExtension.InspectorSelectMode) === expectOtherServices, "Inspector select mode loaded"))
-				// Keep running for a short period to ensure we didn't stop unexpectedly.
-				.then(() => delay(1000))
 				.then(() => dc.terminateRequest()),
 		);
 
@@ -149,13 +151,14 @@ describe(`flutter run debugger (launch on ${flutterTestDeviceId})`, () => {
 		await delay(2000);
 
 		// Send a disconnect request and ensure it happens within 5 seconds.
-		await Promise.race([
+		await withTimeout(
 			Promise.all([
 				dc.waitForEvent("terminated"),
 				dc.terminateRequest(),
 			]),
-			new Promise((resolve, reject) => setTimeout(() => reject(new Error("Did not complete terminateRequest within 5s")), 5000)),
-		]);
+			"Did not complete terminateRequest",
+			5,
+		);
 	});
 
 	const numReloads = 1;
