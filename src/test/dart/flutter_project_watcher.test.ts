@@ -4,7 +4,7 @@ import * as path from "path";
 import * as vs from "vscode";
 import { ExtensionRestartReason } from "../../shared/constants";
 import { fsPath, isWithinPath } from "../../shared/utils/fs";
-import { activateWithoutAnalysis, defer, getRandomTempFolder, privateApi, sb, tryDelete, waitForResult } from "../helpers";
+import { activateWithoutAnalysis, defer, getRandomTempFolder, privateApi, sb, waitForResult } from "../helpers";
 
 const flutterPubspec = "name: sample_flutter\ndependencies:\n  flutter:\n    sdk: flutter\n";
 const dartPubspec = "name: sample_dart\ndependencies:\n  path: ^1.8.0\n";
@@ -15,7 +15,6 @@ describe("FlutterProjectWatcher", () => {
 
 	function createHarness() {
 		const tempWorkspaceDir = getRandomTempFolder();
-		defer("Delete temp workspace folder", () => tryDelete(tempWorkspaceDir));
 		const tempWorkspaceUri = vs.Uri.file(tempWorkspaceDir);
 		const tempWorkspacePath = fsPath(tempWorkspaceUri);
 

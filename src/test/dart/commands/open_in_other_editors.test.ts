@@ -4,7 +4,7 @@ import * as path from "path";
 import * as vs from "vscode";
 import { androidStudioPaths, flutterPath, isMac, isWin } from "../../../shared/constants";
 import { fsPath } from "../../../shared/utils/fs";
-import { activate, defer, fixPath, getRandomTempFolder, privateApi, sb, tryDelete } from "../../helpers";
+import { activate, fixPath, getRandomTempFolder, privateApi, sb } from "../../helpers";
 import { ChildProcessSpawnStub } from "../../mocks/child_process_spawn_stub";
 
 // External editor binaries are deliberately stubbed; tests verify their actual invocation.
@@ -12,9 +12,7 @@ describe("OpenInOtherEditorCommands", () => {
 	before("activate", () => activate());
 
 	function makeTempDir(): string {
-		const dir = getRandomTempFolder();
-		defer("Remove editor test directory", () => tryDelete(dir));
-		return dir;
+		return getRandomTempFolder();
 	}
 
 	function makeAndroidStudioDir(...executablePaths: string[]): string {
