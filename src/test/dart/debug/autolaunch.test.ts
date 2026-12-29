@@ -12,7 +12,7 @@ import { fsPath } from "../../../shared/utils/fs";
 import { waitFor } from "../../../shared/utils/promises";
 import { AutoLaunch } from "../../../shared/vscode/autolaunch";
 import { FlutterDeviceManager } from "../../../shared/vscode/device_manager";
-import { defer, delay, getRandomTempFolder, helloWorldMainFile, logger, sb, tryDelete } from "../../helpers";
+import { defer, delay, getRandomTempFolder, helloWorldMainFile, logger, sb, tryDelete, waitForResult } from "../../helpers";
 
 /// Use a unique named config folder so we don't trigger the built-in AutoLaunch for the main extension that's running.
 const testDartCodeConfigFolder = ".test_dart_code";
@@ -45,9 +45,12 @@ describe("debug autolaunch", () => {
 		const groupName = alreadyExists ? "with existing file" : "with file created later";
 		describe(groupName, () => {
 
-			for (const overridePath of [testDartCodeConfigFolder, getRandomTargetFolder()]) {
-				const testName = `with config path set to "${overridePath}"`;
+			for (const useCustomAbsolutePath of [false, true]) {
+				const testName = useCustomAbsolutePath
+					? "with config path set to an absolute path"
+					: `with config path set to "${testDartCodeConfigFolder}"`;
 				it(testName, async () => {
+					const overridePath = useCustomAbsolutePath ? getRandomTargetFolder() : testDartCodeConfigFolder;
 					const { wf, baseUri, filePath, startDebugSession } = createTestEnvironment(overridePath);
 					const expectedWorkspaceFolder = baseUri || isWin ? wf : undefined;
 					const launchConfig = createLaunchConfig(`${groupName} ${testName}`);
@@ -181,17 +184,21 @@ describe("debug autolaunch", () => {
 			const vmServiceUri = `ws://localhost:${serverPort}`;
 			const timeout = 500;
 			const launchConfig = createLaunchConfig("VM Service Timeout Test", vmServiceUri, timeout);
+			const warnSpy = sb.spy(logger, "warn");
 
 			await triggerAutoLaunch(filePath, launchConfig);
 			// Don't start the mock server - VM Service should timeout.
 
-			await delay(timeout + 100); // Wait long enough for the timeout.
-			assert.ok(!startDebugSession.called);
+			await waitForResult(
+				() => warnSpy.getCalls().some((call) => String(call.args[0]).includes(`Failed to autolaunch because VM Service at ${vmServiceUri} was not accessible within ${timeout}ms`)),
+				"Expected VM Service timeout warning to be logged",
+			);
+			assert.equal(startDebugSession.called, false);
 		});
 
 		it("should start debugging immediately if waitForVmServiceMs is provided but vmServiceUri is not", async () => {
 			const { wf, filePath, startDebugSession } = createTestEnvironment();
-			const launchConfig = createLaunchConfig("No VM Service Test", undefined);
+			const launchConfig = createLaunchConfig("No VM Service Test", undefined, 5000);
 
 			await triggerAutoLaunch(filePath, launchConfig);
 
