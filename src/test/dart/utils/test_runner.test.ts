@@ -30,7 +30,7 @@ describe("getTestSuites", () => {
 	let visibleFsFile: string;
 
 	before(() => {
-		tempDir = getRandomTempFolder();
+		tempDir = getRandomTempFolder({ deferDelete: false });
 
 		hiddenTestsRoot = path.join(tempDir, ".hidden", "tests");
 		fs.mkdirSync(path.join(hiddenTestsRoot, "sub"), { recursive: true });

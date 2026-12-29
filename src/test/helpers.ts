@@ -1285,21 +1285,28 @@ export function delay(milliseconds: number): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
 
-export function getRandomTempFolder(): string {
-	const r = Math.floor(Math.random() * 100000);
+/**
+ * Creates a unique temporary folder under `os.tmpdir()/dart-code-tests`.
+ *
+ * Deletion is deferred automatically by default (for the current test via
+ * `defer()`, or until the end of the test run via `deferForTestRun()` when
+ * called outside a test such as at module scope or in `before()`). Pass
+ * `{ deferDelete: false }` when the caller manages cleanup itself.
+ */
+export function getRandomTempFolder(options?: { deferDelete?: boolean }): string {
 	const base = path.join(os.tmpdir(), "dart-code-tests");
-	if (!fs.existsSync(base))
-		fs.mkdirSync(base);
-	const tmpPath = path.join(base, r.toString());
-	if (!fs.existsSync(tmpPath))
-		fs.mkdirSync(tmpPath);
+	fs.mkdirSync(base, { recursive: true });
+	const tmpPath = fs.mkdtempSync(path.join(base, "temp-"));
+	if (options?.deferDelete ?? true) {
+		const deferFn = fileSafeCurrentTestName === "unknown" ? deferForTestRun : defer;
+		deferFn(`Delete temp folder ${tmpPath}`, () => tryDelete(tmpPath));
+	}
 	return tmpPath;
 }
 
 export function createTempPubPackage(packageName: string, folderName = "temp_package"): string {
 	const tempFolder = getRandomTempFolder();
 	const packageFolder = path.join(tempFolder, folderName);
-	defer(`delete temp package in ${tempFolder}`, () => tryDelete(tempFolder));
 
 	fs.mkdirSync(packageFolder, { recursive: true });
 	fs.writeFileSync(path.join(packageFolder, "pubspec.yaml"), `name: ${packageName}\n`);

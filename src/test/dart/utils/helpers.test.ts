@@ -622,3 +622,29 @@ describe("getPackages", () => {
 		assert.equal(fsPath(getPackagesCommand.secondCall.args[1] as vs.Uri), fsPath(uriB));
 	});
 });
+
+describe("getRandomTempFolder", () => {
+	it("creates unique folders and defers deletion by default", () => {
+		const tempFolder1 = getRandomTempFolder();
+		const tempFolder2 = getRandomTempFolder();
+		deferUntilLast("verify temp folders were deleted", () => {
+			assert.equal(fs.existsSync(tempFolder1), false);
+			assert.equal(fs.existsSync(tempFolder2), false);
+		});
+
+		assert.notEqual(tempFolder1, tempFolder2);
+		assert.equal(fs.existsSync(tempFolder1), true);
+		assert.equal(fs.existsSync(tempFolder2), true);
+	});
+
+	it("does not defer deletion when deferDelete is false", () => {
+		const tempFolder = getRandomTempFolder({ deferDelete: false });
+		deferUntilLast("verify temp folder still exists and clean up", () => {
+			const exists = fs.existsSync(tempFolder);
+			tryDelete(tempFolder);
+			assert.equal(exists, true);
+		});
+
+		assert.equal(fs.existsSync(tempFolder), true);
+	});
+});
