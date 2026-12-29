@@ -53,9 +53,7 @@ export abstract class PackageMap {
 
 	abstract get packages(): Record<string, string>;
 
-	public getPackagePath(name: string): string | undefined {
-		return this.packages[name];
-	}
+	public abstract getPackagePath(name: string): string | undefined;
 
 	public get flutterRootPath(): string | undefined {
 		return undefined;
