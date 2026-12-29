@@ -16,7 +16,7 @@ export function runDebuggerTypeTests(tests: Array<{ program: string; cwd?: strin
 			const isSpecialTestOutsideTest = program.endsWith("*");
 			program = program.endsWith("*") ? program.substring(0, program.length - 1) : program;
 
-			let absoluteCwd = cwd && !path.isAbsolute(cwd)
+			const absoluteCwd = cwd && !path.isAbsolute(cwd)
 				? path.normalize(path.join(fsPath(defaultFolder), cwd))
 				: cwd;
 			const absolutePath = path.normalize(path.join(absoluteCwd ?? fsPath(defaultFolder), program));
@@ -39,10 +39,10 @@ export function runDebuggerTypeTests(tests: Array<{ program: string; cwd?: strin
 				assert.equal(DebuggerType[resolvedConfig.debuggerType], DebuggerType[expectedDebuggerType]);
 			});
 			if (!absoluteCwd) {
-				absoluteCwd = fsPath(defaultFolder);
-				it(`absolute: ${absolutePath} (cwd: ${absoluteCwd})`, async () => {
+				const defaultAbsoluteCwd = fsPath(defaultFolder);
+				it(`absolute: ${absolutePath} (cwd: ${defaultAbsoluteCwd})`, async () => {
 					const resolvedConfig = await getResolvedDebugConfiguration({
-						cwd: absoluteCwd,
+						cwd: defaultAbsoluteCwd,
 						debuggerType,
 						program: absolutePath,
 						suppressPrompts: true,

@@ -34,13 +34,13 @@ describe(`flutter debugger type`, () => {
 });
 
 
-export function runDebuggerTypeTests(tests: Array<{ program: string; cwd?: string | undefined; debugger: DebuggerType; }>, defaultFolder: Uri): void {
+function runDebuggerTypeTests(tests: Array<{ program: string; cwd?: string | undefined; debugger: DebuggerType; }>, defaultFolder: Uri): void {
 	for (const test of tests) {
 		const program = test.program;
 		const { cwd, debugger: expectedDebuggerType } = test;
 
 		describe(program, () => {
-			let absoluteCwd = cwd && !path.isAbsolute(cwd)
+			const absoluteCwd = cwd && !path.isAbsolute(cwd)
 				? path.normalize(path.join(fsPath(defaultFolder), cwd))
 				: cwd;
 
@@ -54,10 +54,10 @@ export function runDebuggerTypeTests(tests: Array<{ program: string; cwd?: strin
 				assert.equal(DebuggerType[resolvedConfig.debuggerType], DebuggerType[expectedDebuggerType]);
 			});
 			if (!absoluteCwd) {
-				absoluteCwd = fsPath(defaultFolder);
-				it(`${program} (cwd: ${absoluteCwd})`, async () => {
+				const defaultAbsoluteCwd = fsPath(defaultFolder);
+				it(`${program} (cwd: ${defaultAbsoluteCwd})`, async () => {
 					const resolvedConfig = await getResolvedDebugConfiguration({
-						cwd: absoluteCwd,
+						cwd: defaultAbsoluteCwd,
 						deviceId: flutterTestDeviceId,
 						program,
 						suppressPrompts: true,
