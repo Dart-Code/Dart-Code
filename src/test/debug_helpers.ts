@@ -500,38 +500,32 @@ class DartProcess {
 
 	constructor(public readonly process: SpawnedProcess) {
 		this.vmServiceUri = new Promise((resolve, reject) => {
-			let settled = false;
 			let stdoutBuffer = "";
-			const matchBanner = (text: string) => {
-				const match = !settled && vmServiceListeningBannerPattern.exec(text);
-				if (match) {
-					settled = true;
-					resolve(match[1]);
+			const onData = (data: Buffer | string) => {
+				stdoutBuffer += data.toString();
+				const lines = stdoutBuffer.split("\n");
+				stdoutBuffer = lines.pop() ?? "";
+				for (const line of lines) {
+					const match = vmServiceListeningBannerPattern.exec(line);
+					if (match) {
+						process.stdout.off("data", onData);
+						resolve(match[1]);
+						return;
+					}
 				}
 			};
-			process.stdout.on("data", (data: Buffer | string) => {
-				if (settled)
-					return;
-				stdoutBuffer += data.toString();
-				const newlineIndex = stdoutBuffer.lastIndexOf("\n");
-				if (newlineIndex !== -1) {
-					// Wait for a newline so a banner split across chunks isn't matched truncated.
-					matchBanner(stdoutBuffer.slice(0, newlineIndex));
-					stdoutBuffer = settled ? "" : stdoutBuffer.slice(newlineIndex + 1);
-				}
-			});
-			process.on("exit", (code, signal) => {
-				matchBanner(stdoutBuffer);
-				if (!settled) {
-					settled = true;
+			process.stdout.on("data", onData);
+			process.once("exit", (code, signal) => {
+				process.stdout.off("data", onData);
+				const match = vmServiceListeningBannerPattern.exec(stdoutBuffer);
+				if (match)
+					resolve(match[1]);
+				else
 					reject(new Error(`Process exited before printing VM service URI (code=${code}, signal=${signal}).`));
-				}
 			});
-			process.on("error", (error) => {
-				if (!settled) {
-					settled = true;
-					reject(error);
-				}
+			process.once("error", (error) => {
+				process.stdout.off("data", onData);
+				reject(error);
 			});
 		});
 		// Callers such as --write-service-info tests may ignore vmServiceUri, so avoid unhandled rejections.
