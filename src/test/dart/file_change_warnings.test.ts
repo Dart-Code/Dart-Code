@@ -2,7 +2,7 @@ import { strict as assert } from "assert";
 import * as path from "path";
 import * as vs from "vscode";
 import { modifyingFilesOutsideWorkspaceInfoUrl, moreInfoAction } from "../../shared/constants";
-import { activate, createTempTestFile, delay, getRandomTempFolder, saveTrivialChangeToFile, sb, setConfigForTest, waitForResult } from "../helpers";
+import { activate, createTempTestFile, defer, delay, getRandomTempFolder, saveTrivialChangeToFile, sb, setConfigForTest, tryDelete, waitForResult } from "../helpers";
 
 describe("file change warnings", () => {
 	before("activate", () => activate());
@@ -50,6 +50,7 @@ describe("file change warnings", () => {
 
 function createExternalTestFile(relativePath: string, content: string): vs.Uri {
 	const tempFolder = getRandomTempFolder();
+	defer("Delete temp folder", () => tryDelete(tempFolder));
 	const absolutePath = path.join(tempFolder, relativePath);
 	createTempTestFile(absolutePath, content);
 	return vs.Uri.file(absolutePath);
