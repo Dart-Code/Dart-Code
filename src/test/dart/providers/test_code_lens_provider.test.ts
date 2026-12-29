@@ -1,7 +1,7 @@
 import { strict as assert } from "assert";
 import * as vs from "vscode";
 import { disposeAll } from "../../../shared/utils";
-import { activate, addLaunchConfigsForTest, extApi, getCodeLens, getPackages, helloWorldFolder, helloWorldTestFolder, helloWorldTestMainFile, openFile, positionOf, privateApi, waitForResult } from "../../helpers";
+import { activate, addLaunchConfigsForTest, defer, extApi, getCodeLens, getPackages, helloWorldExampleSubFolderProjectTestFile, helloWorldFolder, helloWorldTestFolder, helloWorldTestMainFile, openFile, positionOf, privateApi, waitForResult } from "../../helpers";
 
 describe("test_code_lens", () => {
 	before("get packages", () => getPackages());
@@ -153,19 +153,32 @@ describe("test_code_lens", () => {
 				extApi.features.codeLens.suppress([helloWorldFolder], { test: true }),
 				extApi.features.codeLens.suppress([helloWorldTestFolder], { test: false }),
 			];
+			defer("dispose suppressions", () => disposeAll(disposables));
 
-			try {
-				// Test that test file is NOT suppressed.
-				const testEditor = await openFile(helloWorldTestMainFile);
-				await waitForResult(() => !!privateApi.fileTracker.getOutlineFor(helloWorldTestMainFile));
+			// Test that a test file in helloWorldFolder outside helloWorldTestFolder IS suppressed.
+			const suppressedEditor = await openFile(helloWorldExampleSubFolderProjectTestFile);
+			await waitForResult(() => !!privateApi.fileTracker.getOutlineFor(helloWorldExampleSubFolderProjectTestFile));
 
-				const testCodeLens = await getCodeLens(testEditor.document);
-				const targetPos = positionOf(`test^(".split() splits`);
-				const testLenses = testCodeLens.filter((cl) => cl.range.start.line === targetPos.line);
-				assert.equal(testLenses.length, 2);
-			} finally {
-				disposeAll(disposables);
-			}
+			const suppressedCodeLens = await getCodeLens(suppressedEditor.document);
+			const suppressedTargetPos = positionOf(`test^("printer",`);
+			const suppressedLenses = suppressedCodeLens.filter((cl) => cl.range.start.line === suppressedTargetPos.line);
+			assert.equal(suppressedLenses.length, 0);
+
+			// Test that test file is NOT suppressed.
+			const testEditor = await openFile(helloWorldTestMainFile);
+			await waitForResult(() => !!privateApi.fileTracker.getOutlineFor(helloWorldTestMainFile));
+
+			const testCodeLens = await getCodeLens(testEditor.document);
+			const targetPos = positionOf(`test^(".split() splits`);
+			const testLenses = testCodeLens.filter((cl) => cl.range.start.line === targetPos.line);
+			assert.equal(testLenses.length, 2);
+
+			// Sanity-check that the suppressed file actually has test CodeLenses when unsuppressed.
+			disposeAll(disposables);
+			const unsuppressedEditor = await openFile(helloWorldExampleSubFolderProjectTestFile);
+			const unsuppressedCodeLens = await getCodeLens(unsuppressedEditor.document);
+			const unsuppressedLenses = unsuppressedCodeLens.filter((cl) => cl.range.start.line === suppressedTargetPos.line);
+			assert.equal(unsuppressedLenses.length, 2);
 		});
 
 		it("allows stacking multiple suppressions with latest match winning", async () => {
@@ -190,6 +203,7 @@ describe("test_code_lens", () => {
 
 		it("removes suppression when disposed", async () => {
 			const disposable = extApi.features.codeLens.suppress([helloWorldFolder], { test: true });
+			defer("dispose suppression", () => disposable.dispose());
 
 			// First verify suppression works
 			let editor = await openFile(helloWorldTestMainFile);
@@ -201,9 +215,6 @@ describe("test_code_lens", () => {
 
 			// Dispose and verify it's restored
 			disposable.dispose();
-
-			// Need to wait for the change event to propagate
-			await new Promise((resolve) => setTimeout(resolve, 10));
 
 			editor = await openFile(helloWorldTestMainFile);
 			await waitForResult(() => !!privateApi.fileTracker.getOutlineFor(helloWorldTestMainFile));
