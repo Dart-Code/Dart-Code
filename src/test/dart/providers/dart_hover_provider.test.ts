@@ -24,8 +24,8 @@ describe("dart_hover_provider", () => {
 				.split("\n---\n");
 			const displayText = sections[0];
 			const docs = sections.slice(1).join("\n");
-			assert.equal(displayText.substr(0, 7), "```dart");
-			assert.equal(displayText.substr(-3), "```");
+			assert.equal(displayText.slice(0, 7), "```dart");
+			assert.equal(displayText.slice(-3), "```");
 			return {
 				displayText: displayText.substring(7, displayText.length - 3).trim(),
 				documentation: docs,
