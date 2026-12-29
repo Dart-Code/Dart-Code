@@ -13,24 +13,12 @@ import { activate, defer, privateApi, sb, tryDelete } from "../helpers";
 
 describe("URL handler", () => {
 	const urlHandler = new DartUriHandler(new FlutterCapabilities("1.0.0"));
-	const tempRoot = path.join(os.tmpdir(), dartCodeExtensionIdentifier);
-	const tempPath = path.join(tempRoot, "flutter", "sample", "my.sample.id");
-
-	function cleanupTempPath() {
-		tryDelete(tempPath);
-		for (const dir of [path.dirname(tempPath), path.dirname(path.dirname(tempPath)), tempRoot]) {
-			try {
-				fs.rmdirSync(dir);
-			} catch {
-				// Ignore non-empty or already-missing parent folders.
-			}
-		}
-	}
+	const tempPath = path.join(os.tmpdir(), dartCodeExtensionIdentifier, "flutter", "sample", "my.sample.id");
 
 	before(() => activate(null));
 	beforeEach("clear out sample folder", () => {
-		cleanupTempPath();
-		defer("clear out sample folder", cleanupTempPath);
+		tryDelete(tempPath);
+		defer("clear out sample folder", () => tryDelete(tempPath));
 	});
 
 	it("URL handler creates trigger file with sample ID in it", async () => {
