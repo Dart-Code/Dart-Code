@@ -14,7 +14,7 @@ import { SuiteData, TestModel } from "../../../../../src/shared/test/test_model"
 import { getPackageTestCapabilitiesForDartProject } from "../../../../../src/shared/test/version";
 import { isWebDevice } from "../../../../../src/shared/utils";
 import { findCommonAncestorFolder, forceWindowsDriveLetterToUppercase, fsPath, isFlutterProjectFolder, isWithinPath, isWithinPathOrEqual } from "../../../../../src/shared/utils/fs";
-import { getProgramPath, hasTestFilter } from "../../../../../src/shared/utils/test";
+import { getProgramPath, hasTestFilter, isPassThroughToolArgFlag } from "../../../../../src/shared/utils/test";
 import { FlutterDeviceManager } from "../../../../../src/shared/vscode/device_manager";
 import { getActiveRealFileEditor } from "../../../../../src/shared/vscode/editors";
 import { hasFlutterExtension } from "../../../../../src/shared/vscode/extension_utils";
@@ -873,8 +873,7 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 	protected hasArg(args: string[], option: string, takesValue = false): boolean {
 		for (let i = 0; i < args.length; i++) {
 			const arg = args[i];
-			// Skip the next token when this option forwards arbitrary "-" flags to the app or browser.
-			if (arg === "--dart-entrypoint-args" || arg === "-a" || arg === "--web-browser-flag") {
+			if (isPassThroughToolArgFlag(arg)) {
 				i++;
 				continue;
 			}

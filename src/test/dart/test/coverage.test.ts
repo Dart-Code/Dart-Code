@@ -198,11 +198,11 @@ end_of_record
 				coverageFilePath: oldPath,
 				toolArgs: [
 					"--dart-entrypoint-args",
-					"--coverage-path",
+					`--coverage-path=${oldPath}`,
 					"-a",
 					`--coverage-path=${oldPath}`,
 					"--web-browser-flag",
-					"--coverage-path",
+					`--coverage-path=${oldPath}`,
 					"--coverage-path",
 					"/tmp/other.lcov",
 					"--coverage-path",
@@ -221,11 +221,11 @@ end_of_record
 			assert.notEqual(newPath, oldPath);
 			assert.deepStrictEqual(config.toolArgs, [
 				"--dart-entrypoint-args",
-				"--coverage-path",
+				`--coverage-path=${oldPath}`,
 				"-a",
 				`--coverage-path=${oldPath}`,
 				"--web-browser-flag",
-				"--coverage-path",
+				`--coverage-path=${oldPath}`,
 				"--coverage-path",
 				"/tmp/other.lcov",
 				"--coverage-path",

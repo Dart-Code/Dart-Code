@@ -16,6 +16,14 @@ function createTempCoverageFilePath(): string {
 }
 
 /**
+ * Returns whether a CLI option forwards its following token as an arbitrary flag
+ * to the app or browser (so argument scanners should skip that next token).
+ */
+export function isPassThroughToolArgFlag(arg: string): boolean {
+	return arg === "--dart-entrypoint-args" || arg === "-a" || arg === "--web-browser-flag";
+}
+
+/**
  * Replaces an extension-generated temporary `coverageFilePath` (and matching `--coverage-path`
  * entry in `toolArgs`) with a fresh path so reruns never read stale coverage from an earlier run.
  */
@@ -34,8 +42,7 @@ export function refreshTempCoverageFilePath(config: { coverageFilePath?: string;
 		const arg = config.toolArgs[i];
 		if (arg === "--")
 			break;
-		// Skip the next token when this option forwards arbitrary flags to the app or browser.
-		if (arg === "--dart-entrypoint-args" || arg === "-a" || arg === "--web-browser-flag") {
+		if (isPassThroughToolArgFlag(arg)) {
 			i++;
 			continue;
 		}
