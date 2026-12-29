@@ -107,7 +107,7 @@ describe("flutter daemon", () => {
 
 		await daemon.handleMessage("Starting device daemon\n");
 
-		await waitForResult(() => withProgress.notCalled);
+		assert.equal(withProgress.notCalled, true);
 	});
 
 	it("enables a platform globally using flutter config", async () => {
