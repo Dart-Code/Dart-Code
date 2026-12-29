@@ -23,7 +23,6 @@ describe("helpers", () => {
 		// Use a fresh temp file so it cannot already be open from an earlier test.
 		const tempFolder = getRandomTempFolder();
 		fs.mkdirSync(tempFolder, { recursive: true });
-		defer("cleanup temp folder", () => tryDelete(tempFolder));
 		const tempFile = vs.Uri.file(path.join(tempFolder, "close_me.dart"));
 		fs.writeFileSync(fsPath(tempFile), "void main() {}\n");
 
@@ -54,7 +53,6 @@ describe("helpers", () => {
 	it("openFile skips showTextDocument when the target file is already the active editor unless a different column is requested", async () => {
 		const tempFolder = getRandomTempFolder();
 		fs.mkdirSync(tempFolder, { recursive: true });
-		defer("cleanup temp folder", () => tryDelete(tempFolder));
 		defer("close open files", closeAllOpenFiles);
 		// Use explicit LF and CRLF temp files because repo fixtures are empty or checked out with CRLF on Windows.
 		const lfFile = vs.Uri.file(path.join(tempFolder, "lf.dart"));
@@ -164,7 +162,6 @@ describe("helpers", () => {
 	async function startChildLauncherClient(launcherExt: string, launcherContents: string) {
 		const tempDir = getRandomTempFolder();
 		fs.mkdirSync(tempDir, { recursive: true });
-		defer("Remove launcher test temp dir", () => fs.rmSync(tempDir, { force: true, maxRetries: 3, recursive: true }));
 
 		const pidFilePath = path.join(tempDir, "child.pid");
 		const tmpPidFilePath = `${pidFilePath}.tmp`;
@@ -604,7 +601,6 @@ describe("terminateAndCleanupDebugClient", () => {
 describe("getPackages", () => {
 	it("skips redundant dart.getPackages calls for the same URI while still fetching for different URIs", async () => {
 		const tempDir = getRandomTempFolder();
-		defer(`delete temp dir in ${tempDir}`, () => tryDelete(tempDir));
 
 		const uriA = vs.Uri.file(path.join(tempDir, "project_a"));
 		const uriB = vs.Uri.file(path.join(tempDir, "project_b"));
