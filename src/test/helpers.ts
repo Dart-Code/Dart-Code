@@ -917,10 +917,14 @@ export async function getCodeActions({ kind, title, requireExactlyOne = false, w
 	return matchingActions;
 }
 
-export async function executeCodeAction({ kind, title }: { kind?: vs.CodeActionKind, title?: string }, range: vs.Range) {
+export async function executeCodeAction({ kind, title }: { kind?: vs.CodeActionKind, title?: string }, range: vs.Range, { expectEditorChange = true }: { expectEditorChange?: boolean } = {}) {
 	const matchingActions = await getCodeActions({ kind, title, requireExactlyOne: true }, range);
 	assert.equal(matchingActions.length, 1);
-	await waitForEditorChange(() => vs.commands.executeCommand(matchingActions[0].command!.command, ...matchingActions[0].command!.arguments!)); // eslint-disable-line @typescript-eslint/no-unsafe-argument
+	const runCommand = () => vs.commands.executeCommand<void>(matchingActions[0].command!.command, ...matchingActions[0].command!.arguments!); // eslint-disable-line @typescript-eslint/no-unsafe-argument
+	if (expectEditorChange)
+		await waitForEditorChange(runCommand);
+	else
+		await runCommand();
 }
 
 export function positionOf(searchText: string, doc?: vs.TextDocument): vs.Position {
@@ -1105,9 +1109,9 @@ export function ensureDocumentSymbol(symbols: Array<vs.DocumentSymbol & { parent
 	const range = symbol.range;
 	assert.ok(range);
 	assert.ok(range.start);
-	assert.ok(range.start.line);
+	assert.ok(range.start.line >= 0);
 	assert.ok(range.end);
-	assert.ok(range.end.line);
+	assert.ok(range.end.line >= 0);
 }
 
 function rangeString(range: vs.Range) {
@@ -1225,7 +1229,7 @@ export function ensureSnippet(items: vs.CompletionItem[], label: string, filterT
 function ensureNoCompletion(items: vs.CompletionItem[], kind: vs.CompletionItemKind | vs.CompletionItemKind[], label: string): void {
 	const kinds = Array.isArray(kind) ? kind : [kind];
 	const completion = items.find((item) =>
-		(item.label === label || item.filterText === label)
+		(completionLabel(item) === label || item.filterText === label)
 		&& kinds.includes(item.kind!),
 	);
 	assert.ok(
@@ -1325,7 +1329,7 @@ export async function waitForEditorChange(action: () => Thenable<void>): Promise
 	const doc = currentDoc();
 	const oldVersion = doc.version;
 	await action();
-	await waitFor(() => doc.version !== oldVersion, 20, 2000);
+	await waitForResult(() => doc.version !== oldVersion, "Document did not change", 2000);
 	await delay(1);
 }
 
@@ -1587,7 +1591,7 @@ export function renderedItemLabel(item: vs.TreeItem): string {
 function getSourceLine(item: vs.TestItem): number {
 	// If we have our own line, always use that.
 	const line = item.range?.start.line;
-	if (line)
+	if (line !== undefined)
 		return line;
 
 	// Otherwise, collect all child lines.
@@ -1603,7 +1607,7 @@ export function isTestDoneSuccessNotification(e: vs.DebugSessionCustomEvent) {
 	if (e.event !== "dart.testNotification")
 		return false;
 	const notification = e.body as TestDoneNotification;
-	return notification.type === "testDone" && notification.result !== "error" && !notification.hidden;
+	return notification.type === "testDone" && notification.result === "success" && !notification.skipped && !notification.hidden;
 }
 
 export function findSuiteNode(suitePath: string): vs.TestItem {

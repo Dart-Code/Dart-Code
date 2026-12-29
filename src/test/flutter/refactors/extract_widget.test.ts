@@ -85,7 +85,7 @@ class MyWidget extends StatelessWidget {
   }
 }
 		`);
-		await executeCodeAction({ title: "Extract Widget" }, rangeOf("||Container()"));
+		await executeCodeAction({ title: "Extract Widget" }, rangeOf("||Container()"), { expectEditorChange: false });
 
 		// Ensure the content was not modified.
 		await ensureTestContent(`

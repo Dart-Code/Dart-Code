@@ -58,7 +58,7 @@ main() {
   print("Hello, world!");
 }
 		`);
-		await executeCodeAction({ title: "Extract Method" }, rangeOf("|print(\"Hello, world!\");|"));
+		await executeCodeAction({ title: "Extract Method" }, rangeOf("|print(\"Hello, world!\");|"), { expectEditorChange: false });
 
 		// Ensure the content was not modified.
 		await ensureTestContent(`
