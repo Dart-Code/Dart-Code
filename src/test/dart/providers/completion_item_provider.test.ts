@@ -1,6 +1,7 @@
 import { strict as assert } from "assert";
 import * as vs from "vscode";
-import { acceptFirstSuggestion, activate, ensureCompletion, ensureInsertReplaceRanges as ensureRanges, ensureTestContent, ensureTestContentWithSelection, everythingFile, getCompletionsAt, helloWorldPartFile, helloWorldPartWrapperFile, openFile, privateApi, rangeOf, select, setTestContent } from "../../helpers";
+import { fsPath } from "../../../shared/utils/fs";
+import { acceptFirstSuggestion, activate, defer, ensureCompletion, ensureInsertReplaceRanges as ensureRanges, ensureTestContent, ensureTestContentWithSelection, everythingFile, getCompletionsAt, helloWorldPartFile, helloWorldPartWrapperFile, openFile, privateApi, rangeOf, select, setTestContent } from "../../helpers";
 
 describe("completion_item_provider", () => {
 	beforeEach("activate", () => activate());
@@ -72,6 +73,14 @@ main() {
 		});
 
 		it("inserts imports into the library file while inserting code into the part file", async () => {
+			defer("Revert modified part wrapper file", async () => {
+				const doc = vs.workspace.textDocuments.find((d) => d.uri.scheme === "file" && fsPath(d.uri) === fsPath(helloWorldPartWrapperFile));
+				if (doc?.isDirty) {
+					if (vs.window.activeTextEditor?.document !== doc)
+						await openFile(doc.uri);
+					await vs.commands.executeCommand("workbench.action.files.revert");
+				}
+			});
 			await openFile(helloWorldPartFile);
 			await setTestContent(`
 part of 'part_wrapper.dart';

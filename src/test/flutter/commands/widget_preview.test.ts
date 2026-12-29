@@ -11,7 +11,11 @@ describe("flutter widget preview", () => {
 		if (!privateApi.flutterCapabilities.supportsWidgetPreviewByDefault)
 			this.skip();
 
-		defer("Reload extension", () => vs.commands.executeCommand("_dart.reloadExtension", ExtensionRestartReason.Test));
+		// Restore stubs before reloading because defer() runs before sb.restore().
+		defer("Reload extension", () => {
+			sb.restore();
+			return vs.commands.executeCommand("_dart.reloadExtension", ExtensionRestartReason.Test);
+		});
 
 		ChildProcessSpawnStub.flutterWidgetPreview({ error: Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" }) });
 		const showWarning = sb.stub(vs.window, "showWarningMessage").resolves(undefined);
