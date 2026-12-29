@@ -6,7 +6,7 @@ import * as vs from "vscode";
 import { DART_CREATE_PROJECT_TRIGGER_FILE } from "../../../shared/constants";
 import { DartProjectTemplate } from "../../../shared/interfaces";
 import { fsPath } from "../../../shared/utils/fs";
-import { attachLoggingWhenExtensionAvailable, defer, ext, getRandomTempFolder, sb, tryDelete } from "../../helpers";
+import { attachLoggingWhenExtensionAvailable, ext, getRandomTempFolder, sb } from "../../helpers";
 
 describe("test environment", () => {
 	it("has opened the correct folder", () => {
@@ -38,7 +38,7 @@ describe("command", () => {
 		const templateEntrypoint = "bin/__projectName__.dart";
 
 		const showOpenDialog = sb.stub(vs.window, "showOpenDialog");
-		const tempFolder = createTempFolder();
+		const tempFolder = getRandomTempFolder();
 		showOpenDialog.resolves([vs.Uri.file(tempFolder)]);
 
 		const showInputBox = sb.stub(vs.window, "showInputBox");
@@ -69,10 +69,3 @@ describe("command", () => {
 		assert.equal(recordedTemplate.entrypoint, templateEntrypoint);
 	});
 });
-
-/** Creates a random temp folder and registers it for cleanup after the test. */
-function createTempFolder(): string {
-	const folder = getRandomTempFolder();
-	defer("Delete temp folder", () => tryDelete(folder));
-	return folder;
-}
