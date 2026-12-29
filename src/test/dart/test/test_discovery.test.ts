@@ -1711,6 +1711,57 @@ void main() => test("test inside ${newFilename}", () {});
 		assert.equal(disconnectedSessionIds.length, 1);
 	});
 
+	it("excludes test_driver suites from bulk runs unless explicitly targeted", async () => {
+		const testDriverFolder = path.join(fsPath(helloWorldFolder), "test_driver");
+		const testDriverTestFile = path.join(testDriverFolder, "app_test.dart");
+		defer("Cleanup test_driver", () => tryDelete(testDriverFolder));
+
+		fs.mkdirSync(testDriverFolder, { recursive: true });
+		fs.writeFileSync(testDriverTestFile, "");
+
+		await privateApi.testDiscoverer.ensureSuitesDiscovered();
+
+		const didTerminateEmitter = new vs.EventEmitter<vs.DebugSession>();
+		defer("Dispose terminate emitter", () => didTerminateEmitter.dispose());
+		sb.stub(vs.debug, "onDidTerminateDebugSession").callsFake(didTerminateEmitter.event);
+
+		const launchConfigs: vs.DebugConfiguration[] = [];
+		// eslint-disable-next-line @typescript-eslint/require-await -- Keep exceptions async.
+		sb.stub(vs.debug, "startDebugging").callsFake(async (_folder, launchConfig) => {
+			assert.notEqual(typeof launchConfig, "string");
+			if (typeof launchConfig !== "string")
+				launchConfigs.push(launchConfig);
+			const session = { configuration: launchConfig } as unknown as vs.DebugSession;
+			setTimeout(() => didTerminateEmitter.fire(session), 0);
+			return true;
+		});
+
+		const controller = privateApi.testController!;
+		const driverSuiteNode = findSuiteNode(testDriverTestFile);
+		const mainSuiteNode = findSuiteNode(fsPath(helloWorldTestMainFile));
+
+		// Case 1: Run All excludes test_driver/.
+		await controller.runTests(false, false, new vs.TestRunRequest(), fakeCancellationToken);
+		const helloWorldConfig = launchConfigs.find((c) => c.cwd === fsPath(helloWorldFolder));
+		assert.ok(helloWorldConfig);
+		assert.equal(helloWorldConfig.program, path.join(fsPath(helloWorldFolder), "test"));
+		assert.deepStrictEqual(helloWorldConfig.args, []);
+
+		// Case 2: Mixed batch excludes test_driver/ even when passed first.
+		launchConfigs.length = 0;
+		await controller.runTests(false, false, new vs.TestRunRequest([driverSuiteNode, mainSuiteNode]), fakeCancellationToken);
+		assert.equal(launchConfigs.length, 1);
+		assert.equal(launchConfigs[0].program, fsPath(helloWorldTestMainFile));
+		assert.deepStrictEqual(launchConfigs[0].args, []);
+
+		// Case 3: Explicitly targeting only test_driver/ still runs it.
+		launchConfigs.length = 0;
+		await controller.runTests(false, false, new vs.TestRunRequest([driverSuiteNode]), fakeCancellationToken);
+		assert.equal(launchConfigs.length, 1);
+		assert.equal(launchConfigs[0].program, testDriverTestFile);
+		assert.deepStrictEqual(launchConfigs[0].args, []);
+	});
+
 	it("cancels single-suite test run when TestRunRequest token is cancelled", async () => {
 		// https://github.com/Dart-Code/Dart-Code/issues/6247
 		await privateApi.testDiscoverer.ensureSuitesDiscovered();
