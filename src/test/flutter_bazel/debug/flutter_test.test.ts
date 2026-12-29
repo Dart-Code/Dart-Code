@@ -2,7 +2,7 @@ import { isWin } from "../../../shared/constants";
 import { DebuggerType } from "../../../shared/enums";
 import { fsPath } from "../../../shared/utils/fs";
 import { DartDebugClient } from "../../dart_debug_client";
-import { createDebugClient, killFlutterTester, startDebugger, waitAllThrowIfTerminates } from "../../debug_helpers";
+import { createDebugClient, killFlutterTester, startDebugger } from "../../debug_helpers";
 import { activate, ensureHasRunRecently, flutterBazelRoot, flutterBazelTestMainFile, prepareHasRunFile } from "../../helpers";
 
 describe("flutter test debugger", () => {
@@ -25,11 +25,11 @@ describe("flutter test debugger", () => {
 		const hasRunFile = prepareHasRunFile(root, "flutter_test");
 
 		const config = await startDebugger(dc, flutterBazelTestMainFile, { suppressPrompts: true });
-		await waitAllThrowIfTerminates(dc,
+		await Promise.all([
 			dc.configurationSequence(),
 			dc.waitForEvent("terminated"),
 			dc.launch(config),
-		);
+		]);
 
 		ensureHasRunRecently(root, hasRunFile);
 	});
