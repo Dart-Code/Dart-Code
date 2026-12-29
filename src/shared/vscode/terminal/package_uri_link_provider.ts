@@ -13,6 +13,7 @@ import { getAllProjectFolders } from "../utils";
 export class DartPackageUriLinkProvider implements vs.TerminalLinkProvider<DartPackageUriLink>, vs.DocumentLinkProvider<vs.DocumentLink> {
 	packageMaps: Record<string, PackageMap> | undefined;
 	packageMapDiscovery: Promise<void> | undefined;
+	private packageMapGeneration = 0;
 
 	constructor(
 		private readonly logger: Logger,
@@ -22,6 +23,7 @@ export class DartPackageUriLinkProvider implements vs.TerminalLinkProvider<DartP
 		private readonly projectSearchDepth: number,
 	) {
 		context.events.onPackageMapChange.listen(() => {
+			this.packageMapGeneration++;
 			this.packageMaps = undefined;
 			this.packageMapDiscovery = undefined;
 		});
@@ -33,10 +35,15 @@ export class DartPackageUriLinkProvider implements vs.TerminalLinkProvider<DartP
 	}
 
 	private async discoverPackageMapsUncached(): Promise<void> {
+		const generation = this.packageMapGeneration;
 		const projectFolders = await getAllProjectFolders(this.logger, this.getExcludedFolders, { requirePubspec: true, searchDepth: this.projectSearchDepth });
-		this.packageMaps = {};
+		const packageMaps: Record<string, PackageMap> = {};
 		for (const projectFolder of projectFolders)
-			this.packageMaps[projectFolder] = PackageMap.loadForProject(this.logger, projectFolder);
+			packageMaps[projectFolder] = PackageMap.loadForProject(this.logger, projectFolder);
+
+		// Ignore stale results if package maps were invalidated while discovery was running.
+		if (this.packageMapGeneration === generation)
+			this.packageMaps = packageMaps;
 	}
 
 	private isKnownPackage(packageName: string): boolean {

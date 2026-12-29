@@ -542,6 +542,25 @@ describe("DartPackageUriTerminalLinkProvider", () => {
 			assert.equal(packageMapInvalidated, true);
 		});
 
+		it("does not throw or publish stale package maps when invalidated on the first project folder", async () => {
+			bestProjectRoot = fsPath(helloWorldFolder);
+			await openFile(emptyFile);
+			await setTestContent("// See package:foo/main.dart:5:8 for details\n");
+			const dartDoc = currentDoc();
+
+			let loadCallCount = 0;
+			sb.stub(PackageMap, "loadForProject").callsFake(() => {
+				loadCallCount++;
+				if (loadCallCount === 1)
+					workspaceContext.events.onPackageMapChange.fire();
+				return fakePackageMap({ foo: "/foo" }, () => file1);
+			});
+
+			assert.deepStrictEqual(await provider.provideDocumentLinks(dartDoc, fakeCancellationToken), []);
+			assert.ok(loadCallCount > 1, "Expected multiple project folders in discovery");
+			assert.equal(provider.packageMaps, undefined);
+		});
+
 		it("discovers package maps and resolves links from current project or fallback projects", async () => {
 			bestProjectRoot = fsPath(helloWorldFolder);
 			sb.stub(PackageMap, "loadForProject").callsFake((_logger, projectFolder) => {
