@@ -264,6 +264,7 @@ describe("main_code_lens", () => {
 
 		it("removes suppression when disposed", async () => {
 			const disposable = extApi.features.codeLens.suppress([helloWorldFolder], { main: true });
+			defer("dispose suppression", () => disposable.dispose());
 
 			// First verify suppression works
 			let editor = await openFile(helloWorldMainFile);
@@ -275,9 +276,6 @@ describe("main_code_lens", () => {
 
 			// Dispose and verify it's restored
 			disposable.dispose();
-
-			// Need to wait for the change event to propagate
-			await new Promise((resolve) => setTimeout(resolve, 10));
 
 			editor = await openFile(helloWorldMainFile);
 			await waitForResult(() => !!privateApi.fileTracker.getOutlineFor(helloWorldMainFile));
