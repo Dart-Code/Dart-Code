@@ -1,4 +1,7 @@
 import { strict as assert } from "assert";
+import * as os from "os";
+import * as path from "path";
+import * as sinon from "sinon";
 import * as vs from "vscode";
 import { cpuProfilerPage, performancePage, widgetInspectorPage } from "../../../shared/constants";
 import { DartWorkspaceContext, DevToolsPage } from "../../../shared/interfaces";
@@ -152,7 +155,7 @@ describe("DevTools", () => {
 			assert.ok(urlWithoutSlash.includes("dashIdeName="));
 
 			// Base URL with a trailing slash and customDevTools configured (adds -custom- to cacheBust).
-			await setConfigForTest("dart", "customDevTools", { path: "/tmp/fake-devtools" });
+			await setConfigForTest("dart", "customDevTools", { path: path.join(os.tmpdir(), "fake-devtools") });
 			privateApi.devTools.devtoolsUrl = Promise.resolve("http://127.0.0.1:9100/");
 			const urlWithSlash = await privateApi.devTools.urlFor("logging");
 			assert.ok(urlWithSlash);
@@ -357,8 +360,6 @@ describe("DevTools", () => {
 			const activeSession = startSessionWithVmService("session-active", "ws://fake-host:222/ws");
 			loggingPanel.session = activeSession;
 			session1.hasEnded = true;
-			privateApi.devTools.devToolsEmbeddedViews.emptyPage = undefined;
-			defer("Remove emptyPage", () => delete privateApi.devTools.devToolsEmbeddedViews.emptyPage);
 
 			// reloadEmbeddedViews should only reload connected panels (loggingPanel, not memoryPanel).
 			privateApi.devTools.reloadEmbeddedViews();
@@ -374,31 +375,68 @@ describe("DevTools", () => {
 		});
 
 		it("returns early from reconnectDisconnectedEmbeddedViews and reloadEmbeddedViews when devtoolsUrl is undefined", async () => {
-			const dartSession = startSessionWithVmService();
+			const connectedSession = startSessionWithVmService("connected-session", "ws://fake-host:111/ws");
+			const endedSession = startSessionWithVmService("ended-session", "ws://fake-host:222/ws");
+			await privateApi.devTools.spawn(connectedSession, { pageId: "logging", location: "beside" }, false);
+			await privateApi.devTools.spawn(endedSession, { pageId: "memory", location: "beside" }, false);
+
+			const loggingPanel = privateApi.devTools.devToolsEmbeddedViews.logging?.[0];
+			const memoryPanel = privateApi.devTools.devToolsEmbeddedViews.memory?.[0];
+			assert.ok(loggingPanel);
+			assert.ok(memoryPanel);
+
+			const loggingReloadSpy = sb.spy(loggingPanel, "reload");
+			const memoryReloadSpy = sb.spy(memoryPanel, "reload");
+			const showErrorMessage = sb.stub(vs.window, "showErrorMessage").resolves(undefined);
+			endedSession.hasEnded = true;
+
 			const originalUrl = privateApi.devTools.devtoolsUrl;
 			defer("Restore devtoolsUrl", () => privateApi.devTools.devtoolsUrl = originalUrl);
-
+			// Clear devtoolsUrl before starting newSession so onDebugSessionVmServiceAvailable doesn't reconnect it first.
 			privateApi.devTools.devtoolsUrl = undefined;
-			await privateApi.devTools.reconnectDisconnectedEmbeddedViews(dartSession);
+
+			const newSession = startSessionWithVmService("new-session", "ws://fake-host:333/ws");
+			await privateApi.devTools.reconnectDisconnectedEmbeddedViews(newSession);
 			privateApi.devTools.reloadEmbeddedViews();
+
+			assert.equal(loggingReloadSpy.called, false);
+			assert.equal(memoryReloadSpy.called, false);
+			assert.equal(memoryPanel.session, endedSession);
+			assert.equal(showErrorMessage.called, false);
 		});
 
-		it("creates a non-sidebar embedded view when opening a sidebar-configured page with location 'beside' or an unpopulated page with location 'sidebar'", async () => {
+		it("creates a non-sidebar embedded view when opening a sidebar-configured page with location 'beside' or an unpopulated page with location 'sidebar', and includes embed=true when required", async () => {
 			const dartSession = startSessionWithVmService();
 			sb.stub(privateApi.dartCapabilities, "requiresDevToolsEmbedFlag").get(() => true);
-			const createWebviewPanel = sb.spy(vs.window, "createWebviewPanel");
+			const postMessageSpies: sinon.SinonSpy[] = [];
+			const createWebviewPanel = sb.stub(vs.window, "createWebviewPanel");
+			createWebviewPanel.callsFake(function (this: unknown, ...args) {
+				const panel = createWebviewPanel.wrappedMethod.apply(this, args);
+				postMessageSpies.push(sb.spy(panel.webview, "postMessage"));
+				return panel;
+			});
+
+			function assertSetUrlsIncludesEmbedFlag(postMessageSpy: sinon.SinonSpy) {
+				assert.equal(postMessageSpy.calledOnce, true);
+				const message: unknown = postMessageSpy.firstCall.args[0];
+				assert.ok(message && typeof message === "object" && "command" in message && message.command === "setUrls");
+				assert.ok("urls" in message && message.urls && typeof message.urls === "object" && "viewUrl" in message.urls && typeof message.urls.viewUrl === "string");
+				assert.equal(new URL(message.urls.viewUrl).searchParams.get("embed"), "true");
+			}
 
 			// "inspector" has a pre-populated SidebarDevTools in devToolsEmbeddedViews.inspector;
 			// requesting location: "beside" should skip the SidebarDevTools and create a DevToolsEmbeddedView.
 			await privateApi.devTools.spawn(dartSession, { pageId: "inspector", location: "beside" }, false);
 			assert.equal(createWebviewPanel.calledOnce, true);
 			assert.equal(createWebviewPanel.firstCall.args[1], "Widget Inspector");
+			assertSetUrlsIncludesEmbedFlag(postMessageSpies[0]);
 
 			// Requesting location: "sidebar" for an extension page not pre-populated in devToolsEmbeddedViews
 			// should fall back to "beside" and strip "_ext" from the title.
 			await privateApi.devTools.spawn(dartSession, { pageId: "my_custom_ext", location: "sidebar" }, false);
 			assert.equal(createWebviewPanel.calledTwice, true);
 			assert.equal(createWebviewPanel.secondCall.args[1], "my_custom");
+			assertSetUrlsIncludesEmbedFlag(postMessageSpies[1]);
 		});
 	});
 });
