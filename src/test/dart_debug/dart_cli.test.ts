@@ -988,7 +988,7 @@ void printSomething() {
 			const config = await startDebugger(dc, helloWorldMainFile);
 			await waitAllThrowIfTerminates(dc,
 				dc.hitBreakpoint(config, {
-					line: positionOf("^// BREAKPOINT1").line, // positionOf is 0-based, and seems to want 1-based, BUT comment is on next line!
+					line: positionOf("^// BREAKPOINT1").line + 1, // positionOf is 0-based, but seems to want 1-based
 					path: fsPath(helloWorldMainFile),
 				}),
 			);
@@ -1006,7 +1006,7 @@ void printSomething() {
 			const config = await startDebugger(dc, helloWorldMainFile);
 			await waitAllThrowIfTerminates(dc,
 				dc.hitBreakpoint(config, {
-					line: positionOf("^// BREAKPOINT1").line, // positionOf is 0-based, and seems to want 1-based, BUT comment is on next line!
+					line: positionOf("^// BREAKPOINT1").line + 1, // positionOf is 0-based, but seems to want 1-based
 					path: fsPath(helloWorldMainFile),
 				}),
 			);
@@ -1024,7 +1024,7 @@ void printSomething() {
 			const config = await startDebugger(dc, helloWorldMainFile);
 			await waitAllThrowIfTerminates(dc,
 				dc.hitBreakpoint(config, {
-					line: positionOf("^// BREAKPOINT1").line, // positionOf is 0-based, and seems to want 1-based, BUT comment is on next line!
+					line: positionOf("^// BREAKPOINT1").line + 1, // positionOf is 0-based, but seems to want 1-based
 					path: fsPath(helloWorldMainFile),
 				}),
 			);
@@ -1042,7 +1042,7 @@ void printSomething() {
 			const config = await startDebugger(dc, helloWorldMainFile);
 			await waitAllThrowIfTerminates(dc,
 				dc.hitBreakpoint(config, {
-					line: positionOf("^// BREAKPOINT1").line, // positionOf is 0-based, and seems to want 1-based, BUT comment is on next line!
+					line: positionOf("^// BREAKPOINT1").line + 1, // positionOf is 0-based, but seems to want 1-based
 					path: fsPath(helloWorldMainFile),
 				}),
 			);
@@ -1061,7 +1061,7 @@ void printSomething() {
 			const config = await startDebugger(dc, helloWorldMainFile);
 			await waitAllThrowIfTerminates(dc,
 				dc.hitBreakpoint(config, {
-					line: positionOf("^// BREAKPOINT2").line, // positionOf is 0-based, and seems to want 1-based, BUT comment is on next line!
+					line: positionOf("^// BREAKPOINT2").line + 1, // positionOf is 0-based, but seems to want 1-based
 					path: fsPath(helloWorldMainFile),
 				}),
 			);
@@ -1079,7 +1079,7 @@ void printSomething() {
 			const config = await startDebugger(dc, helloWorldMainFile);
 			await waitAllThrowIfTerminates(dc,
 				dc.hitBreakpoint(config, {
-					line: positionOf("^// BREAKPOINT2").line, // positionOf is 0-based, and seems to want 1-based, BUT comment is on next line!
+					line: positionOf("^// BREAKPOINT2").line + 1, // positionOf is 0-based, but seems to want 1-based
 					path: fsPath(helloWorldMainFile),
 				}),
 			);
@@ -1097,7 +1097,7 @@ void printSomething() {
 			const config = await startDebugger(dc, helloWorldMainFile);
 			await waitAllThrowIfTerminates(dc,
 				dc.hitBreakpoint(config, {
-					line: positionOf("^// BREAKPOINT2").line, // positionOf is 0-based, and seems to want 1-based, BUT comment is on next line!
+					line: positionOf("^// BREAKPOINT2").line + 1, // positionOf is 0-based, but seems to want 1-based
 					path: fsPath(helloWorldMainFile),
 				}),
 			);
@@ -1125,7 +1125,7 @@ void printSomething() {
 			const config = await startDebugger(dc, helloWorldMainFile);
 			await waitAllThrowIfTerminates(dc,
 				dc.hitBreakpoint(config, {
-					line: positionOf("^// BREAKPOINT2").line, // positionOf is 0-based, and seems to want 1-based, BUT comment is on next line!
+					line: positionOf("^// BREAKPOINT2").line + 1, // positionOf is 0-based, but seems to want 1-based
 					path: fsPath(helloWorldMainFile),
 				}),
 			);
@@ -1498,6 +1498,8 @@ insp=<inspected variable>
 		});
 
 		it("to the observatory uri provided by the user when not specified in launch.json", async () => {
+			// Dart >= 3.15.0-243.0.dev uses the DTD QuickPick when supportsDtdIncludeOtherDtds is true; this test exercises the showInputBox fallback.
+			sb.stub(privateApi.dartCapabilities, "supportsDtdIncludeOtherDtds").get(() => false);
 			const showInputBox = sb.stub(vs.window, "showInputBox");
 			showInputBox.resolves("http://127.0.0.1:1234/foo/");
 
