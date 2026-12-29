@@ -205,6 +205,14 @@ export class ChildProcessSpawnStub {
 		return new ChildProcessSpawnStub((bin, args) => ChildProcessSpawnStub.isExecutable(bin, executableNames.dart) && ChildProcessSpawnStub.includesArg(args, "language-server"));
 	}
 
+	/** Fakes `dart tooling-daemon` invocations. */
+	static dartToolingDaemon(options?: FakeSpawnResult) {
+		return new ChildProcessSpawnStub(
+			(bin, args) => ChildProcessSpawnStub.isExecutable(bin, executableNames.dart) && ChildProcessSpawnStub.includesArg(args, "tooling-daemon"),
+			options,
+		);
+	}
+
 	/** Fakes `dart pub` invocations. */
 	static dartPub(options?: FakeSpawnResult | ((args: string[], cwd: string | undefined) => FakeSpawnResult | undefined)) {
 		return new ChildProcessSpawnStub((bin, args, cwd) => {

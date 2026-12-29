@@ -15,6 +15,7 @@ import { waitFor } from "../../../shared/utils/promises";
 import { getActiveRealFileEditor } from "../../../shared/vscode/editors";
 import { startFakeDebugSession } from "../../debug_helpers";
 import { activate, closeAllOpenFiles, defer, delay, flutterHelloWorldMainFile, getRandomTempFolder, helloWorldFolder, helloWorldMainFile, openFile, privateApi, sb, setConfigForTest, waitForResult } from "../../helpers";
+import { ChildProcessSpawnStub } from "../../mocks/child_process_spawn_stub";
 
 // These are basic tests for DTD. There are also some tests in `../dart_debug`.
 describe("dart tooling daemon", () => {
@@ -464,6 +465,7 @@ describe("dart tooling daemon", () => {
 		// A daemon whose process cannot start never connects but is also not
 		// (yet) shutting down, so a sendEvent here is an unexpected failure that
 		// should still be surfaced rather than silently dropped.
+		ChildProcessSpawnStub.dartToolingDaemon({ manual: true });
 		const daemon = new DartToolingDaemon(
 			privateApi.logger,
 			{ dart: "does-not-exist", dartSdkIsFromFlutter: false, isPreReleaseSdk: false },
@@ -483,6 +485,7 @@ describe("dart tooling daemon", () => {
 		// Events sent after the daemon starts shutting down (for example from an
 		// event handler that was in-flight during dispose) are expected failures
 		// and should be logged and dropped rather than thrown.
+		ChildProcessSpawnStub.dartToolingDaemon({ manual: true });
 		const daemon = new DartToolingDaemon(
 			privateApi.logger,
 			{ dart: "does-not-exist", dartSdkIsFromFlutter: false, isPreReleaseSdk: false },
@@ -699,8 +702,9 @@ describe("dart tooling daemon", () => {
 			return new Promise<void>((resolve) => server.close(() => resolve()));
 		});
 
-		// The test injects its own CONNECTING socket, so the daemon doesn't need
-		// a real DTD process or connection.
+		// The test injects its own CONNECTING socket, so stub spawning rather
+		// than racing against a real OS ENOENT error.
+		ChildProcessSpawnStub.dartToolingDaemon({ manual: true });
 		const daemon = new TestDartToolingDaemon(
 			privateApi.logger,
 			{ dart: "does-not-exist", dartSdkIsFromFlutter: false, isPreReleaseSdk: false },
@@ -744,8 +748,9 @@ describe("dart tooling daemon", () => {
 	});
 
 	it("resolves connected when disposed before connecting", async () => {
-		// This test disposes before the process even starts, so it doesn't need
-		// a real SDK.
+		// This test disposes before the process connects, so stub spawning
+		// rather than racing against a real OS ENOENT error.
+		ChildProcessSpawnStub.dartToolingDaemon({ manual: true });
 		const daemon = new DartToolingDaemon(
 			privateApi.logger,
 			{ dart: "does-not-exist", dartSdkIsFromFlutter: false, isPreReleaseSdk: false },
@@ -803,6 +808,9 @@ describe("dart tooling daemon", () => {
 			return new Promise<void>((resolve) => server.close(() => resolve()));
 		});
 
+		// Stub spawning so the isolated daemon does not race against a real OS
+		// ENOENT error while testing RPC behavior.
+		ChildProcessSpawnStub.dartToolingDaemon({ manual: true });
 		const daemon = new TestDartToolingDaemon(
 			privateApi.logger,
 			{ dart: "does-not-exist", dartSdkIsFromFlutter: false, isPreReleaseSdk: false },
