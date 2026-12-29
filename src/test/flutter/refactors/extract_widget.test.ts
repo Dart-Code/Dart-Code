@@ -1,9 +1,10 @@
 import { strict as assert } from "assert";
 import * as sinon from "sinon";
 import * as vs from "vscode";
-import { activate, ensureTestContent, executeCodeAction, getCodeActions, rangeOf, sb, setTestContent } from "../../helpers";
+import { activate, ensureTestContent, executeCodeAction, getCodeActions, getPackages, rangeOf, sb, setTestContent } from "../../helpers";
 
 describe("extract widget refactor", () => {
+	before("get packages", () => getPackages());
 	beforeEach("activate", () => activate());
 
 	it("can extract simple code into a widget", async () => {
@@ -106,6 +107,6 @@ class MyWidget extends StatelessWidget {
 		const textMatch = sinon.match("Class name must not contain '\"'.")
 			.or(sinon.match("Class name must not contain '\"'.\n\nYour refactor was not applied."))
 			.or(sinon.match("Question 1: Class name must not contain '\"'."));
-		assert(showErrorMessage.calledWith(textMatch) || showWarningMessage.calledWith(textMatch));
+		assert.ok(showErrorMessage.calledWith(textMatch) || showWarningMessage.calledWith(textMatch));
 	});
 });

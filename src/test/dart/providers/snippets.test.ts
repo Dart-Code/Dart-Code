@@ -1,6 +1,8 @@
 import { strict as assert } from "assert";
 import * as path from "path";
 import * as sinon from "sinon";
+import * as vs from "vscode";
+import { ExtensionRestartReason } from "../../../shared/constants";
 import { activate, ensureNoSnippet, ensureSnippet, getSnippetCompletionsAt, sb, setConfigForTest, setTestContent } from "../../helpers";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -57,6 +59,11 @@ describe("snippets", () => {
 	});
 
 	it("returns lazy-loaded client dart snippets when server snippets are disabled", async () => {
+		// Reload the extension so a fresh SnippetCompletionItemProvider with an empty cache is
+		// guaranteed even on Mocha retry or if an earlier test loaded client snippets.
+		await vs.commands.executeCommand("_dart.reloadExtension", ExtensionRestartReason.Test);
+		await activate();
+
 		const readFileSyncSpy = sb.spy(fs, "readFileSync");
 		const isDartSnippetsRead = (call: sinon.SinonSpyCall) =>
 			String(call.args[0]).endsWith(path.join("snippets", "dart.json"));
