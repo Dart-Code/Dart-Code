@@ -3,7 +3,7 @@ import * as vs from "vscode";
 import { isWin } from "../../../shared/constants";
 import { fsPath } from "../../../shared/utils/fs";
 import { InteractiveRefactors, SupportedParameterKind } from "../../../shared/vscode/interactive_refactors";
-import { activate, emptyFile, helloWorldMainFile, privateApi, sb } from "../../helpers";
+import { activate, defer, emptyFile, helloWorldMainFile, privateApi, sb } from "../../helpers";
 
 describe("interactive refactors", () => {
 
@@ -36,19 +36,19 @@ describe("interactive refactors", () => {
 		assert.equal(newJson, originalJson);
 	});
 
-	/// Rewrites and executes `codeAction` and returns arguments passed to the test refactor command.
+	/** Rewrites and executes `codeAction` and returns arguments passed to the test refactor command. */
 	async function executeRefactor(refactors: InteractiveRefactors, codeAction: vs.CodeAction): Promise<{ arguments: unknown[] }> {
 		let capturedArgs: { arguments: unknown[] } | undefined;
 		refactors.rewriteCommands([codeAction]);
 		const commandSub = vs.commands.registerCommand(testRefactorCommandName, (args: { arguments: unknown[] }) => { capturedArgs = args; });
+		defer("Dispose test refactor command", () => commandSub.dispose());
 		// eslint-disable-next-line @typescript-eslint/no-unsafe-argument
 		await vs.commands.executeCommand(codeAction.command!.command, ...codeAction.command!.arguments!);
-		commandSub.dispose();
 		return capturedArgs!;
 	}
 
 
-	/// Creates a test refactor with a single parameter with the supplier kind/defaultValue.
+	/** Creates a test refactor with a single parameter with the supplied kind/defaultValue. */
 	function createTestRefactor(kind: string, defaultValue: unknown, additionalArgs: Record<string, unknown> = {}) {
 		const refactorTitle = "My Interactive Refactor";
 		const refactorArgs = {
@@ -103,7 +103,7 @@ describe("interactive refactors", () => {
 		const codeAction = createTestRefactor(kind, defaultValue);
 		const capturedArgs = await executeRefactor(refactors, codeAction);
 
-		assert.deepStrictEqual(capturedArgs.arguments[0], defaultValue);
+		assert.equal(capturedArgs.arguments[0], defaultValue);
 	});
 
 	it("handles 'saveUri' parameters", async () => {
@@ -121,7 +121,7 @@ describe("interactive refactors", () => {
 		const capturedArgs = await executeRefactor(refactors, codeAction);
 
 		// Expect the captured args to contain the value we returned from showSaveDialog.
-		assert.deepStrictEqual(fsPath(vs.Uri.parse(capturedArgs.arguments[0] as string)), fsPath(helloWorldMainFile));
+		assert.equal(fsPath(vs.Uri.parse(capturedArgs.arguments[0] as string)), fsPath(helloWorldMainFile));
 	});
 
 	it("normalizes casing for 'saveUri' parameter responses", async function () {
@@ -142,7 +142,7 @@ describe("interactive refactors", () => {
 		const capturedArgs = await executeRefactor(refactors, codeAction);
 
 		// Expect the captured args to contain the normalized (uppercase drive letter) value we returned from showSaveDialog.
-		assert.deepStrictEqual(capturedArgs.arguments[0], "file:///C%3A/foo/bar");
+		assert.equal(capturedArgs.arguments[0], "file:///C%3A/foo/bar");
 	});
 });
 

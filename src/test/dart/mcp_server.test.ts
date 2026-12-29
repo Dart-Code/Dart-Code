@@ -44,7 +44,7 @@ describe("MCP server", () => {
 		privateApi.dartCapabilities.version = "3.10.0";
 
 		const provider = privateApi.mcpServerProvider!;
-		const servers = await provider.provideMcpServerDefinitions(new vs.CancellationTokenSource().token);
+		const servers = await provider.provideMcpServerDefinitions(fakeCancellationToken);
 		const server = servers![0] as vs.McpStdioServerDefinition;
 
 		// Just check some basics, there's another test for more specific values.
@@ -55,7 +55,7 @@ describe("MCP server", () => {
 		privateApi.dartCapabilities.version = "3.10.0";
 
 		const provider = privateApi.mcpServerProvider!;
-		const servers = await provider.provideMcpServerDefinitions(new vs.CancellationTokenSource().token);
+		const servers = await provider.provideMcpServerDefinitions(fakeCancellationToken);
 		const excludedTools = getExcludedTools(servers![0]);
 		assert.deepStrictEqual(excludedTools, ["analyze_files", "dart_fix", "dart_format", "run_tests"]);
 	});
@@ -66,7 +66,7 @@ describe("MCP server", () => {
 		await setConfigForTest("dart", "mcpServerTools", { tool1: false, tool2: true });
 
 		const provider = privateApi.mcpServerProvider!;
-		const servers = await provider.provideMcpServerDefinitions(new vs.CancellationTokenSource().token);
+		const servers = await provider.provideMcpServerDefinitions(fakeCancellationToken);
 		const excludedTools = getExcludedTools(servers![0]);
 		assert.deepStrictEqual(excludedTools, ["analyze_files", "dart_fix", "dart_format", "run_tests", "tool1"]);
 	});
@@ -78,7 +78,7 @@ describe("MCP server", () => {
 		await setConfigForTest("dart", "mcpServerTools", { tool1: false, tool2: true, run_tests: true });
 
 		const provider = privateApi.mcpServerProvider!;
-		const servers = await provider.provideMcpServerDefinitions(new vs.CancellationTokenSource().token);
+		const servers = await provider.provideMcpServerDefinitions(fakeCancellationToken);
 		const excludedTools = getExcludedTools(servers![0]);
 		assert.deepStrictEqual(excludedTools, ["analyze_files", "dart_fix", "dart_format", "tool1"]);
 	});
@@ -174,7 +174,7 @@ describe("MCP server", () => {
 		privateApi.dartCapabilities.version = "3.9.0";
 
 		const provider = privateApi.mcpServerProvider!;
-		const servers = await provider.provideMcpServerDefinitions(new vs.CancellationTokenSource().token);
+		const servers = await provider.provideMcpServerDefinitions(fakeCancellationToken);
 		const excludedTools = getExcludedTools(servers![0]);
 		assert.deepStrictEqual(excludedTools, []);
 	});
@@ -189,7 +189,7 @@ describe("MCP tools", () => {
 			.withArgs("editor.action.formatDocument").resolves();
 
 
-		await vs.lm.invokeTool("dart_format", { input: { filePath: emptyFile.path }, toolInvocationToken: undefined });
+		await vs.lm.invokeTool("dart_format", { input: { filePath: fsPath(emptyFile) }, toolInvocationToken: undefined });
 
 		const doc = currentDoc();
 		assert.equal(fsPath(doc.uri), fsPath(emptyFile));
@@ -202,7 +202,7 @@ describe("MCP tools", () => {
 		const fixAll = sb.stub(vs.commands, "executeCommand").callThrough()
 			.withArgs("editor.action.fixAll").resolves();
 
-		await vs.lm.invokeTool("dart_fix", { input: { filePath: emptyFile.path }, toolInvocationToken: undefined });
+		await vs.lm.invokeTool("dart_fix", { input: { filePath: fsPath(emptyFile) }, toolInvocationToken: undefined });
 
 		const doc = currentDoc();
 		assert.equal(fsPath(doc.uri), fsPath(emptyFile));
