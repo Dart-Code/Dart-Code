@@ -1,14 +1,11 @@
 import { strict as assert } from "assert";
-import { mock } from "node:test";
 import * as vs from "vscode";
 import { LanguageClient, LanguageClientOptions } from "vscode-languageclient/node";
 import { PromiseCompleter } from "../../../shared/utils";
 import { CachingMiddlewareFeature } from "../../../shared/vscode/caching_middleware";
-import { defer, fakeCancellationToken } from "../../helpers";
+import { defer, fakeCancellationToken, sb } from "../../helpers";
 
 describe("caching middleware", () => {
-	afterEach("reset mocks", () => mock.reset());
-
 	describe("document symbols", () => {
 		function createTestHarness() {
 			const clientOptions: LanguageClientOptions = {};
@@ -49,34 +46,34 @@ describe("caching middleware", () => {
 			const symbols = [createFakeSymbol("MyClass")];
 
 			const completer = new PromiseCompleter<vs.DocumentSymbol[]>();
-			const nextMock = mock.fn(() => completer.promise);
+			const nextMock = sb.stub().returns(completer.promise);
 
 			const promise1 = provideDocumentSymbols(doc, fakeCancellationToken, nextMock);
 			const promise2 = provideDocumentSymbols(doc, fakeCancellationToken, nextMock);
 
 			assert.strictEqual(promise1, promise2);
-			assert.equal(nextMock.mock.callCount(), 1);
+			assert.equal(nextMock.callCount, 1);
 
 			completer.resolve(symbols);
 
 			const [res1, res2] = await Promise.all([promise1, promise2]);
 			assert.strictEqual(res1, symbols);
 			assert.strictEqual(res2, symbols);
-			assert.equal(nextMock.mock.callCount(), 1);
+			assert.equal(nextMock.callCount, 1);
 		});
 
 		it("serves cached results for subsequent requests for the same doc/version", async () => {
 			const { provideDocumentSymbols } = createTestHarness();
 			const doc = createFakeDocument("file:///test/a.dart", 1);
 			const symbols = [createFakeSymbol("MyClass")];
-			const nextMock = mock.fn(() => symbols);
+			const nextMock = sb.stub().returns(symbols);
 
 			const res1 = await provideDocumentSymbols(doc, fakeCancellationToken, nextMock);
 			const res2 = await provideDocumentSymbols(doc, fakeCancellationToken, nextMock);
 
 			assert.strictEqual(res1, symbols);
 			assert.strictEqual(res2, symbols);
-			assert.equal(nextMock.mock.callCount(), 1);
+			assert.equal(nextMock.callCount, 1);
 		});
 
 		it("re-fetches when document version changes", async () => {
@@ -87,7 +84,7 @@ describe("caching middleware", () => {
 			const symbolsV2 = [createFakeSymbol("MyClassV2")];
 
 			let callCount = 0;
-			const nextMock = mock.fn(() => ++callCount === 1 ? symbolsV1 : symbolsV2);
+			const nextMock = sb.stub().callsFake(() => ++callCount === 1 ? symbolsV1 : symbolsV2);
 
 			const res1 = await provideDocumentSymbols(docV1, fakeCancellationToken, nextMock);
 			const res2 = await provideDocumentSymbols(docV2, fakeCancellationToken, nextMock);
@@ -96,7 +93,7 @@ describe("caching middleware", () => {
 			assert.strictEqual(res1, symbolsV1);
 			assert.strictEqual(res2, symbolsV2);
 			assert.strictEqual(res3, symbolsV2);
-			assert.equal(nextMock.mock.callCount(), 2);
+			assert.equal(nextMock.callCount, 2);
 		});
 
 		it("caches independently per document", async () => {
@@ -106,7 +103,7 @@ describe("caching middleware", () => {
 			const symbolsA = [createFakeSymbol("ClassA")];
 			const symbolsB = [createFakeSymbol("ClassB")];
 
-			const nextMock = mock.fn((d: vs.TextDocument) => d.uri.toString().endsWith("a.dart") ? symbolsA : symbolsB);
+			const nextMock = sb.stub().callsFake((d: vs.TextDocument) => d.uri.toString().endsWith("a.dart") ? symbolsA : symbolsB);
 
 			const resA1 = await provideDocumentSymbols(docA, fakeCancellationToken, nextMock);
 			const resB1 = await provideDocumentSymbols(docB, fakeCancellationToken, nextMock);
@@ -117,12 +114,12 @@ describe("caching middleware", () => {
 			assert.strictEqual(resA2, symbolsA);
 			assert.strictEqual(resB1, symbolsB);
 			assert.strictEqual(resB2, symbolsB);
-			assert.equal(nextMock.mock.callCount(), 2);
+			assert.equal(nextMock.callCount, 2);
 		});
 
 		it("invalidates cache when document is edited", async () => {
 			let changeListener: ((e: vs.TextDocumentChangeEvent) => void) | undefined;
-			mock.method(vs.workspace, "onDidChangeTextDocument", (listener: (e: vs.TextDocumentChangeEvent) => void) => {
+			sb.stub(vs.workspace, "onDidChangeTextDocument").callsFake((listener: (e: vs.TextDocumentChangeEvent) => void) => {
 				changeListener = listener;
 				return { dispose: () => { } };
 			});
@@ -134,11 +131,11 @@ describe("caching middleware", () => {
 			const symbols2 = [createFakeSymbol("B")];
 
 			let callCount = 0;
-			const nextMock = mock.fn(() => ++callCount === 1 ? symbols1 : symbols2);
+			const nextMock = sb.stub().callsFake(() => ++callCount === 1 ? symbols1 : symbols2);
 
 			const res1 = await provideDocumentSymbols(docV1, fakeCancellationToken, nextMock);
 			assert.strictEqual(res1, symbols1);
-			assert.equal(nextMock.mock.callCount(), 1);
+			assert.equal(nextMock.callCount, 1);
 
 			assert.ok(changeListener);
 
@@ -146,7 +143,7 @@ describe("caching middleware", () => {
 			changeListener({ document: docV1, contentChanges: [], reason: undefined });
 			const resUnchanged = await provideDocumentSymbols(docV1, fakeCancellationToken, nextMock);
 			assert.strictEqual(resUnchanged, symbols1);
-			assert.equal(nextMock.mock.callCount(), 1);
+			assert.equal(nextMock.callCount, 1);
 
 			// Simulate a document change event with a new version.
 			changeListener({ document: docV2, contentChanges: [], reason: undefined });
@@ -154,12 +151,12 @@ describe("caching middleware", () => {
 			// Requesting again with version 1 should re-fetch because it was evicted on change.
 			const res2 = await provideDocumentSymbols(docV1, fakeCancellationToken, nextMock);
 			assert.strictEqual(res2, symbols2);
-			assert.equal(nextMock.mock.callCount(), 2);
+			assert.equal(nextMock.callCount, 2);
 		});
 
 		it("removes cached symbols when document closes", async () => {
 			let closeListener: ((doc: vs.TextDocument) => void) | undefined;
-			mock.method(vs.workspace, "onDidCloseTextDocument", (listener: (doc: vs.TextDocument) => void) => {
+			sb.stub(vs.workspace, "onDidCloseTextDocument").callsFake((listener: (doc: vs.TextDocument) => void) => {
 				closeListener = listener;
 				return { dispose: () => { } };
 			});
@@ -170,11 +167,11 @@ describe("caching middleware", () => {
 			const symbols2 = [createFakeSymbol("Second")];
 
 			let callCount = 0;
-			const nextMock = mock.fn(() => ++callCount === 1 ? symbols1 : symbols2);
+			const nextMock = sb.stub().callsFake(() => ++callCount === 1 ? symbols1 : symbols2);
 
 			const res1 = await provideDocumentSymbols(doc, fakeCancellationToken, nextMock);
 			assert.strictEqual(res1, symbols1);
-			assert.equal(nextMock.mock.callCount(), 1);
+			assert.equal(nextMock.callCount, 1);
 
 			// Simulate document close event.
 			assert.ok(closeListener);
@@ -183,7 +180,7 @@ describe("caching middleware", () => {
 			// Requesting again (even with version 1) should re-fetch because it was evicted on close.
 			const res2 = await provideDocumentSymbols(doc, fakeCancellationToken, nextMock);
 			assert.strictEqual(res2, symbols2);
-			assert.equal(nextMock.mock.callCount(), 2);
+			assert.equal(nextMock.callCount, 2);
 		});
 
 		it("does not cancel underlying request unless all callers cancel", async () => {
@@ -193,7 +190,7 @@ describe("caching middleware", () => {
 
 			let capturedToken: vs.CancellationToken | undefined;
 			const completer = new PromiseCompleter<vs.DocumentSymbol[]>();
-			const nextMock = mock.fn((_doc: vs.TextDocument, token: vs.CancellationToken) => {
+			const nextMock = sb.stub().callsFake((_doc: vs.TextDocument, token: vs.CancellationToken) => {
 				capturedToken = token;
 				return completer.promise;
 			});
@@ -233,7 +230,7 @@ describe("caching middleware", () => {
 					new PromiseCompleter<vs.DocumentSymbol[] | null>(),
 				];
 				const capturedTokens: vs.CancellationToken[] = [];
-				const nextMock = mock.fn((_doc: vs.TextDocument, token: vs.CancellationToken) => {
+				const nextMock = sb.stub().callsFake((_doc: vs.TextDocument, token: vs.CancellationToken) => {
 					const callIndex = capturedTokens.length;
 					capturedTokens.push(token);
 					return completers[callIndex].promise;
@@ -243,7 +240,7 @@ describe("caching middleware", () => {
 				const cts2 = createCancellationTokenSource();
 
 				const promise1 = provideDocumentSymbols(doc, cts1.token, nextMock);
-				assert.equal(nextMock.mock.callCount(), 1);
+				assert.equal(nextMock.callCount, 1);
 
 				// Cancel the first request while it is still in-flight.
 				cts1.cancel();
@@ -252,7 +249,7 @@ describe("caching middleware", () => {
 				// A subsequent active request for the same doc/version must start a fresh request.
 				const promise2 = provideDocumentSymbols(doc, cts2.token, nextMock);
 				assert.notStrictEqual(promise2, promise1);
-				assert.equal(nextMock.mock.callCount(), 2);
+				assert.equal(nextMock.callCount, 2);
 				assert.equal(capturedTokens[1].isCancellationRequested, false);
 
 				if (settleCancelledFirst) {
@@ -270,7 +267,7 @@ describe("caching middleware", () => {
 				// The completed replacement entry must stay cached regardless of settlement order.
 				const res3 = await provideDocumentSymbols(doc, fakeCancellationToken, nextMock);
 				assert.strictEqual(res3, symbols);
-				assert.equal(nextMock.mock.callCount(), 2);
+				assert.equal(nextMock.callCount, 2);
 			});
 		}
 
@@ -284,7 +281,7 @@ describe("caching middleware", () => {
 				new PromiseCompleter<vs.DocumentSymbol[] | null>(),
 			];
 			const capturedTokens: vs.CancellationToken[] = [];
-			const nextMock = mock.fn((_doc: vs.TextDocument, token: vs.CancellationToken) => {
+			const nextMock = sb.stub().callsFake((_doc: vs.TextDocument, token: vs.CancellationToken) => {
 				const callIndex = capturedTokens.length;
 				capturedTokens.push(token);
 				return completers[callIndex].promise;
@@ -304,7 +301,7 @@ describe("caching middleware", () => {
 			assert.equal(capturedTokens[0].isCancellationRequested, false);
 			const promise3 = provideDocumentSymbols(doc, cts3.token, nextMock);
 			assert.strictEqual(promise3, promise1);
-			assert.equal(nextMock.mock.callCount(), 1);
+			assert.equal(nextMock.callCount, 1);
 
 			// Cancelling the remaining callers cancels the underlying request so the next caller starts fresh.
 			cts2.cancel();
@@ -313,7 +310,7 @@ describe("caching middleware", () => {
 
 			const promise4 = provideDocumentSymbols(doc, cts4.token, nextMock);
 			assert.notStrictEqual(promise4, promise1);
-			assert.equal(nextMock.mock.callCount(), 2);
+			assert.equal(nextMock.callCount, 2);
 			assert.equal(capturedTokens[1].isCancellationRequested, false);
 
 			completers[0].resolve(null);
@@ -334,7 +331,7 @@ describe("caching middleware", () => {
 				new PromiseCompleter<vs.DocumentSymbol[] | null>(),
 			];
 			let callCount = 0;
-			const nextMock = mock.fn(() => {
+			const nextMock = sb.stub().callsFake(() => {
 				const index = callCount++;
 				if (index === 0)
 					cts1.cancel();
@@ -344,7 +341,7 @@ describe("caching middleware", () => {
 			const promise1 = provideDocumentSymbols(doc, cts1.token, nextMock);
 			const promise2 = provideDocumentSymbols(doc, cts2.token, nextMock);
 			assert.notStrictEqual(promise2, promise1);
-			assert.equal(nextMock.mock.callCount(), 2);
+			assert.equal(nextMock.callCount, 2);
 
 			completers[0].resolve(null);
 			completers[1].resolve(symbols);
@@ -356,7 +353,7 @@ describe("caching middleware", () => {
 			const { provideDocumentSymbols } = createTestHarness();
 			const doc = createFakeDocument("file:///test/cancel-after-complete.dart", 1);
 			const symbols = [createFakeSymbol("MyClass")];
-			const nextMock = mock.fn(() => symbols);
+			const nextMock = sb.stub().returns(symbols);
 
 			const cts1 = createCancellationTokenSource();
 			const res1 = await provideDocumentSymbols(doc, cts1.token, nextMock);
@@ -366,7 +363,7 @@ describe("caching middleware", () => {
 
 			const res2 = await provideDocumentSymbols(doc, fakeCancellationToken, nextMock);
 			assert.strictEqual(res2, symbols);
-			assert.equal(nextMock.mock.callCount(), 1);
+			assert.equal(nextMock.callCount, 1);
 		});
 
 		it("does not cache if request fails or returns null", async () => {
@@ -376,7 +373,7 @@ describe("caching middleware", () => {
 
 			let callCount = 0;
 			// eslint-disable-next-line @typescript-eslint/require-await -- Keep exceptions async.
-			const nextMock = mock.fn(async () => {
+			const nextMock = sb.stub().callsFake(async () => {
 				callCount++;
 				if (callCount === 1)
 					return null;
@@ -392,7 +389,7 @@ describe("caching middleware", () => {
 
 			const res3 = await provideDocumentSymbols(doc, fakeCancellationToken, nextMock);
 			assert.strictEqual(res3, symbols);
-			assert.equal(nextMock.mock.callCount(), 3);
+			assert.equal(nextMock.callCount, 3);
 		});
 	});
 });
