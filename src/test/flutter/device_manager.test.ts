@@ -10,10 +10,11 @@ import * as f from "../../shared/flutter/daemon_interfaces";
 import { IAmDisposable, IFlutterDaemon, SpawnedProcess } from "../../shared/interfaces";
 import * as processes from "../../shared/processes";
 import { UnknownResponse } from "../../shared/services/interfaces";
+import { errorMessageWithStack, PromiseCompleter } from "../../shared/utils";
 import { fsPath } from "../../shared/utils/fs";
 import { FlutterDeviceManager, PickableDevice } from "../../shared/vscode/device_manager";
 import * as vsUtils from "../../shared/vscode/utils";
-import { activateWithoutAnalysis, defer, delay, getRandomTempFolder, logger, privateApi, sb, tryDelete } from "../helpers";
+import { activateWithoutAnalysis, defer, getRandomTempFolder, logger, privateApi, sb, tryDelete, waitForResult } from "../helpers";
 import { FakeProcessStdIOService } from "../mocks/fake_stdio_service";
 import { androidBogusEmulatorId, androidBogusEmulatorName, androidEmulator, androidEmulatorToOverride, customEmulator, customEmulator1, customEmulator2, customEmulators, desktop, emulatedAndroidMobile, emulatediOSMobile, emulatorCreator, physicalAndroidMobile, webChrome, webServer } from "./flutter_test_devices";
 
@@ -23,6 +24,8 @@ describe("device_manager", () => {
 
 	beforeEach(() => activateWithoutAnalysis());
 	beforeEach(() => {
+		const originalLastFlutterDeviceId = privateApi.context.workspaceState.lastFlutterDeviceId;
+		defer("Restore lastFlutterDeviceId", () => privateApi.context.workspaceState.lastFlutterDeviceId = originalLastFlutterDeviceId);
 		privateApi.context.workspaceState.lastFlutterDeviceId = undefined;
 		daemon = new FakeFlutterDaemon();
 		// TODO: Tests for custom emulators.
@@ -146,6 +149,7 @@ describe("device_manager", () => {
 		emulators = await dm.getPickableEmulators(true);
 		coldBootable = emulators.filter((e) => e.coldBoot !== undefined && e.coldBoot === true);
 		const androidEmulators = emulators.filter((e) => e.device.platformType === "android" && e.device.type === "emulator");
+		assert.ok(androidEmulators.length > 0);
 		// Expect that all android emulators have a coldboot version
 		assert.equal(coldBootable.length, androidEmulators.length);
 		// All cold boot entries should have the type android
@@ -404,11 +408,25 @@ describe("device_manager", () => {
 	});
 
 	it("handles unresponsive tryGetSupportedPlatformTypes", async () => {
-		dm.unresponsiveTimeoutPeriodSeconds = 0.2;
-		daemon.supportedPlatforms = ["a", "b"];
-		daemon.supportedPlatformsDelaySeconds = 10;
-		const platforms = await dm.tryGetSupportedPlatformTypes("fake");
-		assert.equal(platforms, undefined);
+		// Wait for the constructor's initial platform scan before installing fake timers.
+		await dm.getSupportedPlatformsForWorkspace();
+		const clock = sb.useFakeTimers({ shouldClearNativeTimers: true, toFake: ["setTimeout", "clearTimeout"] });
+		defer("Restore fake timers", () => clock.restore());
+
+		const pendingResponse = new PromiseCompleter<f.SupportedPlatformsResponse>();
+		defer("Resolve pending getSupportedPlatforms", () => pendingResponse.resolve({ platformTypes: {} }));
+		sb.stub(daemon, "getSupportedPlatforms").returns(pendingResponse.promise);
+
+		let settled = false;
+		const platformsPromise = dm.tryGetSupportedPlatformTypes("fake").then((result) => {
+			settled = true;
+			return result;
+		});
+		await clock.tickAsync(dm.unresponsiveTimeoutPeriodSeconds * 1000 - 1);
+		assert.equal(settled, false);
+
+		await clock.tickAsync(1);
+		assert.equal(await platformsPromise, undefined);
 	});
 
 	it("fuzzy matches devices by ID", async () => {
@@ -567,12 +585,13 @@ describe("device_manager", () => {
 	});
 
 	it("logs an error when getEmulators fails in constructor or directly", async () => {
-		const errorStub = sb.stub(logger, "error");
-		sb.stub(daemon, "getEmulators").rejects("daemon getEmulators failed");
+		const errorSpy = sb.spy(logger, "error");
+		sb.stub(daemon, "getEmulators").rejects(new Error("daemon getEmulators failed"));
 
 		const emulators = await dm.getPickableEmulators(true);
 		assert.deepStrictEqual(emulators, []);
-		assert.equal(errorStub.called, true);
+		assert.equal(errorSpy.calledOnce, true);
+		assert.match(errorMessageWithStack(errorSpy.firstCall.args[0]), /daemon getEmulators failed/);
 	});
 
 	it("getPickableEmulators respects flutterShowEmulators never and local when remote, and includes emulator-creator", async () => {
@@ -671,6 +690,7 @@ describe("device_manager", () => {
 		let acceptHandler: (() => void) | undefined;
 		let hideHandler: (() => void) | undefined;
 		let shownQuickPick: vs.QuickPick<PickableDevice> | undefined;
+		const getShownQuickPick = () => shownQuickPick;
 
 		sb.stub(vs.window, "createQuickPick").callsFake(() => {
 			const qp = {
@@ -699,8 +719,8 @@ describe("device_manager", () => {
 		const pickerPromise = dm.showDevicePicker(undefined, undefined);
 
 		// Wait until quickPick.show() has been called.
-		while (!shownQuickPick)
-			await new Promise((resolve) => setImmediate(resolve));
+		await waitForResult(() => !!shownQuickPick, "QuickPick was not shown");
+		assert.ok(shownQuickPick);
 
 		// Connect and disconnect a device while picker is open to trigger dynamic list updates.
 		await daemon.connect(emulatedAndroidMobile, true);
@@ -719,22 +739,29 @@ describe("device_manager", () => {
 
 		// Also test dismissing the picker (and getPickableEmulators rejecting after dismissal).
 		shownQuickPick = undefined;
-		let rejectEmulators: ((e: Error) => void) | undefined;
-		sb.stub(dm, "getPickableEmulators").returns(new Promise((_, reject) => {
-			rejectEmulators = reject;
-		}));
+		const emulatorsCompleter = new PromiseCompleter<PickableDevice[]>();
+		sb.stub(dm, "getPickableEmulators").returns(emulatorsCompleter.promise);
 
 		const dismissPromise = dm.showDevicePicker(["android"], undefined);
-		while (!shownQuickPick)
-			await new Promise((resolve) => setImmediate(resolve));
+		await waitForResult(() => !!shownQuickPick, "QuickPick was not shown");
+		const dismissedQuickPick = getShownQuickPick();
+		assert.ok(dismissedQuickPick);
 
 		hideHandler!();
 		const dismissedResult = await dismissPromise;
 		assert.equal(dismissedResult, undefined);
 
-		// Reject getPickableEmulators after quickPickIsValid is false to cover !quickPickIsValid and catch block.
-		rejectEmulators!(new Error("late emulator failure"));
-		await new Promise((resolve) => setImmediate(resolve));
+		// Reject getPickableEmulators after quickPickIsValid is false to verify the error is logged
+		// without mutating picker items after hide.
+		const errorSpy = sb.spy(logger, "error");
+		const getPickableDevicesSpy = sb.spy(dm, "getPickableDevices");
+		const itemsAfterDismiss = dismissedQuickPick.items;
+		const lateError = new Error("late emulator failure");
+		emulatorsCompleter.reject(lateError);
+		await waitForResult(() => errorSpy.called, "Expected late emulator failure to be logged");
+		assert.equal(errorSpy.calledOnceWithExactly(lateError), true);
+		assert.equal(getPickableDevicesSpy.called, false);
+		assert.equal(dismissedQuickPick.items, itemsAfterDismiss);
 	});
 
 	it("selectDeviceById and selectDeviceByPlatformType handle valid, invalid, and undefined inputs", async () => {
@@ -1015,15 +1042,22 @@ describe("device_manager", () => {
 		daemon.supportedPlatforms = ["android"];
 		dm.shortCacheForSupportedPlatforms = undefined;
 
-		// 1 supported, 1 unsupported -> "(1 supported for workspace)"
+		// 0 devices -> "No Device" and no tooltip.
+		await dm.updateStatusBar();
+		assert.equal(dm.statusBarItem.text, "No Device");
+		assert.equal(dm.statusBarItem.tooltip, undefined);
+
+		// 1 supported, 1 unsupported -> "(1 supported for workspace)".
 		await daemon.connect(physicalAndroidMobile, false);
 		await daemon.connect(desktop, false);
 		await dm.updateStatusBar();
+		assert.equal(dm.statusBarItem.text, `${physicalAndroidMobile.name} (${physicalAndroidMobile.platform})`);
 		assert.equal(dm.statusBarItem.tooltip, "2 Devices Connected (1 supported for workspace)");
 
-		// 2 supported, 1 unsupported -> "(2 supported for workspace)"
+		// 2 supported, 1 unsupported -> "(2 supported for workspace)".
 		await daemon.connect(emulatedAndroidMobile, false);
 		await dm.updateStatusBar();
+		assert.equal(dm.statusBarItem.text, `${androidEmulator.name} (${emulatedAndroidMobile.platform} emulator)`);
 		assert.equal(dm.statusBarItem.tooltip, "3 Devices Connected (2 supported for workspace)");
 	});
 
@@ -1377,7 +1411,6 @@ describe("device_manager", () => {
 class FakeFlutterDaemon extends FakeProcessStdIOService<unknown> implements IFlutterDaemon {
 	public capabilities = DaemonCapabilities.empty;
 	public supportedPlatforms: f.PlatformType[] | undefined;
-	public supportedPlatformsDelaySeconds: number | undefined;
 
 	public async enablePlatformGlobally(_platformType: string): Promise<void> { }
 
@@ -1426,12 +1459,9 @@ class FakeFlutterDaemon extends FakeProcessStdIOService<unknown> implements IFlu
 	public createEmulator(_name?: string): Thenable<{ success: boolean; emulatorName: string; error: string; }> {
 		throw new Error("Method not implemented.");
 	}
-	public async getSupportedPlatforms(projectRoot: string): Promise<f.SupportedPlatformsResponse> {
+	public getSupportedPlatforms(projectRoot: string): Promise<f.SupportedPlatformsResponse> {
 		if (!projectRoot)
-			throw new Error("projectRoot must be specified!");
-
-		if (this.supportedPlatformsDelaySeconds)
-			await delay(this.supportedPlatformsDelaySeconds * 1000);
+			return Promise.reject(new Error("projectRoot must be specified!"));
 
 		const platformTypes = Object.fromEntries<{ isSupported: boolean }>(
 			[
@@ -1440,7 +1470,7 @@ class FakeFlutterDaemon extends FakeProcessStdIOService<unknown> implements IFlu
 				["dummy-platform", { isSupported: false }]
 			]
 		);
-		return { platformTypes };
+		return Promise.resolve({ platformTypes });
 	}
 
 	public serveDevTools(): Promise<f.ServeDevToolsResponse> {
