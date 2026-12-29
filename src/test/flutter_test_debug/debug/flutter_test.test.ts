@@ -518,39 +518,34 @@ describe("flutter test debugger", () => {
 		it("and includes dependencies and excludes configured paths", async () => {
 			let terminatedSession: vs.DebugSession | undefined;
 			const endSub = vs.debug.onDidTerminateDebugSession((s) => terminatedSession = s);
-			try {
-				// Discover tests.
-				await openFile(flutterHelloWorldExampleTestFile);
-				await getExpectedOutline();
+			defer("Dispose onDidTerminateDebugSession subscription", () => endSub.dispose());
 
-				const controller = privateApi.testController!;
-				const suiteNode = findSuiteNode(fsPath(flutterHelloWorldExampleTestFile));
-				const testRequest = new vs.TestRunRequest([suiteNode]);
+			// Discover tests.
+			await openFile(flutterHelloWorldExampleTestFile);
+			await getExpectedOutline();
 
-				await controller.runTests(false, true, testRequest, fakeCancellationToken);
+			const controller = privateApi.testController!;
+			const suiteNode = findSuiteNode(fsPath(flutterHelloWorldExampleTestFile));
+			const testRequest = new vs.TestRunRequest([suiteNode]);
 
-				assert(addCoverageStub?.called);
-				const coverageFiles = addCoverageStub.getCalls().map((call) => fsPath((call.args[0] as DartFileCoverage).uri));
-				assert.deepStrictEqual(coverageFiles, [fsPath(flutterHelloWorldExamplePrinterFile), fsPath(flutterHelloWorldPrinterFile)]);
+			await controller.runTests(false, true, testRequest, fakeCancellationToken);
 
-				// Re-parse the generated coverage with an exclude pattern without re-running `flutter test`.
-				assert.ok(terminatedSession);
-				addCoverageStub.resetHistory();
-				await setConfigForTest("dart", "coverageExcludePatterns", ["**/example/**"]);
-				const run = controller.controller.createTestRun(testRequest);
-				try {
-					controller.registerTestRun(terminatedSession.configuration.dartCodeDebugSessionID as string, run, { wasStartedByTestRunner: true });
-					controller.handleDebugSessionEnd(terminatedSession);
-				} finally {
-					run.end();
-				}
+			assert(addCoverageStub?.called);
+			const coverageFiles = addCoverageStub.getCalls().map((call) => fsPath((call.args[0] as DartFileCoverage).uri));
+			assert.deepStrictEqual(coverageFiles, [fsPath(flutterHelloWorldExamplePrinterFile), fsPath(flutterHelloWorldPrinterFile)]);
 
-				assert(addCoverageStub?.called);
-				const filteredCoverageFiles = addCoverageStub.getCalls().map((call) => fsPath((call.args[0] as DartFileCoverage).uri));
-				assert.deepStrictEqual(filteredCoverageFiles, [fsPath(flutterHelloWorldPrinterFile)]);
-			} finally {
-				endSub.dispose();
-			}
+			// Re-parse the generated coverage with an exclude pattern without re-running `flutter test`.
+			assert.ok(terminatedSession);
+			addCoverageStub.resetHistory();
+			await setConfigForTest("dart", "coverageExcludePatterns", ["**/example/**"]);
+			const run = controller.controller.createTestRun(testRequest);
+			defer("End test run", () => run.end());
+			controller.registerTestRun(terminatedSession.configuration.dartCodeDebugSessionID as string, run, { wasStartedByTestRunner: true });
+			controller.handleDebugSessionEnd(terminatedSession);
+
+			assert(addCoverageStub?.called);
+			const filteredCoverageFiles = addCoverageStub.getCalls().map((call) => fsPath((call.args[0] as DartFileCoverage).uri));
+			assert.deepStrictEqual(filteredCoverageFiles, [fsPath(flutterHelloWorldPrinterFile)]);
 		});
 
 		it("uses correct regex for --coverage-package", () => {
