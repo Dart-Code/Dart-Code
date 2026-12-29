@@ -10,7 +10,7 @@ import * as f from "../../shared/flutter/daemon_interfaces";
 import { IAmDisposable, IFlutterDaemon, SpawnedProcess } from "../../shared/interfaces";
 import * as processes from "../../shared/processes";
 import { UnknownResponse } from "../../shared/services/interfaces";
-import { errorMessageWithStack, PromiseCompleter } from "../../shared/utils";
+import { PromiseCompleter } from "../../shared/utils";
 import { fsPath } from "../../shared/utils/fs";
 import { FlutterDeviceManager, PickableDevice } from "../../shared/vscode/device_manager";
 import * as vsUtils from "../../shared/vscode/utils";
@@ -137,23 +137,33 @@ describe("device_manager", () => {
 		assert.equal(em.label, "$(play) Start My custom emulator");
 	});
 
-	it("includes cold boot option for Android emulators only", async () => {
-		// Set a daemon version that does not support cold boot
+	it("includes cold boot option for standard Android emulators only", async () => {
+		// Set a daemon version that does not support cold boot.
 		daemon.capabilities = new DaemonCapabilities("0.6.0");
 		let emulators = await dm.getPickableEmulators(true);
-		let coldBootable = emulators.filter((e) => e.coldBoot !== undefined && e.coldBoot === true);
+		let coldBootable = emulators.filter((e) => e.coldBoot === true);
 		assert.equal(coldBootable.length, 0);
 
-		// Set a daemon version that supports cold boot
+		// Set a daemon version that supports cold boot.
 		daemon.capabilities = new DaemonCapabilities("0.6.1");
 		emulators = await dm.getPickableEmulators(true);
-		coldBootable = emulators.filter((e) => e.coldBoot !== undefined && e.coldBoot === true);
-		const androidEmulators = emulators.filter((e) => e.device.platformType === "android" && e.device.type === "emulator");
+		coldBootable = emulators.filter((e) => e.coldBoot === true);
+		const androidEmulators = emulators.filter((e) => !e.coldBoot && e.device.platformType === "android" && e.device.type === "emulator");
 		assert.ok(androidEmulators.length > 0);
-		// Expect that all android emulators have a coldboot version
-		assert.equal(coldBootable.length, androidEmulators.length);
-		// All cold boot entries should have the type android
-		coldBootable.forEach((e) => assert.equal(e.device.platformType, "android"));
+		// Expect a cold boot entry only for standard Android emulators, not custom-emulator overrides.
+		assert.deepStrictEqual(
+			coldBootable.map((e) => e.device.id),
+			androidEmulators.map((e) => e.device.id),
+		);
+		coldBootable.forEach((e) => {
+			assert.equal(e.device.platformType, "android");
+			assert.equal(e.device.type, "emulator");
+		});
+		const customAndroidEntries = emulators.filter((e) => e.device.id === customEmulator2.id);
+		assert.equal(customAndroidEntries.length, 1);
+		assert.equal(customAndroidEntries[0].device.platformType, "android");
+		assert.equal(customAndroidEntries[0].device.type, "custom-emulator");
+		assert.equal(customAndroidEntries[0].coldBoot, false);
 	});
 
 	it("overrides real emulators with custom definitions", async () => {
@@ -586,12 +596,12 @@ describe("device_manager", () => {
 
 	it("logs an error when getEmulators fails in constructor or directly", async () => {
 		const errorSpy = sb.spy(logger, "error");
-		sb.stub(daemon, "getEmulators").rejects(new Error("daemon getEmulators failed"));
+		const error = new Error("daemon getEmulators failed");
+		sb.stub(daemon, "getEmulators").rejects(error);
 
 		const emulators = await dm.getPickableEmulators(true);
 		assert.deepStrictEqual(emulators, []);
-		assert.equal(errorSpy.calledOnce, true);
-		assert.match(errorMessageWithStack(errorSpy.firstCall.args[0]), /daemon getEmulators failed/);
+		assert.equal(errorSpy.calledOnceWithExactly(error), true);
 	});
 
 	it("getPickableEmulators respects flutterShowEmulators never and local when remote, and includes emulator-creator", async () => {
