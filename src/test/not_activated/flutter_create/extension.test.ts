@@ -249,7 +249,6 @@ describe("command", () => {
 
 		const showOpenDialog = sb.stub(vs.window, "showOpenDialog");
 		const tempFolder = getRandomTempFolder();
-		defer("delete temp folder", () => tryDelete(tempFolder));
 		showOpenDialog.resolves([vs.Uri.file(tempFolder)]);
 
 		stubCreateInputBoxActions([
@@ -301,7 +300,6 @@ describe("command", () => {
 
 		const showOpenDialog = sb.stub(vs.window, "showOpenDialog");
 		const tempFolder = getRandomTempFolder();
-		defer("delete temp folder", () => tryDelete(tempFolder));
 		showOpenDialog.resolves([vs.Uri.file(tempFolder)]);
 
 		stubCreateInputBoxActions([
