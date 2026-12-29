@@ -9,6 +9,7 @@ describe("move top level to file refactor", () => {
 
 	describe("without interactive forms", () => {
 		beforeEach(function () {
+			// TODO(dantup): this is never the case so consider just removing these tests.
 			if (privateApi.dartCapabilities.supportsInteractiveForms)
 				this.skip();
 		});
