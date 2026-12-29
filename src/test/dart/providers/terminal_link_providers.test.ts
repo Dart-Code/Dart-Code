@@ -506,29 +506,40 @@ describe("DartPackageUriTerminalLinkProvider", () => {
 
 	describe("provideDocumentLinks", () => {
 		it("returns empty array for non-Dart documents or when project root is not found", async () => {
-			const yamlDoc = await vs.workspace.openTextDocument(helloWorldPubspec);
-			assert.deepStrictEqual(await provider.provideDocumentLinks(yamlDoc, fakeCancellationToken), []);
+			// Populate a valid project root and package map with a resolvable link so each
+			// sub-case fails if its guard stops returning an empty array.
+			bestProjectRoot = fsPath(helloWorldFolder);
+			provider.packageMaps = {
+				[fsPath(helloWorldFolder)]: fakePackageMap({ foo: "/foo" }, () => file1),
+			};
 
-			const dartDoc = await vs.workspace.openTextDocument(emptyFile);
+			await openFile(helloWorldPubspec);
+			await setTestContent("# See package:foo/main.dart:5:8 for details\n");
+			assert.deepStrictEqual(await provider.provideDocumentLinks(currentDoc(), fakeCancellationToken), []);
+
+			await openFile(emptyFile);
+			await setTestContent("// See package:foo/main.dart:5:8 for details\n");
+			const dartDoc = currentDoc();
 			bestProjectRoot = undefined;
 			assert.deepStrictEqual(await provider.provideDocumentLinks(dartDoc, fakeCancellationToken), []);
 
 			bestProjectRoot = "/unknown/project";
-			provider.packageMaps = {
-				[fsPath(helloWorldFolder)]: fakePackageMap({ foo: "/foo" }, () => file1),
-			};
 			assert.deepStrictEqual(await provider.provideDocumentLinks(dartDoc, fakeCancellationToken), []);
 
 			// Also returns empty array if onPackageMapChange invalidates packageMaps during discovery.
 			bestProjectRoot = fsPath(helloWorldFolder);
 			provider.packageMaps = undefined;
 			provider.packageMapDiscovery = undefined;
+			let packageMapInvalidated = false;
 			sb.stub(PackageMap, "loadForProject").callsFake((_logger, projectFolder) => {
-				if (projectFolder.endsWith("nested_flutter_example"))
+				if (projectFolder.endsWith("nested_flutter_example")) {
+					packageMapInvalidated = true;
 					workspaceContext.events.onPackageMapChange.fire();
+				}
 				return fakePackageMap({ foo: "/foo" }, () => file1);
 			});
 			assert.deepStrictEqual(await provider.provideDocumentLinks(dartDoc, fakeCancellationToken), []);
+			assert.equal(packageMapInvalidated, true);
 		});
 
 		it("discovers package maps and resolves links from current project or fallback projects", async () => {
@@ -549,7 +560,8 @@ describe("DartPackageUriTerminalLinkProvider", () => {
 				if (projectFolder === fsPath(helloWorldExampleSubFolder)) {
 					return fakePackageMap(
 						{ bar: "/bar" },
-						(uri: string) => uri === "package:bar/other.dart" ? file2 : undefined,
+						// Also resolve invalidated/gone.dart so fallback resolution produces an extra link if packageMaps was not cleared.
+						(uri: string) => uri === "package:bar/other.dart" || uri === "package:invalidated/gone.dart" ? file2 : undefined,
 					);
 				}
 				return fakePackageMap({}, () => undefined);
@@ -573,6 +585,7 @@ describe("DartPackageUriTerminalLinkProvider", () => {
 			assert.deepStrictEqual(links[1].range, rangeOf("|package:bar/other.dart:10|", doc));
 			assert.equal(fsPath(links[1].target!), file2);
 			assert.equal(links[1].target!.fragment, "10");
+			assert.equal(provider.packageMaps, undefined);
 		});
 	});
 });
