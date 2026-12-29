@@ -26,7 +26,7 @@ describe("pub add", () => {
 		spawn.assertFlutterCalls([{ cwd: fsPath(flutterHelloWorldFolder), args: ["pub", "add", "collection", "--dev"] }]);
 	});
 
-	it("can add a Flutter SDK dependency using command", async () => {
+	it("can add a Flutter SDK dev-dependency using command", async () => {
 		const spawn = ChildProcessSpawnStub.flutterPub();
 		sb.stub(privateApi.addDependencyCommand, "promptForPackageInfo").resolves("flutter_localizations");
 		sb.stub(vs.window, "showQuickPick").resolves([{ path: fsPath(flutterHelloWorldFolder) }]);

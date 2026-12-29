@@ -15,11 +15,11 @@ describe("dart_reference_provider", () => {
 
 	it("returns expected location for definition of field reference", async () => {
 		const definition = await getDefinition(positionOf("a.myTestNum^Field"));
-		assert.deepStrictEqual(uriFor(definition).toString(), currentDoc().uri.toString());
+		assert.equal(uriFor(definition).toString(), currentDoc().uri.toString());
 		assert.deepStrictEqual(rangeFor(definition), rangeOf("|num? myTestNumField|;"));
 	});
 
-	it("returns expected location for references of field reference", async () => {
+	it("returns expected locations for references of method", async () => {
 		const references = await getReferencesFor("void meth^odTakingString(String a)");
 		assert.ok(references);
 		assert.equal(references.length, 3);
