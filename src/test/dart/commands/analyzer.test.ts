@@ -29,7 +29,12 @@ describe("toggle show TODOs", () => {
 	beforeEach(async () => {
 		await activate(helloWorldMainFile);
 		refresh();
-		// Clear overrides to start from a clean state.
+		// Clear overrides before and after each test so showTodos does not leak into hello_world/.vscode/settings.json.
+		defer("Reset showTodos settings", async () => {
+			refresh();
+			await config.update(settingName, undefined, vs.ConfigurationTarget.Global);
+			await config.update(settingName, undefined, vs.ConfigurationTarget.Workspace);
+		});
 		await config.update(settingName, undefined, vs.ConfigurationTarget.Global);
 		await config.update(settingName, undefined, vs.ConfigurationTarget.Workspace);
 		refresh();
@@ -147,7 +152,7 @@ describe("analyzer", () => {
 		});
 
 		it("logs an error for unknown URI schemes", () => {
-			const loggerError = sb.stub(privateApi.logger, "error");
+			const loggerError = sb.spy(privateApi.logger, "error");
 			const handler = getOpenUriHandler();
 
 			handler({ uri: "ftp://example.com/file" });
@@ -472,6 +477,7 @@ describe("analyzer", () => {
 
 			sendRequest.withArgs(ReanalyzeRequest.type).resolves();
 			await privateApi.analyzer.forceReanalyze();
+			assert.ok(sendRequest.calledOnceWithExactly(ReanalyzeRequest.type));
 			assert.ok(showErrorMessage.notCalled);
 		});
 
@@ -620,9 +626,29 @@ describe("analyzer", () => {
 				],
 			};
 
+			const createFileSpy = sb.spy(vs.WorkspaceEdit.prototype, "createFile");
+			const renameFileSpy = sb.spy(vs.WorkspaceEdit.prototype, "renameFile");
+			const deleteFileSpy = sb.spy(vs.WorkspaceEdit.prototype, "deleteFile");
 			const setSpy = sb.spy(vs.WorkspaceEdit.prototype, "set");
 			const result = await p2c.asWorkspaceEdit(wsEdit);
 			assert.ok(result);
+
+			const expectedMetadata: vs.WorkspaceEditEntryMetadata = { label: "Annotation 1", needsConfirmation: true, description: "Test annotation" };
+			assert.ok(createFileSpy.calledOnce);
+			assert.equal(createFileSpy.firstCall.args[0].toString(), vs.Uri.parse("file:///test/new.dart").toString());
+			assert.deepEqual(createFileSpy.firstCall.args[1], { overwrite: true });
+			assert.deepEqual(createFileSpy.firstCall.args[2], expectedMetadata);
+
+			assert.ok(renameFileSpy.calledOnce);
+			assert.equal(renameFileSpy.firstCall.args[0].toString(), vs.Uri.parse("file:///test/old.dart").toString());
+			assert.equal(renameFileSpy.firstCall.args[1].toString(), vs.Uri.parse("file:///test/renamed.dart").toString());
+			assert.deepEqual(renameFileSpy.firstCall.args[2], { ignoreIfExists: true });
+			assert.deepEqual(renameFileSpy.firstCall.args[3], expectedMetadata);
+
+			assert.ok(deleteFileSpy.calledOnce);
+			assert.equal(deleteFileSpy.firstCall.args[0].toString(), vs.Uri.parse("file:///test/delete.dart").toString());
+			assert.deepEqual(deleteFileSpy.firstCall.args[1], { recursive: false });
+			assert.equal(deleteFileSpy.firstCall.args[2], undefined);
 
 			assert.ok(setSpy.calledOnce);
 			const setEdits = setSpy.firstCall.args[1] as Array<[(vs.TextEdit & { isCustomSnippet?: boolean }) | vs.SnippetTextEdit, vs.WorkspaceEditEntryMetadata | undefined]>;
@@ -1108,13 +1134,14 @@ describe("analyzer", () => {
 
 	describe("lifecycle and DTD helpers", () => {
 		it("connectToDtd handles undefined DTD and logs error on failure", async () => {
+			sb.stub(privateApi.dartCapabilities, "supportsLspOverDtd").get(() => true);
+			const sendRequest = sb.stub(privateApi.analyzer.client, "sendRequest").rejects(new Error("DTD error"));
 			await privateApi.analyzer.connectToDtd(undefined);
+			assert.ok(sendRequest.notCalled);
 
-			const loggerError = sb.stub(privateApi.logger, "error");
-			sb.stub(privateApi.analyzer.client, "sendRequest").rejects(new Error("DTD error"));
+			const loggerError = sb.spy(privateApi.logger, "error");
 			await privateApi.analyzer.connectToDtd({ dtdUri: Promise.resolve("ws://127.0.0.1:1234/ws") } as unknown as DartToolingDaemon);
-			if (privateApi.dartCapabilities.supportsLspOverDtd)
-				assert.ok(loggerError.calledOnce);
+			assert.ok(loggerError.calledOnce);
 		});
 
 		it("reconnects to DTD when LanguageClient restarts", async () => {
@@ -1202,8 +1229,11 @@ describe("analyzer", () => {
 		});
 
 		it("initializationFailedHandler logs warning and returns false", () => {
+			const loggerWarn = sb.spy(privateApi.logger, "warn");
 			const res = privateApi.analyzer.client.clientOptions.initializationFailedHandler!(new Error("init failed"));
 			assert.equal(res, false);
+			assert.ok(loggerWarn.calledOnce);
+			assert.equal(loggerWarn.firstCall.args[0], "Failed to initialize LSP server: Error: init failed");
 		});
 
 		it("handleDisposeCleanup resolves immediately when process has already exited", async () => {
@@ -1228,21 +1258,19 @@ describe("analyzer", () => {
 
 		it("handleDisposeCleanup kills process if it does not exit within timeout", async () => {
 			const clock = sb.useFakeTimers();
-			try {
-				const hungProc = {
-					exitCode: null,
-					pid: 1234,
-					signalCode: null,
-					once: () => undefined,
-					kill: sb.spy(),
-				};
-				const p2 = privateApi.analyzer.handleDisposeCleanup(hungProc as unknown as SpawnedProcess);
-				clock.tick(3000);
-				await p2;
-				assert.ok(hungProc.kill.calledOnce);
-			} finally {
-				clock.restore();
-			}
+			// Restore fake timers before other deferred cleanup hooks (such as log-capture delays) run.
+			defer("restore fake timers", () => clock.restore());
+			const hungProc = {
+				exitCode: null,
+				pid: 1234,
+				signalCode: null,
+				once: () => undefined,
+				kill: sb.spy(),
+			};
+			const p2 = privateApi.analyzer.handleDisposeCleanup(hungProc as unknown as SpawnedProcess);
+			clock.tick(3000);
+			await p2;
+			assert.ok(hungProc.kill.calledOnce);
 		});
 
 		it("handleDisposeCleanup resolves immediately without killing when process has no PID", async () => {
@@ -1323,6 +1351,13 @@ describe("analyzer", () => {
 					serverIn.end();
 				});
 				return Promise.resolve({ reader: serverOut, writer: serverIn });
+			});
+			defer("Recover analyzer if reload test failed", async () => {
+				spawnServerStub.restore();
+				if (privateApi.analyzer.client.state !== ls.State.Running) {
+					await vs.commands.executeCommand("_dart.reloadExtension", ExtensionRestartReason.Test);
+					await privateApi.analyzer.onReady;
+				}
 			});
 
 			await vs.commands.executeCommand("_dart.reloadExtension", ExtensionRestartReason.Test);
