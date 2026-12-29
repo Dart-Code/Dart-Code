@@ -119,6 +119,8 @@ export class SharedDebugSession {
 	private startPromise: Promise<DartDebugClient> | undefined;
 	/** Whether the isolate is currently stopped at a breakpoint/pause event. */
 	private isPaused = false;
+	/** Monotonic count of non-entry `stopped` events so a delayed resume response cannot clear a newer pause. */
+	private stopCount = 0;
 	/** In-flight reload promise started by {@link startReload} (defaults to `client.hotReload()`), awaited before later reloads or in `afterEach`. */
 	private pendingReload: Promise<unknown> | undefined;
 	/** Source file paths that currently have breakpoints set during this session, cleared in `afterEach`. */
@@ -194,18 +196,10 @@ export class SharedDebugSession {
 					return (location: { line: number; path: string }, expectedStopLocation?: IPartialLocation) => this.reloadToBreakpoint(target, location, expectedStopLocation);
 				if (prop === "setBreakpointsRequest")
 					return (args: Parameters<DartDebugClient["setBreakpointsRequest"]>[0]) => this.setBreakpoints(target, args);
-				if (prop === "resume") {
-					return () => {
-						this.isPaused = false;
-						return target.resume();
-					};
-				}
-				if (prop === "continueRequest") {
-					return (args: Parameters<DartDebugClient["continueRequest"]>[0]) => {
-						this.isPaused = false;
-						return target.continueRequest(args);
-					};
-				}
+				if (prop === "resume")
+					return () => this.runResume(target, () => target.resume());
+				if (prop === "continueRequest")
+					return (args: Parameters<DartDebugClient["continueRequest"]>[0]) => this.runResume(target, () => target.continueRequest(args));
 				if (prop === "hotReload") {
 					return async (options?: { skipDelay?: boolean }) => {
 						await this.prepareReload(target, "hot reload", options?.skipDelay);
@@ -236,11 +230,32 @@ export class SharedDebugSession {
 						return proxy;
 					};
 				}
+				if (prop === "waitForEvent") {
+					// Invoke through `proxy` so waitForEvent's internal `this.on`/`this.removeListener` calls
+					// are tracked in `testListeners` and removed in `afterEach` if the wait times out or aborts.
+					return (...args: Parameters<DartDebugClient["waitForEvent"]>) => target.waitForEvent.apply(proxy, args);
+				}
 				const value: unknown = Reflect.get(target, prop, target);
 				return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
 			},
 		});
 		return proxy;
+	}
+
+	/**
+	 * Executes a resume/continue request and clears {@link isPaused} only after it succeeds,
+	 * unless the session changed or a newer non-entry stop event arrived while awaiting.
+	 *
+	 * @param client Underlying shared debug client backing the active proxy.
+	 * @param action Async resume/continue call to execute.
+	 * @returns The response returned by `action`.
+	 */
+	private async runResume<T>(client: DartDebugClient, action: () => Promise<T>): Promise<T> {
+		const stopCount = this.stopCount;
+		const result = await action();
+		if (this.client === client && this.stopCount === stopCount)
+			this.isPaused = false;
+		return result;
 	}
 
 	/**
@@ -430,8 +445,10 @@ export class SharedDebugSession {
 	 */
 	private attachListeners(client: DartDebugClient): void {
 		client.on("stopped", (event?: DebugProtocol.StoppedEvent) => {
-			if (event?.body?.reason !== "entry")
+			if (event?.body?.reason !== "entry") {
 				this.isPaused = true;
+				this.stopCount++;
+			}
 		});
 		client.on("continued", () => {
 			this.isPaused = false;
