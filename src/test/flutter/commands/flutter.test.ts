@@ -679,9 +679,18 @@ describe("flutter commands", () => {
 			assert.deepEqual(draft.platforms, ["ios"]);
 		});
 
-		it("leaves draft values unchanged when cancelling enum or multi-enum sub-pickers", async () => {
+		it("does not update draft values when cancelling enum or multi-enum sub-pickers", async () => {
 			const projectFolder = getRandomTempFolder();
 			const draft = newDraft({ androidLanguage: "kotlin", platforms: ["ios"] });
+			const setValueSpies: sinon.SinonSpy[] = [];
+			const origGetMetadata = privateApi.flutterCommands.getFlutterCreateSettingsEditMetadata.bind(privateApi.flutterCommands);
+			sb.stub(privateApi.flutterCommands, "getFlutterCreateSettingsEditMetadata").callsFake((d) =>
+				origGetMetadata(d).map((item) => {
+					if ("settingKind" in item && (item.label === "Android Language" || item.label === "Platforms"))
+						setValueSpies.push(sb.spy(item, "setValue"));
+					return item;
+				}),
+			);
 			stubCreateInputBoxActions([
 				{ kind: "settings" },
 				{ kind: "accept", value: "cancelled_subpicker_project" },
@@ -698,6 +707,8 @@ describe("flutter commands", () => {
 
 			assert.equal(result.name, "cancelled_subpicker_project");
 			assert.equal(result.openedSettingsEditor, true);
+			assert.ok(setValueSpies.length > 0);
+			assert.ok(setValueSpies.every((spy) => spy.notCalled));
 			assert.equal(draft.androidLanguage, "kotlin");
 			assert.deepEqual(draft.platforms, ["ios"]);
 		});
