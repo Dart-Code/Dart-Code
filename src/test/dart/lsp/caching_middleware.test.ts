@@ -121,22 +121,38 @@ describe("caching middleware", () => {
 		});
 
 		it("invalidates cache when document is edited", async () => {
-			const { provideDocumentSymbols } = createTestHarness();
-			const doc = await vs.workspace.openTextDocument({ content: "class A {}", language: "dart" });
-			const editor = await vs.window.showTextDocument(doc);
+			let changeListener: ((e: vs.TextDocumentChangeEvent) => void) | undefined;
+			mock.method(vs.workspace, "onDidChangeTextDocument", (listener: (e: vs.TextDocumentChangeEvent) => void) => {
+				changeListener = listener;
+				return { dispose: () => { } };
+			});
 
+			const { provideDocumentSymbols } = createTestHarness();
+			const docV1 = createFakeDocument("file:///test/edit.dart", 1);
+			const docV2 = createFakeDocument("file:///test/edit.dart", 2);
 			const symbols1 = [createFakeSymbol("A")];
 			const symbols2 = [createFakeSymbol("B")];
+
 			let callCount = 0;
 			const nextMock = mock.fn(() => ++callCount === 1 ? symbols1 : symbols2);
 
-			const res1 = await provideDocumentSymbols(doc, fakeCancellationToken, nextMock);
+			const res1 = await provideDocumentSymbols(docV1, fakeCancellationToken, nextMock);
 			assert.strictEqual(res1, symbols1);
 			assert.equal(nextMock.mock.callCount(), 1);
 
-			await editor.edit((eb) => eb.replace(new vs.Range(new vs.Position(0, 0), new vs.Position(0, 10)), "class B {}"));
+			assert.ok(changeListener);
 
-			const res2 = await provideDocumentSymbols(doc, fakeCancellationToken, nextMock);
+			// A change event with the same version should not evict the cached entry.
+			changeListener({ document: docV1, contentChanges: [], reason: undefined });
+			const resUnchanged = await provideDocumentSymbols(docV1, fakeCancellationToken, nextMock);
+			assert.strictEqual(resUnchanged, symbols1);
+			assert.equal(nextMock.mock.callCount(), 1);
+
+			// Simulate a document change event with a new version.
+			changeListener({ document: docV2, contentChanges: [], reason: undefined });
+
+			// Requesting again with version 1 should re-fetch because it was evicted on change.
+			const res2 = await provideDocumentSymbols(docV1, fakeCancellationToken, nextMock);
 			assert.strictEqual(res2, symbols2);
 			assert.equal(nextMock.mock.callCount(), 2);
 		});
