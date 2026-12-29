@@ -3,9 +3,8 @@ import * as fs from "fs";
 import * as path from "path";
 import * as vs from "vscode";
 import { LogCategory } from "../../shared/enums";
-import { internalApiSymbol } from "../../shared/symbols";
 import { fsPath } from "../../shared/utils/fs";
-import { activate, activateWithoutAnalysis, ext, logger, privateApi, waitForResult } from "../helpers";
+import { activate, logger, privateApi, waitForResult } from "../helpers";
 
 describe("flutter", () => {
 	beforeEach("activate", () => activate());
@@ -45,16 +44,11 @@ describe("flutter", () => {
 		await projectFileContainsExpectedString(pubspecFile, "A new Flutter plugin project");
 	});
 
-	it("triggered Flutter mode", async () => {
-		await waitForResult(() => ext.isActive, "Extension did not activate!", 10000);
-
-		const api = ext.exports[internalApiSymbol];
-		assert.equal(api.workspaceContext.hasAnyFlutterProjects, true);
+	it("triggered Flutter mode", () => {
+		assert.equal(privateApi.workspaceContext.hasAnyFlutterProjects, true);
 	});
 
-	it("used the correct output channel name", async () => {
-		await activateWithoutAnalysis(null);
-
+	it("used the correct output channel name", () => {
 		const channels = privateApi.getOutputChannelNames();
 		assert.deepStrictEqual(channels, [
 			"flutter (package:flutter_create_basic)",
@@ -69,11 +63,11 @@ describe("flutter", () => {
 });
 
 async function projectFileContainsExpectedString(fileToCheck: string, expectedString: string): Promise<void> {
-	// Creating the project may be a little slow, so allow up to 60 seconds for it.
+	// Creating the project may be a little slow, so allow up to 100 seconds for it.
 	logger.info("Waiting for file to exist", LogCategory.CI);
 	await waitForResult(() => fs.existsSync(fileToCheck), `${fileToCheck} did not exist`, 100000);
 
-	// Wait for up to 10 seconds for the content to match, as the file may be updated after creation.
+	// Wait for up to 30 seconds for the content to match, as the file may be updated after creation.
 	logger.info("Waiting for content match", LogCategory.CI);
 	const lowerExpectedString = expectedString.toLowerCase();
 	await waitForResult(() => {
@@ -85,5 +79,5 @@ async function projectFileContainsExpectedString(fileToCheck: string, expectedSt
 
 	const contents = fs.readFileSync(fileToCheck).toString().toLowerCase();
 	if (!contents.includes(lowerExpectedString))
-		assert.fail(`Did not find "${expectedString}'" in the file (${fileToCheck}):\n\n${contents}`);
+		assert.fail(`Did not find "${expectedString}" in the file (${fileToCheck}):\n\n${contents}`);
 }

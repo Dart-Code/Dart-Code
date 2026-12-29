@@ -5,7 +5,6 @@ import * as vs from "vscode";
 import { DebuggerType, VmServiceExtension } from "../../../shared/enums";
 import { TestDoneNotification } from "../../../shared/test_protocol";
 import { fsPath } from "../../../shared/utils/fs";
-import { waitFor } from "../../../shared/utils/promises";
 import { getLaunchConfig } from "../../../shared/utils/test";
 import { DartFileCoverage } from "../../../shared/vscode/coverage";
 import { DartDebugClient } from "../../dart_debug_client";
@@ -271,10 +270,10 @@ describe("flutter test debugger", () => {
 
 		// Allow some time for the debug service to register its Driver extension so we can find it when
 		// looking for the app debug session later.
-		await waitFor(
-			() => privateApi.debugSessions.find((s) => s.loadedServiceExtensions.includes(VmServiceExtension.Driver)),
-			100, // checkEveryMilliseconds
-			30000, // tryForMilliseconds
+		await waitForResult(
+			() => !!privateApi.debugSessions.find((s) => s.loadedServiceExtensions.includes(VmServiceExtension.Driver)),
+			"Flutter test driver service extension did not register",
+			30000,
 		);
 
 		// Run the integration tests
