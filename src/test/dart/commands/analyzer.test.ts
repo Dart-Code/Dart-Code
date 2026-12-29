@@ -15,7 +15,7 @@ import { SpawnedProcess } from "../../../shared/interfaces";
 import { DartToolingDaemon } from "../../../shared/services/tooling_daemon";
 import { fsPath } from "../../../shared/utils/fs";
 import { AnalyzerUpdateDiagnosticInformationFeature, UpdateDiagnosticInformationRequest } from "../../../shared/vscode/analyzer_update_diagnostic_information";
-import { activate, defer, emptyFile, ensureTestContent, fakeCancellationToken, helloWorldFolder, helloWorldMainFile, helloWorldMainLibFile, openFile, privateApi, sb, setConfigForTest, setTestContent, tryDelete, waitForResult } from "../../helpers";
+import { activate, defer, emptyFile, ensureTestContentWithSelection, fakeCancellationToken, helloWorldFolder, helloWorldMainFile, helloWorldMainLibFile, openFile, privateApi, sb, setConfigForTest, setTestContent, tryDelete, waitForResult } from "../../helpers";
 import { ChildProcessSpawnStub } from "../../mocks/child_process_spawn_stub";
 
 describe("toggle show TODOs", () => {
@@ -795,19 +795,20 @@ describe("analyzer", () => {
 			const zeroChoiceOnly = createSnippetAction("Zero choice only", "${0|a,b|}");
 			const zeroChoiceWithBracedFirst = createSnippetAction("Zero choice with ${1}", "${1:x} ${0|a,b|}");
 			const zeroChoiceWithBareFirst = createSnippetAction("Zero choice with $1", "$1 ${0|a,b|}");
+			const unclosedZeroChoice = createSnippetAction("Unclosed zero choice", "a ${0|x");
 
 			const results = await provideCodeActions(
 				doc,
 				range,
 				context,
 				fakeCancellationToken,
-				() => [standardCustomSnippet, zeroChoiceOnly, zeroChoiceWithBracedFirst, zeroChoiceWithBareFirst],
+				() => [standardCustomSnippet, zeroChoiceOnly, zeroChoiceWithBracedFirst, zeroChoiceWithBareFirst, unclosedZeroChoice],
 			);
 
 			assert.ok(results);
-			assert.equal(results.length, 4);
+			assert.equal(results.length, 5);
 
-			const expectedTexts = ["foo($1)", "${1|a,b|}", "${1:x} ${0|a,b|}", "$1 ${0|a,b|}"];
+			const expectedTexts = ["foo($1)", "${1|a,b|}", "${1:x} ${0|a,b|}", "$1 ${0|a,b|}", "a ${0|x"];
 			for (let i = 0; i < expectedTexts.length; i++) {
 				const action = results[i] as vs.CodeAction;
 				assert.equal(action.edit, undefined);
@@ -920,7 +921,7 @@ describe("analyzer", () => {
 			);
 
 			assert.ok(showErrorMessage.notCalled);
-			await ensureTestContent("void main() {\n  print('hi');\n}\n");
+			await ensureTestContentWithSelection("void main() {\n  print(|'hi'|);\n}\n");
 		});
 	});
 
