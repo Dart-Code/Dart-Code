@@ -369,6 +369,20 @@ describe("SdkUtils", () => {
 		fs.writeFileSync(filePath, content);
 	}
 
+	/**
+	 * Creates a symlink from `linkPath` to `targetPath`, falling back to a stubbed
+	 * `realpathSync` when symlink creation fails (such as on Windows without symlink privileges).
+	 */
+	function createSymlinkOrStub(targetPath: string, linkPath: string) {
+		try {
+			fs.symlinkSync(targetPath, linkPath);
+		} catch {
+			touchFile(linkPath);
+			const origRealpathSync = fileSystem.realpathSync.bind(fileSystem);
+			sb.stub(fileSystem, "realpathSync").callsFake((p: fs.PathLike) => p.toString() === linkPath ? targetPath : origRealpathSync(p));
+		}
+	}
+
 	function createFakeDartSdk(sdkDir: string, { useAotRuntime = false, version = "3.5.0" } = {}) {
 		touchFile(path.join(sdkDir, dartVMPath));
 		touchFile(path.join(sdkDir, useAotRuntime ? dartAotRuntimePath : analyzerSnapshotPath));
@@ -409,13 +423,7 @@ describe("SdkUtils", () => {
 
 			const symlinkPath = path.join(linkBinDir, executableNames.dart);
 			const targetPath = path.join(realSdkDir, dartVMPath);
-			try {
-				fs.symlinkSync(targetPath, symlinkPath);
-			} catch {
-				// On Windows without symlink privileges, stub realpathSync instead.
-				touchFile(symlinkPath);
-				sb.stub(fs, "realpathSync").callsFake((p: fs.PathLike) => p.toString() === symlinkPath ? targetPath : fs.realpathSync.native(p));
-			}
+			createSymlinkOrStub(targetPath, symlinkPath);
 
 			const res = privateApi.sdkUtils!.findDartSdk([linkBinDir]);
 			assert.equal(res.sdkPath, realSdkDir);
@@ -433,12 +441,7 @@ describe("SdkUtils", () => {
 			fs.mkdirSync(binDir, { recursive: true });
 
 			const flutterLink = path.join(binDir, executableNames.flutter);
-			try {
-				fs.symlinkSync(snapBinary, flutterLink);
-			} catch {
-				touchFile(flutterLink);
-				sb.stub(fs, "realpathSync").callsFake((p: fs.PathLike) => p.toString() === flutterLink ? snapBinary : fs.realpathSync.native(p));
-			}
+			createSymlinkOrStub(snapBinary, flutterLink);
 
 			const res = privateApi.sdkUtils!.findFlutterSdk([binDir]);
 			assert.equal(res.sdkInitScript, flutterLink);
@@ -803,9 +806,11 @@ describe("SdkUtils", () => {
 
 		it("Show Log opens ring log contents", async () => {
 			// Clicking "Show Log" on the missing SDK error prompt opens a document containing the startup ringLog.
+			const logMarker = "unique-ring-log-marker-for-show-log-test";
+			privateApi.logger.info(logMarker);
 			sb.stub(vs.window, "showErrorMessage").resolves(showLogAction);
 			const showTextDocument = sb.stub(vs.window, "showTextDocument");
-			const shownDoc = waitForStubCall(showTextDocument);
+			const shownDoc = waitForStubCall<vs.TextDocument>(showTextDocument);
 
 			await privateApi.sdkUtils!.showSdkActivationFailure(
 				"Dart",
@@ -813,9 +818,11 @@ describe("SdkUtils", () => {
 				DART_DOWNLOAD_URL,
 				() => Promise.resolve(),
 			);
-			await shownDoc;
+			const doc = await shownDoc;
+			defer("Delete temp log file", () => tryDelete(fsPath(doc.uri)));
 
 			assert.ok(showTextDocument.calledOnce);
+			assert.ok(doc.getText().includes(logMarker));
 		});
 
 		it("handleMissingSdks registers fallback commands that trigger activation failure prompts with commandToReRun", () => {
@@ -1247,6 +1254,8 @@ describe("SdkUtils", () => {
 				.onFirstCall().resolves(copySdkBinPathToClipboardAction)
 				.onSecondCall().resolves(noThanksAction);
 
+			await vs.env.clipboard.writeText("");
+
 			await privateApi.sdkUtils!.showSdkActivationFailure(
 				"Flutter",
 				() => ({ candidatePaths: [], sdkInitScript: undefined }),
@@ -1254,7 +1263,6 @@ describe("SdkUtils", () => {
 				() => Promise.resolve(),
 			);
 
-			assert.equal(copySdkBinPathToClipboardAction, "Copy SDK bin path to Clipboard");
 			assert.equal(await vs.env.clipboard.readText(), path.join(expectedFlutterFolder, "bin"));
 		});
 	});
@@ -1459,12 +1467,7 @@ describe("SdkUtils", () => {
 			touchFile(snapBinary);
 			fs.mkdirSync(snapBinDir, { recursive: true });
 			const snapFlutterLink = path.join(snapBinDir, executableNames.flutter);
-			try {
-				fs.symlinkSync(snapBinary, snapFlutterLink);
-			} catch {
-				touchFile(snapFlutterLink);
-				sb.stub(fs, "realpathSync").callsFake((p: fs.PathLike) => p.toString() === snapFlutterLink ? snapBinary : fs.realpathSync.native(p));
-			}
+			createSymlinkOrStub(snapBinary, snapFlutterLink);
 
 			// When scanWorkspace runs "<snapFlutterLink> --help" to initialize the SDK, create the Flutter SDK on disk
 			// (without a version file, to also test the MISSING_VERSION_FILE_VERSION fallback for main/master builds).
