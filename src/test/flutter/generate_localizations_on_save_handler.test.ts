@@ -15,6 +15,7 @@ describe("generate localizations on save", () => {
 	it("runs gen_l10n when saving a dirty arb file in a Flutter project", async () => {
 		await setConfigForTest("dart", "flutterGenerateLocalizationsOnSave", "manual");
 		const arbFile = createTempFile(flutterHelloWorldFolder, ".arb", "{}\n");
+		defer("close editors", closeAllOpenFiles);
 		const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
 		const genL10nCommand = executeCommand.withArgs("flutter.task.genl10n", sinon.match.any).resolves();
 

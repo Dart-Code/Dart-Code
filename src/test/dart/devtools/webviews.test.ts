@@ -4,6 +4,7 @@ import * as vm from "vm";
 import * as vs from "vscode";
 import { CommandSource, cpuProfilerPage, devToolsPages, firebaseStudioEnvironmentVariableName, widgetInspectorPage } from "../../../shared/constants";
 import { SIDEBAR_DEVTOOLS_AVAILABLE_PREFIX } from "../../../shared/constants.contexts";
+import { DevToolsPage } from "../../../shared/interfaces";
 import { PromiseCompleter } from "../../../shared/utils";
 import { startFakeDebugSession } from "../../debug_helpers";
 import { activate, defer, fakeCancellationToken, privateApi, sb, waitForResult } from "../../helpers";
@@ -298,6 +299,21 @@ function setFirebaseEnv(enabled: boolean): void {
 	else delete process.env[firebaseStudioEnvironmentVariableName];
 }
 
+/**
+ * Creates a `SidebarDevTools` instance disposed at test end and resets its availability
+ * context key unless the page is already backed by a sidebar view from activation.
+ */
+function createSidebarDevToolsForTest(page: DevToolsPage) {
+	assert.ok(privateApi.webViewsForTest);
+	const sidebar = privateApi.webViewsForTest.createSidebarDevTools(page);
+	defer(`Dispose SidebarDevTools (${page.id})`, () => sidebar.dispose());
+	if (privateApi.devTools.getDevToolsLocation(page.id) !== "sidebar") {
+		defer(`Reset ${SIDEBAR_DEVTOOLS_AVAILABLE_PREFIX}${page.id} context`, () =>
+			vs.commands.executeCommand("setContext", `${SIDEBAR_DEVTOOLS_AVAILABLE_PREFIX}${page.id}`, undefined));
+	}
+	return sidebar;
+}
+
 describe("DevTools and Widget Preview webviews", () => {
 	beforeEach("activate", () => activate());
 	beforeEach("stub DevTools URL", () => {
@@ -310,8 +326,7 @@ describe("DevTools and Widget Preview webviews", () => {
 		const { panels, providers } = stubWebviewApis();
 		assert.ok(privateApi.webViewsForTest);
 
-		const sidebar = privateApi.webViewsForTest.createSidebarDevTools(widgetInspectorPage);
-		defer("Dispose SidebarDevTools", () => sidebar.dispose());
+		createSidebarDevToolsForTest(widgetInspectorPage);
 		const sProvider = providers.get("sidebarDevToolsInspector");
 		assert.ok(sProvider);
 		const sRec1 = createRecorder();
@@ -360,8 +375,7 @@ describe("DevTools and Widget Preview webviews", () => {
 	it("handles SidebarDevTools placeholder, host tokens, frame source/origin checks, remote/cloud URLs, races, and restore", async () => {
 		const { providers } = stubWebviewApis();
 		assert.ok(privateApi.webViewsForTest);
-		const sidebar = privateApi.webViewsForTest.createSidebarDevTools(widgetInspectorPage);
-		defer("Dispose SidebarDevTools", () => sidebar.dispose());
+		const sidebar = createSidebarDevToolsForTest(widgetInspectorPage);
 		const provider = providers.get("sidebarDevToolsInspector");
 		assert.ok(provider);
 		const rec = createRecorder();
@@ -512,8 +526,7 @@ describe("DevTools and Widget Preview webviews", () => {
 		const inspectorFocus = executeCommand.withArgs("sidebarDevToolsInspector.focus").resolves();
 		const cpuFocus = executeCommand.withArgs("sidebarDevToolsCpuProfiler.focus").resolves();
 
-		const sidebar = privateApi.webViewsForTest.createSidebarDevTools(widgetInspectorPage);
-		defer("Dispose SidebarDevTools", () => sidebar.dispose());
+		const sidebar = createSidebarDevToolsForTest(widgetInspectorPage);
 		assert.equal(setContextCommand.calledOnce, true);
 
 		const provider = providers.get("sidebarDevToolsInspector");
@@ -548,8 +561,7 @@ describe("DevTools and Widget Preview webviews", () => {
 		assert.equal(showSpy.calledOnceWithExactly(true), true);
 
 		// Calling forceShow before the view has been resolved focuses it without requiring webviewView.
-		const cpuSidebar = privateApi.webViewsForTest.createSidebarDevTools(cpuProfilerPage);
-		defer("Dispose CPU Profiler SidebarDevTools", () => cpuSidebar.dispose());
+		const cpuSidebar = createSidebarDevToolsForTest(cpuProfilerPage);
 		await cpuSidebar.setUrls({ authUrls: undefined, viewUrl: "http://127.0.0.1:9100/cpu-profiler?forced=1" }, true);
 		assert.equal(cpuFocus.calledOnceWithExactly("sidebarDevToolsCpuProfiler.focus"), true);
 	});
@@ -564,8 +576,7 @@ describe("DevTools and Widget Preview webviews", () => {
 		const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
 		const setContextCommand = executeCommand.withArgs("setContext", `${SIDEBAR_DEVTOOLS_AVAILABLE_PREFIX}${deepLinksPage.id}`, true).resolves();
 
-		const sidebar = privateApi.webViewsForTest.createSidebarDevTools(deepLinksPage);
-		defer("Dispose static SidebarDevTools", () => sidebar.dispose());
+		const sidebar = createSidebarDevToolsForTest(deepLinksPage);
 		assert.equal(setContextCommand.calledOnce, true);
 
 		const provider = providers.get(`sidebarDevTools${deepLinksPage.commandSuffix}`);
