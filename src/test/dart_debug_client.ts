@@ -266,6 +266,9 @@ export class DartDebugClient extends DebugClient {
 
 	public override start(port?: number): Promise<void> {
 		this.hasStarted = true;
+		// Reset per-session state because some tests reuse a single DartDebugClient across multiple launches.
+		this.hasTerminated = false;
+		this.currentTrackers.length = 0;
 		this._isStopping = false;
 		this.stoppingAdapterPromise = undefined;
 		if (port)
@@ -476,8 +479,15 @@ export class DartDebugClient extends DebugClient {
 
 	public waitForCustomEvent<T>(type: string, filter?: (notification: T) => boolean): Promise<T> {
 		return new Promise((resolve, reject) => {
-			setTimeout(
+			// Clear the timeout and both listeners whenever the promise settles.
+			const cleanup = () => {
+				clearTimeout(timeout);
+				this.removeListener(type, handler);
+				this.removeListener("terminated", onTerminated);
+			};
+			const timeout = setTimeout(
 				() => {
+					cleanup();
 					reject(new Error(`No customEvent '${type}' matching ${String(filter)} received after ${this.defaultTimeout} ms`));
 				},
 				this.defaultTimeout,
@@ -486,16 +496,22 @@ export class DartDebugClient extends DebugClient {
 				try {
 					const notification = event.body as T;
 					if (!filter || filter(notification)) {
-						this.removeListener(type, handler);
+						cleanup();
 						resolve(notification);
 					}
 				} catch (e) {
-					this.removeListener(type, handler);
+					cleanup();
 					reject(e instanceof Error ? e : new Error(String(e)));
 				}
 			};
+			const onTerminated = () => {
+				cleanup();
+				reject(new Error(`Debug session terminated while waiting for customEvent '${type}'`));
+			};
 			this.on(type, handler);
-			this.on("terminated", () => this.removeListener(type, handler));
+			// Do not reject immediately when this.hasTerminated is already true; callers such as
+			// dart_test.test.ts register assertPassingTest() before runWithoutDebugging() calls start().
+			this.on("terminated", onTerminated);
 		});
 	}
 

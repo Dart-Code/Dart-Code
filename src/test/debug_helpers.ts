@@ -314,6 +314,12 @@ export async function captureTestDebugConfigurationForItems(fileUri: Uri, select
 
 /** Waits for all the provided promises, but throws if the debugger terminates before they complete. */
 export function waitAllThrowIfTerminates(dc: DartDebugClient, ...promises: Array<Promise<unknown>>): Promise<void> {
+	if (dc.hasTerminated) {
+		// Attach no-op handlers so already-started promises cannot trigger unhandled rejections.
+		for (const promise of promises)
+			void promise.catch(() => undefined);
+		return Promise.reject(new Error("Debug session already terminated"));
+	}
 	return new Promise<void>((resolve, reject) => {
 		let timeout: NodeJS.Timeout | undefined;
 		// Clean up the listener and grace timer so they do not leak when promises settle first.
