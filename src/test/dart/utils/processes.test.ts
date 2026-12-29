@@ -9,7 +9,7 @@ import { CancellationToken, SpawnedProcess } from "../../../shared/interfaces";
 import { nullLogger } from "../../../shared/logging";
 import { prepareSpawnCommand, quoteWindowsBatArg, runProcess, RunProcessResult, safeKill, safeSpawn } from "../../../shared/processes";
 import { mkDirRecursive } from "../../../shared/utils/fs";
-import { activateWithoutAnalysis, customScriptExt, defer, fixPath, getRandomTempFolder, privateApi, sb, tryDelete } from "../../helpers";
+import { activateWithoutAnalysis, customScriptExt, defer, fixPath, getRandomTempFolder, privateApi, sb } from "../../helpers";
 import { ChildProcessSpawnStub } from "../../mocks/child_process_spawn_stub";
 
 describe("safeSpawn", () => {
@@ -66,7 +66,6 @@ describe("safeSpawn", () => {
 		/** Creates a temporary directory with a Dart script that prints its received arguments as JSON. */
 		function createEchoArgsScript(): { scriptDir: string; echoScriptPath: string } {
 			const scriptDir = getRandomTempFolder();
-			defer("Delete echo args script directory", () => tryDelete(scriptDir));
 			const echoScriptPath = path.join(scriptDir, "echo_args.dart");
 			fs.writeFileSync(
 				echoScriptPath,
@@ -127,7 +126,6 @@ describe("safeSpawn", () => {
 function testExecution(filename: string) {
 	it(`can run shell scripts with names like ${filename}`, async () => {
 		const tempFolder = getRandomTempFolder();
-		defer("Delete temp folder", () => tryDelete(tempFolder));
 		mkDirRecursive(path.join(tempFolder, filename));
 		const fullPath = path.join(tempFolder, filename, `${filename}.${customScriptExt}`);
 		const contents = isWin
