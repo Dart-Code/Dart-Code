@@ -8,7 +8,7 @@ import { captureLogs, EmittingLogger, nullLogger } from "../../../shared/logging
 import { sortBy } from "../../../shared/utils/array";
 import { createFolderForFile, existsAndIsDirectorySync, existsAndIsFileAsync, existsAndIsFileSync, extractFlutterSdkPathFromPackagesFile, findCommonAncestorFolder, findProjectFolders, forceWindowsDriveLetterToUppercase, forceWindowsDriveLetterToUppercaseInUriString, fsPath, getDartToolDir, getPackageName, getSdkVersion, hasPackageMapFile, hasPubspec, isFlutterRepo, mkDirRecursive, normalizeSlashes, prepareLogFilePath, projectReferencesFlutter, referencesBuildRunner, tryGetPackageName, tryReadPubspecContent, uriComparisonString } from "../../../shared/utils/fs";
 import { clearCaches, getAllProjectFolders, getAllProjectFoldersAndExclusions } from "../../../shared/vscode/utils";
-import { activateWithoutAnalysis, createTempPubPackage, defer, fakeCancellationToken, fixPath, flutterHelloWorldFolder, getRandomTempFolder, helloWorldExampleSubFolder, helloWorldFolder, helloWorldMainFile, helloWorldTestFolder, logger, privateApi, sb, testProjectsFolder, tryDelete, waitForResult } from "../../helpers";
+import { activateWithoutAnalysis, createTempPubPackage, defer, fakeCancellationToken, fixPath, flutterHelloWorldFolder, getRandomTempFolder, helloWorldExampleSubFolder, helloWorldFolder, helloWorldMainFile, helloWorldTestFolder, logger, privateApi, sb, testProjectsFolder, waitForResult } from "../../helpers";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const yaml = require("yaml") as typeof import("yaml");
@@ -88,7 +88,6 @@ describe("getPackageName", () => {
 	it("falls back to the folder name when pubspec.yaml is missing", () => {
 		const tempFolder = getRandomTempFolder();
 		const projectFolder = path.join(tempFolder, "workspace_project");
-		defer("Delete temp folder", () => tryDelete(tempFolder));
 
 		fs.mkdirSync(projectFolder, { recursive: true });
 		assert.equal(getPackageName(projectFolder), "workspace_project");
@@ -103,7 +102,6 @@ describe("extractFlutterSdkPathFromPackagesFile", () => {
 		tempFolder = getRandomTempFolder();
 		fakeFlutterRoot = path.join(tempFolder, "flutter_fake");
 		mkDirRecursive(path.join(fakeFlutterRoot, "bin"));
-		defer("delete temp folder", () => tryDelete(tempFolder));
 	});
 
 	function createPackageConfig({
@@ -297,7 +295,6 @@ describe("findProjectFolders", () => {
 
 	beforeEach(() => {
 		tempFolder = getRandomTempFolder();
-		defer("delete temp folder", () => tryDelete(tempFolder));
 	});
 
 	function createPubspec(relativeFolder: string) {
@@ -549,7 +546,6 @@ describe("isFlutterRepo", () => {
 
 	beforeEach(() => {
 		tempFolder = getRandomTempFolder();
-		defer("delete temp folder", () => tryDelete(tempFolder));
 	});
 
 	it("returns true for valid Flutter repo layout and false for inverted or incomplete layouts", () => {
@@ -586,7 +582,6 @@ describe("tryReadPubspecContent / projectReferencesFlutter / tryGetPackageName /
 
 	beforeEach(() => {
 		tempFolder = getRandomTempFolder();
-		defer("delete temp folder", () => tryDelete(tempFolder));
 	});
 
 	it("handles valid, missing, and directory-named pubspec.yaml", () => {
@@ -625,7 +620,6 @@ describe("getAllProjectFolders cache and analysis_options exclusions", () => {
 
 	beforeEach(() => {
 		tempFolder = fsPath(Uri.file(getRandomTempFolder()));
-		defer("delete temp folder", () => tryDelete(tempFolder));
 		clearCaches();
 		defer("clear caches", () => clearCaches());
 		sb.stub(workspace, "workspaceFolders").get(() => [
@@ -789,7 +783,6 @@ describe("prepareLogFilePath and createFolderForFile", () => {
 
 	beforeEach(() => {
 		tempFolder = getRandomTempFolder();
-		defer("delete temp folder", () => tryDelete(tempFolder));
 	});
 
 	it("rejects empty, relative, or incomplete paths without creating folders", () => {
@@ -946,7 +939,6 @@ describe("Windows path and URI normalization", () => {
 describe("getSdkVersion", () => {
 	function createTempSdk(files: { flutterVersionJson?: string; versionFile?: string }): string {
 		const sdkRoot = getRandomTempFolder();
-		defer("Delete temp SDK folder", () => tryDelete(sdkRoot));
 		mkDirRecursive(sdkRoot);
 		if (files.flutterVersionJson !== undefined) {
 			const cacheDir = path.join(sdkRoot, "bin", "cache");
