@@ -273,7 +273,7 @@ export interface InteractiveParams {
 	// the client uses them to render the form.
 	//
 	// The interactive phase is considered complete when the server returns a
-	// response where this slice is omitted.
+	// response where this slice is omitted or empty.
 	formFields?: FormField[];
 
 	// FormAnswers contains the answers for the form questions.
@@ -572,7 +572,7 @@ export class InteractiveFormsFeature implements StaticFeature {
 			args = resolved.arguments ?? [];
 			const formAnswers = resolved.formAnswers;
 
-			if (formAnswers === undefined || formAnswers.length === 0) {
+			if (!formAnswers || formAnswers.length === 0) {
 				// Execute the vscode language client provided "workspace/executeCommand"
 				// method if the user does not provide any answers.
 				return original ? original(cmd, args, next) : next(cmd, args);
@@ -623,7 +623,7 @@ export class InteractiveFormsFeature implements StaticFeature {
 			param = result;
 
 			// "formAnswers" are validated by the language server.
-			if (param.formFields === undefined) {
+			if (!param.formFields || param.formFields.length === 0) {
 				break;
 			}
 
@@ -776,7 +776,7 @@ export class InteractiveFormsFeature implements StaticFeature {
 		formFields: FormField[] | undefined,
 		formAnswers: FormAnswer[] | undefined
 	): Promise<FormAnswer[] | undefined> {
-		if (formFields === undefined) {
+		if (!formFields) {
 			return undefined;
 		}
 
