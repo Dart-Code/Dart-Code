@@ -160,7 +160,7 @@ describe(`flutter run debugger (only test device)`, () => {
 		await setConfigForTest("dart", "devToolsLocation", "external");
 		const openBrowserCommand = sb.stub(privateApi.envUtils, "openInBrowser").resolves();
 
-		const devTools: { url: string, dispose: () => void } = await watchPromise("executeCommand", await vs.commands.executeCommand("dart.openDevTools"));
+		const devTools = await watchPromise("executeCommand", Promise.resolve(vs.commands.executeCommand<{ url: string, dispose: () => void }>("dart.openDevTools")));
 		assert.ok(openBrowserCommand.calledOnce);
 		assert.ok(devTools);
 		// Clean up DevTools if it wasn't being eagerly spawned.
@@ -511,7 +511,7 @@ describe(`flutter run debugger (only test device)`, () => {
 		await openFile(flutterHelloWorldOverflowFile);
 		const config = await startDebugger(dc, flutterHelloWorldOverflowFile);
 
-		const showInformationMessage = sb.stub(vs.window, "showWarningMessage");
+		const showWarningMessage = sb.stub(vs.window, "showWarningMessage");
 
 		await waitAllThrowIfTerminates(dc,
 			dc.flutterAppStarted(),
@@ -532,11 +532,10 @@ describe(`flutter run debugger (only test device)`, () => {
 			dc.terminateRequest(),
 		);
 
-		assert.ok(showInformationMessage.called);
-		const args = showInformationMessage.getCalls()[0].args;
+		assert.ok(showWarningMessage.called);
+		const args = showWarningMessage.getCalls()[0].args;
 		const message = args[0] as string;
-		const buttons = args[1] as string[];
 		assert.ok(message.includes("A RenderFlex overflowed by"));
-		assert.ok(buttons[0], "Inspect Widget");
+		assert.equal(args[1], "Inspect Widget");
 	});
 });
