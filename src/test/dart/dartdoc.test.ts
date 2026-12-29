@@ -137,12 +137,12 @@ describe("stripMarkdown", () => {
 		const input = `
 		This example shows a [Scaffold] with an [AppBar], a [BottomAppBar] and a
 		[FloatingActionButton]. The [body] is a [Text] placed in a [Center] in order
-		to center the text within the
+		to center the text within the [screen](https://example.com) (see [docs](https://example.com/docs)).
 		`;
 		const expected = `
 		This example shows a Scaffold with an AppBar, a BottomAppBar and a
 		FloatingActionButton. The body is a Text placed in a Center in order
-		to center the text within the
+		to center the text within the screen (see docs).
 		`;
 		assert.equal(stripMarkdown(input), expected);
 	});

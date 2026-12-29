@@ -60,23 +60,26 @@ function getValidStackFrames(prefix: string, uri: string, withLineCol: boolean):
 describe("stack trace parser", () => {
 	it(`parses strings over ${maxStackFrameMessageLength} characters quickly`, () => {
 		// Strings over 1000 characters skip the stack parsing regex.
-		const largeString = "A".repeat(maxStackFrameMessageLength + 1);
+		const token = " foo.dart";
+		const largeString = "A".repeat(maxStackFrameMessageLength + 1 - token.length) + token;
 		const startTime = Date.now();
-		parseStackFrame(largeString);
+		const result = parseStackFrame(largeString);
 		const endTime = Date.now();
 		const timeTakenMilliseconds = endTime - startTime;
-		console.log(`Took ${timeTakenMilliseconds}ms to parse ${largeString.length} character string`);
+		assert.equal(result, undefined);
 		assert.ok(timeTakenMilliseconds < 50);
 	});
 
 	it(`parses strings of ${maxStackFrameMessageLength} characters quickly`, () => {
-		// Strings under 1000 characters are run through the regex.
-		const largeString = "A".repeat(maxStackFrameMessageLength - 1);
+		// Strings of 1000 characters are run through the regex.
+		const token = " foo.dart";
+		const largeString = "A".repeat(maxStackFrameMessageLength - token.length) + token;
 		const startTime = Date.now();
-		parseStackFrame(largeString);
+		const result = parseStackFrame(largeString);
 		const endTime = Date.now();
 		const timeTakenMilliseconds = endTime - startTime;
-		console.log(`Took ${timeTakenMilliseconds}ms to parse ${largeString.length} character string`);
+		assert.equal(result?.sourceUri, "foo.dart");
+		assert.equal(result?.isStackFrame, true);
 		assert.ok(timeTakenMilliseconds < 100, `Took ${timeTakenMilliseconds}ms to parse ${maxStackFrameMessageLength} character message`);
 	});
 
