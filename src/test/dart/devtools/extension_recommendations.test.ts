@@ -2,7 +2,7 @@ import { strict as assert } from "assert";
 import * as sinon from "sinon";
 import * as vs from "vscode";
 import { noThanksAction } from "../../../shared/constants";
-import { activate, ext, privateApi, sb, waitForResult } from "../../helpers";
+import { activate, defer, ext, privateApi, sb, waitForResult } from "../../helpers";
 
 describe("devtools extensions recommendations", () => {
 	beforeEach("activate", () => activate());
@@ -12,6 +12,7 @@ describe("devtools extensions recommendations", () => {
 			this.skip();
 
 		await privateApi.context.profileState.clear();
+		defer("Clear profileState", () => privateApi.context.profileState.clear());
 	});
 
 	it("prompts and installs", async () => {
@@ -95,11 +96,12 @@ describe("devtools extensions recommendations", () => {
 
 		// Stub getExtension rather than vs.extensions.all so the request reaches
 		// ExtensionRecommentations.promoteExtension() and exercises its installed check.
-		sb.stub(vs.extensions, "getExtension").callThrough().withArgs("ms-vscode.hexeditor").returns(ext);
+		const getExtension = sb.stub(vs.extensions, "getExtension").callThrough().withArgs("ms-vscode.hexeditor").returns(ext);
 
 		await privateApi.devTools.start();
 		await privateApi.devTools.promptForExtensionRecommendations();
 
+		assert.equal(getExtension.calledWith("ms-vscode.hexeditor"), true);
 		assert.equal(installExtensionPrompt.called, false);
 		assert.equal(installExtension.called, false);
 	});
