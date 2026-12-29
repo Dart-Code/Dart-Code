@@ -135,7 +135,6 @@ describe("dart cli debugger", () => {
 
 		it("shows information message and returns null when no program can be determined", async () => {
 			const emptyFolder = getRandomTempFolder();
-			defer("delete temp folder", () => tryDelete(emptyFolder));
 			const showInformationMessage = sb.stub(vs.window, "showInformationMessage").resolves(undefined);
 
 			const resolvedConfig = await getResolvedDebugConfiguration({
@@ -241,9 +240,10 @@ describe("dart cli debugger", () => {
 		});
 
 		it("respects explicitly set debuggerType", async () => {
+			// helloWorldTestMainFile auto-detects as DartTest, so overriding to "dart" verifies the explicit value takes effect.
 			const resolvedConfig = await getResolvedDebugConfiguration({
 				debuggerType: "dart",
-				program: fsPath(helloWorldMainFile),
+				program: fsPath(helloWorldTestMainFile),
 			});
 
 			assert.ok(resolvedConfig);
@@ -413,16 +413,30 @@ describe("dart test debugger", () => {
 		});
 
 		it("when suppressTestTimeouts is set", async () => {
+			// Test "always" with noDebug: true so it differs from the default "debug" behavior.
 			await setConfigForTest("dart", "suppressTestTimeouts", "always");
-			const resolvedConfig = await getResolvedDebugConfiguration({
+			const alwaysConfig = await getResolvedDebugConfiguration({
+				noDebug: true,
 				program: fsPath(helloWorldTestMainFile),
 			});
 
-			const testCapabilities = getPackageTestCapabilitiesForDartProject(privateApi.logger, privateApi.workspaceContext, resolvedConfig.cwd!);
+			assert.ok(alwaysConfig.cwd);
+			assert.ok(alwaysConfig.toolArgs);
+			const testCapabilities = getPackageTestCapabilitiesForDartProject(privateApi.logger, privateApi.workspaceContext, alwaysConfig.cwd);
 			if (testCapabilities.supportsIgnoreTimeouts)
-				ensureArrayContainsArray(resolvedConfig.toolArgs!, ["--ignore-timeouts"]);
+				ensureArrayContainsArray(alwaysConfig.toolArgs, ["--ignore-timeouts"]);
 			else
-				ensureArrayContainsArray(resolvedConfig.toolArgs!, ["--timeout"]);
+				ensureArrayContainsArray(alwaysConfig.toolArgs, ["--timeout", "1d"]);
+
+			// Test "never" with debugging enabled so it differs from the default "debug" behavior.
+			await setConfigForTest("dart", "suppressTestTimeouts", "never");
+			const neverConfig = await getResolvedDebugConfiguration({
+				program: fsPath(helloWorldTestMainFile),
+			});
+
+			assert.ok(neverConfig.toolArgs);
+			assert.equal(neverConfig.toolArgs.includes("--ignore-timeouts"), false);
+			assert.equal(neverConfig.toolArgs.includes("--timeout"), false);
 		});
 
 		it("does not append timeout flags when suppressTestTimeouts is active and toolArgs or testAdditionalArgs specifies a timeout", async () => {
@@ -739,6 +753,9 @@ describe("dart test debugger", () => {
 			assert.ok(initialResolved);
 			assert.equal(initialResolved.program, expectedProgram);
 			assert.equal(testEntry.suite.isRunningWholeSuite, false);
+			// flagSuiteStart marks tests stale even on filtered runs, confirming suite flagging ran.
+			assert.equal(testEntry.outlineTest.isStale, true);
+			assert.equal(testEntry.resultTest.isStale, true);
 			assert.deepStrictEqual(initialResolved.toolArgs, ["--user-flag", ...expectedTimeoutArgs]);
 
 			const rerunConfigs: ResolvedDartDebugConfig[] = [];
@@ -795,7 +812,6 @@ describe("InitialLaunchJsonDebugConfigProvider (Dart)", () => {
 		]);
 
 		const emptyFolder = getRandomTempFolder();
-		defer("delete temp folder", () => tryDelete(emptyFolder));
 		const emptyFolderConfigs = await privateApi.initialDebugProvider.provideDebugConfigurations!({
 			index: 0,
 			name: "empty",
