@@ -71,6 +71,14 @@ export class TestCommands implements IAmDisposable {
 			return projectFolders.find((f) => isWithinPath(suitePath, f));
 		}
 
+		// `test_driver/` suites require a separately running instrumented app and cannot be
+		// batched with unit tests (and `isTestFolder` does not treat `test_driver` as a test
+		// folder). Exclude them from bulk runs unless the caller explicitly targeted only
+		// `test_driver/` suites.
+		const includeTestDriver = !isRunningAll
+			&& !!suites?.length
+			&& suites.every((suite) => isInsideFolderNamed(suite.path, "test_driver"));
+
 		const projectsWithTests: Array<{ projectFolder: string, name: string, integrationTests: boolean, relativeTestPaths: string[] }> = [];
 		function addTestItemsForProject(projectFolder: string, integrationTests: boolean) {
 			if (!suites)
@@ -80,6 +88,7 @@ export class TestCommands implements IAmDisposable {
 				.map((suite) => suite.path)
 				.filter((suitePath) => isWithinPath(suitePath, projectFolder))
 				.filter((suitePath) => isInsideFolderNamed(suitePath, "integration_test") === integrationTests)
+				.filter((suitePath) => includeTestDriver || !isInsideFolderNamed(suitePath, "test_driver"))
 				.filter((suitePath) => closestProjectFolder(suitePath) === projectFolder);
 
 			// If we might be running all, compute if there are any exclusions in this project. If not, we
@@ -88,6 +97,7 @@ export class TestCommands implements IAmDisposable {
 				.map((node) => node.suiteData.path)
 				.filter((suitePath) => isWithinPath(suitePath, projectFolder))
 				.filter((suitePath) => isInsideFolderNamed(suitePath, "integration_test") === integrationTests)
+				.filter((suitePath) => includeTestDriver || !isInsideFolderNamed(suitePath, "test_driver"))
 				.find((suitePath) => closestProjectFolder(suitePath) === projectFolder);
 
 			if (testPaths.length) {
@@ -105,6 +115,7 @@ export class TestCommands implements IAmDisposable {
 				if (isRunningAll && !hasExclusions)
 					testPaths = uniq(testPaths.map((suitePath) => suitePath.split(path.sep)[0]));
 
+				testPaths.sort();
 				projectsWithTests.push({ projectFolder, name, integrationTests, relativeTestPaths: testPaths });
 			}
 		}
