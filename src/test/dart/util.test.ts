@@ -9,7 +9,7 @@ import { arrayContainsArray } from "../../shared/utils/array";
 import { fsPath, homeRelativePath, isWithinPath, isWithinPathOrEqual } from "../../shared/utils/fs";
 import { hasTestFilter } from "../../shared/utils/test";
 import { getWorkspaceBaseDirectory, resolvePaths } from "../../shared/vscode/utils";
-import { emptyFile, everythingFile, flutterEmptyFile, flutterHelloWorldFolder, flutterHelloWorldMainFile, helloWorldFolder, helloWorldMainFile, repoRoot, sb } from "../helpers";
+import { defer, emptyFile, everythingFile, flutterEmptyFile, flutterHelloWorldFolder, flutterHelloWorldMainFile, getRandomTempFolder, helloWorldFolder, helloWorldMainFile, repoRoot, sb, tryDelete } from "../helpers";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const fs = require("fs") as typeof import("fs");
@@ -72,17 +72,24 @@ describe("pubVersionIsAtLeast", () => {
 });
 
 describe("util.isDartSdkFromFlutter", () => {
-	it("should consider Dart SDK to not be from Flutter", function () {
-		if (!process.env.DART_PATH)
-			this.skip();
+	it("should consider Dart SDK to not be from Flutter", () => {
+		const tempFolder = getRandomTempFolder();
+		defer("Delete temp folder", () => tryDelete(tempFolder));
+		// Keep the three-level ancestor check inside tempFolder without a Flutter binary in bin/.
+		const dartSdkPath = path.join(tempFolder, "bin", "cache", "dart-sdk");
+		fs.mkdirSync(dartSdkPath, { recursive: true });
 
-		assert.equal(isDartSdkFromFlutter(process.env.DART_PATH), false);
+		assert.equal(isDartSdkFromFlutter(dartSdkPath), false);
 	});
-	it("should consider Flutter's Dart SDK to be from Flutter", function () {
-		if (!process.env.FLUTTER_PATH)
-			this.skip();
+	it("should consider Flutter's Dart SDK to be from Flutter", () => {
+		const tempFolder = getRandomTempFolder();
+		defer("Delete temp folder", () => tryDelete(tempFolder));
+		const flutterBinPath = path.join(tempFolder, "bin");
+		const dartSdkPath = path.join(flutterBinPath, "cache", "dart-sdk");
+		fs.mkdirSync(dartSdkPath, { recursive: true });
+		fs.writeFileSync(path.join(flutterBinPath, constants.executableNames.flutter), "");
 
-		assert.equal(isDartSdkFromFlutter(path.join(process.env.FLUTTER_PATH, "bin", "cache", "dart-sdk")), true);
+		assert.equal(isDartSdkFromFlutter(dartSdkPath), true);
 	});
 });
 
@@ -335,14 +342,31 @@ describe("getWorkspaceBaseDirectory", () => {
 
 describe("isWSL", () => {
 	it("lazily evaluates and caches the result without re-reading /proc", () => {
+		// Load a fresh module instance so isWslCache always starts cold even on retry or after prior tests.
+		const constantsPath = require.resolve("../../shared/constants");
+		const cachedConstants = require.cache[constantsPath];
+		delete require.cache[constantsPath];
+		defer("Restore constants module cache", () => {
+			if (cachedConstants)
+				require.cache[constantsPath] = cachedConstants;
+			else
+				delete require.cache[constantsPath];
+		});
+		// eslint-disable-next-line @typescript-eslint/no-require-imports
+		const freshConstants = require("../../shared/constants") as typeof constants;
+
 		const readFileSyncSpy = sb.spy(fs, "readFileSync");
-		const first = constants.isWSL();
+		const first = freshConstants.isWSL();
 		assert.equal(typeof first, "boolean");
-		if (constants.isLinux)
+		if (freshConstants.isLinux) {
 			assert.ok(readFileSyncSpy.callCount > 0, "Expected first isWSL() call on Linux to read /proc");
+		} else {
+			assert.equal(first, false);
+			assert.equal(readFileSyncSpy.callCount, 0);
+		}
 
 		readFileSyncSpy.resetHistory();
-		const second = constants.isWSL();
+		const second = freshConstants.isWSL();
 		assert.equal(second, first);
 		assert.equal(readFileSyncSpy.callCount, 0);
 	});
