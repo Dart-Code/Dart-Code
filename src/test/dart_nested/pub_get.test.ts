@@ -1,9 +1,8 @@
 import { strict as assert } from "assert";
-import * as fs from "fs";
 import * as sinon from "sinon";
 import * as vs from "vscode";
 import { fsPath } from "../../shared/utils/fs";
-import { activate, closeAllOpenFiles, dartNested1Folder, dartNested1PubspecFile, dartNested2Folder, dartNestedFolder, defer, openFile, privateApi, sb, setConfigForTest, setTestContent, waitForResult } from "../helpers";
+import { activate, dartNested1Folder, dartNested1PubspecFile, dartNested2Folder, dartNestedFolder, deferUntilLast, openFile, privateApi, sb, setConfigForTest, setTestContent, waitForResult } from "../helpers";
 
 describe("pub get", () => {
 
@@ -19,17 +18,23 @@ describe("pub get", () => {
 
 		const editor = await openFile(dartNested1PubspecFile);
 		const doc = editor.document;
-		const pubspecPath = fsPath(dartNested1PubspecFile);
-		const originalContent = fs.readFileSync(pubspecPath);
-		defer("Restore fixture file", async () => {
-			// Suppress the pubspec watcher while restoring so the disk write does not
+		const originalContent = doc.getText();
+		deferUntilLast("Restore fixture file", async () => {
+			// Suppress the pubspec watcher while restoring so the save does not
 			// schedule a stray pub get after this test finishes.
 			sb.stub(privateApi.workspaceContext, "config").value({ ...privateApi.workspaceContext.config, disableAutomaticPub: true });
 			const infoLogs = sb.spy(privateApi.logger, "info");
-			fs.writeFileSync(pubspecPath, originalContent);
-			if (vs.window.activeTextEditor?.document !== doc)
-				await openFile(dartNested1PubspecFile);
-			await closeAllOpenFiles();
+			const restoreEditor = vs.window.activeTextEditor?.document === doc
+				? vs.window.activeTextEditor
+				: await openFile(dartNested1PubspecFile);
+			if (restoreEditor.document.getText() !== originalContent) {
+				const all = new vs.Range(
+					restoreEditor.document.positionAt(0),
+					restoreEditor.document.positionAt(restoreEditor.document.getText().length),
+				);
+				await restoreEditor.edit((eb) => eb.replace(all, originalContent));
+				await restoreEditor.document.save();
+			}
 			await waitForResult(
 				() => infoLogs.getCalls().some((call) => String(call.args[0]).includes('Workspace suppresses automatic "pub"')),
 				undefined,

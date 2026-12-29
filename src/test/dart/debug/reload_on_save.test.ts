@@ -1,10 +1,8 @@
 import { strict as assert } from "assert";
-import * as fs from "fs";
 import * as vs from "vscode";
 import { DebuggerType } from "../../../shared/enums";
-import { fsPath } from "../../../shared/utils/fs";
 import { startFakeDebugSession } from "../../debug_helpers";
-import { activate, currentDoc, defer, delay, openFile, setConfigForTest, setTestContent } from "../../helpers";
+import { activate, currentDoc, deferUntilLast, delay, openFile, setConfigForTest, setTestContent } from "../../helpers";
 
 describe("hot reloads on save", () => {
 	beforeEach("activate emptyFile", () => activate());
@@ -19,17 +17,25 @@ describe("hot reloads on save", () => {
 	}
 
 	/**
-	 * Captures the original contents of `doc` on disk and registers a deferred
-	 * restore plus editor revert so saving does not dirty the tracked fixture.
+	 * Captures the original contents of `doc` and schedules a deferred restore via
+	 * the editor so saving does not dirty the tracked fixture or race with
+	 * out-of-band disk writes.
 	 */
 	function deferRestoreFixtureFile(doc: vs.TextDocument): void {
-		const filePath = fsPath(doc.uri);
-		const originalContent = fs.readFileSync(filePath);
-		defer("Restore fixture file", async () => {
-			fs.writeFileSync(filePath, originalContent);
-			if (vs.window.activeTextEditor?.document !== doc)
-				await openFile(doc.uri);
-			await vs.commands.executeCommand("workbench.action.files.revert");
+		const originalContent = doc.getText();
+		// Use deferUntilLast so setConfigForTest() and fake debug session cleanup run first.
+		deferUntilLast("Restore fixture file", async () => {
+			const editor = vs.window.activeTextEditor?.document === doc
+				? vs.window.activeTextEditor
+				: await openFile(doc.uri);
+			if (editor.document.getText() !== originalContent) {
+				const all = new vs.Range(
+					editor.document.positionAt(0),
+					editor.document.positionAt(editor.document.getText().length),
+				);
+				await editor.edit((eb) => eb.replace(all, originalContent));
+				await editor.document.save();
+			}
 		});
 	}
 

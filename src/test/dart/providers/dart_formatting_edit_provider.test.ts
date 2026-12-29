@@ -1,9 +1,7 @@
 import { strict as assert } from "assert";
-import * as fs from "fs";
 import * as vs from "vscode";
 import { platformEol } from "../../../shared/constants";
-import { fsPath } from "../../../shared/utils/fs";
-import { activate, currentDoc, currentEditor, defer, delay, documentEol, openFile, positionOf, setConfigForTest, setTestContent } from "../../helpers";
+import { activate, currentDoc, currentEditor, deferUntilLast, delay, documentEol, openFile, positionOf, setConfigForTest, setTestContent } from "../../helpers";
 
 const formattingOptions: vs.FormattingOptions = { tabSize: 2, insertSpaces: true };
 
@@ -31,17 +29,25 @@ describe("dart_formatting_edit_provider", () => {
 
 	/**
 	 * Replaces the current document's content, saves it, and schedules a deferred
-	 * restore of the original fixture file on disk and in the editor.
+	 * restore via the editor so saving does not dirty the tracked fixture or race
+	 * with out-of-band disk writes.
 	 */
 	async function setAndSaveTestContent(content: string): Promise<void> {
 		const doc = currentDoc();
-		const filePath = fsPath(doc.uri);
-		const originalContent = fs.readFileSync(filePath);
-		defer("Restore fixture file", async () => {
-			fs.writeFileSync(filePath, originalContent);
-			if (vs.window.activeTextEditor?.document !== doc)
-				await openFile(doc.uri);
-			await vs.commands.executeCommand("workbench.action.files.revert");
+		const originalContent = doc.getText();
+		// Use deferUntilLast so setConfigForTest() restores formatOnSave to false first.
+		deferUntilLast("Restore fixture file", async () => {
+			const editor = vs.window.activeTextEditor?.document === doc
+				? vs.window.activeTextEditor
+				: await openFile(doc.uri);
+			if (editor.document.getText() !== originalContent) {
+				const all = new vs.Range(
+					editor.document.positionAt(0),
+					editor.document.positionAt(editor.document.getText().length),
+				);
+				await editor.edit((eb) => eb.replace(all, originalContent));
+				await editor.document.save();
+			}
 		});
 		await setTestContent(content);
 		await doc.save();
