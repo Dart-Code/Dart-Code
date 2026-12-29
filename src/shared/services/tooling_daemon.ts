@@ -101,7 +101,7 @@ export class DartToolingDaemon implements IAmDisposable {
 		}
 	}
 
-	protected async sendActiveLocation(activeLocation: ActiveLocation): Promise<void> {
+	public async sendActiveLocation(activeLocation: ActiveLocation): Promise<void> {
 		// `await this.connected` resolves to the initial connection object even
 		// if the socket has since closed, so check the live connection instead.
 		await this.connected;

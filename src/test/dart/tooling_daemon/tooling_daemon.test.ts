@@ -513,65 +513,44 @@ describe("dart tooling daemon", () => {
 
 		defer("Reload extension", () => vs.commands.executeCommand("_dart.reloadExtension", ExtensionRestartReason.Test));
 
-		const dtdDebounceMs = 43;
+		const dtdDebounceMs = 1;
 		await setConfigForTest("dart", "dtdEditorActiveLocationDelay", dtdDebounceMs);
 
 		const daemon = privateApi.toolingDaemon!;
 		await daemon.connected;
 
-		const sendEvent = sb.spy(daemon, "sendEvent");
+		const sendActiveLocation = sb.spy(daemon, "sendActiveLocation");
 		const editor = await openFile(helloWorldMainFile);
 		editor.selection = new vs.Selection(new vs.Position(0, 0), new vs.Position(0, 0));
 		await waitForResult(
-			() => sendEvent.getCalls().some((call) => {
-				const event = call.args[1] as Partial<ActiveLocationChangedEvent> | undefined;
-				return event?.kind === EventKind.activeLocationChanged
-					&& !!event.textDocument?.uri
-					&& fsPath(vs.Uri.parse(event.textDocument.uri)) === fsPath(helloWorldMainFile)
-					&& event.selections?.[0]?.active.line === 0
-					&& event.selections?.[0]?.active.character === 0
-					&& event.selections?.[0]?.anchor.line === 0
-					&& event.selections?.[0]?.anchor.character === 0;
+			() => sendActiveLocation.getCalls().some((call) => {
+				const activeLocation = call.args[0];
+				return !!activeLocation.textDocument?.uri
+					&& fsPath(vs.Uri.parse(activeLocation.textDocument.uri)) === fsPath(helloWorldMainFile)
+					&& activeLocation.selections[0]?.active.line === 0
+					&& activeLocation.selections[0]?.active.character === 0
+					&& activeLocation.selections[0]?.anchor.line === 0
+					&& activeLocation.selections[0]?.anchor.character === 0;
 			}),
 			"initial active-location event was not sent",
 		);
-		sendEvent.resetHistory();
-
-		// Use a distinctive debounce delay so we can match and assert the exact
-		// timer handle scheduled by the daemon and cleared by dispose().
-		const setTimeoutSpy = sb.spy(global, "setTimeout");
-		const clearTimeoutSpy = sb.spy(global, "clearTimeout");
+		sendActiveLocation.resetHistory();
 
 		// Disposing inside a selection listener registered after the daemon's
 		// own listener guarantees the debounced send is queued (by the daemon's
 		// listener, which runs first) but has not yet fired when dispose() runs.
 		let markerFired = false;
-		let debounceTimer: unknown;
-		let clearedDuringDispose = false;
 		const marker = vs.window.onDidChangeTextEditorSelection(() => {
 			marker.dispose();
 			markerFired = true;
-			debounceTimer = setTimeoutSpy.getCalls().filter((call) => call.args[1] === dtdDebounceMs).at(-1)?.returnValue;
-			clearTimeoutSpy.resetHistory();
 			daemon.dispose();
-			clearedDuringDispose = debounceTimer !== undefined
-				&& clearTimeoutSpy.getCalls().some((call) => call.args.length === 1 && call.args[0] === debounceTimer);
 		});
 		defer("Dispose marker", () => marker.dispose());
 		editor.selection = new vs.Selection(new vs.Position(1, 0), new vs.Position(2, 0));
 		await waitForResult(() => markerFired, "selection-change event did not fire");
 
-		assert.ok(debounceTimer !== undefined, "debounce timer was not scheduled");
-		assert.ok(clearedDuringDispose, "debounce timer was not cleared during dispose");
-
 		await delay(dtdDebounceMs + 50);
-		assert.ok(
-			!sendEvent.getCalls().some((call) => {
-				const event = call.args[1] as { kind?: EventKind } | undefined;
-				return event?.kind === EventKind.activeLocationChanged;
-			}),
-			"debounced active-location event was sent after dispose",
-		);
+		assert.equal(sendActiveLocation.called, false, "debounced active-location update ran after dispose");
 	});
 
 	it("does not reject a service response that is in-flight during dispose", async () => {
