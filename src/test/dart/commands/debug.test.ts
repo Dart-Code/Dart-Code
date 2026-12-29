@@ -16,6 +16,19 @@ import { activate, currentDoc, defer, ensureArrayContainsArray, FakeQuickPick, g
 describe("debug commands", () => {
 	before("activate", () => activate());
 
+	beforeEach("restore debug commands state", () => {
+		const origDebugOption = privateApi.debugCommands.currentDebugOption;
+		const origDebugOptionsText = privateApi.debugCommands.debugOptions.text;
+		const origHasPromptedAboutDebugSettings = privateApi.debugCommands.hasPromptedAboutDebugSettings;
+		const origSuppressFlutterWidgetErrors = privateApi.debugCommands.suppressFlutterWidgetErrors;
+		defer("Restore debug commands state", () => {
+			privateApi.debugCommands.currentDebugOption = origDebugOption;
+			privateApi.debugCommands.debugOptions.text = origDebugOptionsText;
+			privateApi.debugCommands.hasPromptedAboutDebugSettings = origHasPromptedAboutDebugSettings;
+			privateApi.debugCommands.suppressFlutterWidgetErrors = origSuppressFlutterWidgetErrors;
+		});
+	});
+
 	it("_dart.hotReload.withSave saves dirty files before reloading", async () => {
 		const session = startFakeDebugSession({ debuggerType: DebuggerType.Dart, name: "Fake Debug Session (debug command tests)" });
 		const saveAll = sb.stub(vs.workspace, "saveAll").resolves(true);
@@ -604,10 +617,6 @@ describe("debug commands", () => {
 	});
 
 	it("_dart.toggleDebugOptions rotates through the debug options", async () => {
-		const origDebugOption = privateApi.debugCommands.currentDebugOption;
-		defer("Restore currentDebugOption", () => {
-			privateApi.debugCommands.currentDebugOption = origDebugOption;
-		});
 		const applyNewDebugOption = sb.stub(privateApi.debugCommands, "applyNewDebugOption");
 
 		privateApi.debugCommands.currentDebugOption = DebugOption.MyCode;
@@ -625,12 +634,6 @@ describe("debug commands", () => {
 	});
 
 	it("handleBreakpointChange offers to debug all code for external Dart breakpoints", async () => {
-		const origDebugOption = privateApi.debugCommands.currentDebugOption;
-		const origHasPromptedAboutDebugSettings = privateApi.debugCommands.hasPromptedAboutDebugSettings;
-		defer("Restore debug options state", () => {
-			privateApi.debugCommands.currentDebugOption = origDebugOption;
-			privateApi.debugCommands.hasPromptedAboutDebugSettings = origHasPromptedAboutDebugSettings;
-		});
 		privateApi.debugCommands.hasPromptedAboutDebugSettings = false;
 
 		const applyNewDebugOption = sb.stub(privateApi.debugCommands, "applyNewDebugOption");
@@ -652,12 +655,6 @@ describe("debug commands", () => {
 	});
 
 	it("handleBreakpointChange does not prompt if already prompted", async () => {
-		const origDebugOption = privateApi.debugCommands.currentDebugOption;
-		const origHasPromptedAboutDebugSettings = privateApi.debugCommands.hasPromptedAboutDebugSettings;
-		defer("Restore debug options state", () => {
-			privateApi.debugCommands.currentDebugOption = origDebugOption;
-			privateApi.debugCommands.hasPromptedAboutDebugSettings = origHasPromptedAboutDebugSettings;
-		});
 		privateApi.debugCommands.hasPromptedAboutDebugSettings = true;
 
 		const applyNewDebugOption = sb.stub(privateApi.debugCommands, "applyNewDebugOption");
@@ -681,12 +678,6 @@ describe("debug commands", () => {
 	it("applyNewDebugOption updates status bar, config, and active debug sessions", async () => {
 		const session = startFakeDebugSession({ debuggerType: DebuggerType.Dart, id: "opt-session", name: "Opt Session" });
 		const customRequest = sb.spy(session, "customRequest");
-		const origDebugOption = privateApi.debugCommands.currentDebugOption;
-		const origDebugOptionsText = privateApi.debugCommands.debugOptions.text;
-		defer("Restore currentDebugOption", () => {
-			privateApi.debugCommands.currentDebugOption = origDebugOption;
-			privateApi.debugCommands.debugOptions.text = origDebugOptionsText;
-		});
 
 		await setConfigForTest("dart", "debugExternalPackageLibraries", false);
 		await setConfigForTest("dart", "debugSdkLibraries", false);
@@ -1141,11 +1132,6 @@ describe("debug commands", () => {
 			sb.stub(privateApi.devTools, "devtoolsUrl").get(devtoolsUrlSpy);
 
 			await setConfigForTest("dart", "showInspectorNotificationsForWidgetErrors", true);
-
-			const origSuppressFlutterWidgetErrors = privateApi.debugCommands.suppressFlutterWidgetErrors;
-			defer("Restore suppressFlutterWidgetErrors", () => {
-				privateApi.debugCommands.suppressFlutterWidgetErrors = origSuppressFlutterWidgetErrors;
-			});
 
 			// Suppressed when suppressFlutterWidgetErrors is true.
 			privateApi.debugCommands.suppressFlutterWidgetErrors = true;
