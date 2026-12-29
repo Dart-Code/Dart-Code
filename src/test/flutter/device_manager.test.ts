@@ -14,7 +14,7 @@ import { PromiseCompleter } from "../../shared/utils";
 import { fsPath } from "../../shared/utils/fs";
 import { FlutterDeviceManager, PickableDevice } from "../../shared/vscode/device_manager";
 import * as vsUtils from "../../shared/vscode/utils";
-import { activateWithoutAnalysis, defer, getRandomTempFolder, logger, privateApi, sb, tryDelete, waitForResult } from "../helpers";
+import { activateWithoutAnalysis, defer, getRandomTempFolder, logger, privateApi, sb, waitForResult } from "../helpers";
 import { FakeProcessStdIOService } from "../mocks/fake_stdio_service";
 import { androidBogusEmulatorId, androidBogusEmulatorName, androidEmulator, androidEmulatorToOverride, customEmulator, customEmulator1, customEmulator2, customEmulators, desktop, emulatedAndroidMobile, emulatediOSMobile, emulatorCreator, physicalAndroidMobile, webChrome, webServer } from "./flutter_test_devices";
 
@@ -1006,7 +1006,6 @@ describe("device_manager", () => {
 		await dm.getSupportedPlatformsForWorkspace();
 
 		const tempFolder = fsPath(vs.Uri.file(getRandomTempFolder()));
-		defer("delete temp folder", () => tryDelete(tempFolder));
 		const includedProject = path.join(tempFolder, "included_app");
 		const excludedProject = path.join(tempFolder, "excluded_app");
 		for (const dir of [includedProject, excludedProject]) {
