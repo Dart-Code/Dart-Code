@@ -6,7 +6,7 @@ import { Logger, WorkspaceConfig } from "../../../shared/interfaces";
 import { PackageMap } from "../../../shared/pub/package_map";
 import { cachedTestCapabilities, getPackageTestCapabilitiesForDartProject } from "../../../shared/test/version";
 import { WorkspaceContext } from "../../../shared/workspace";
-import { defer, getRandomTempFolder, sb, tryDelete } from "../../helpers";
+import { defer, getRandomTempFolder, sb } from "../../helpers";
 
 // Use CommonJS require so Sinon can spy on fs.readFileSync directly.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -46,7 +46,6 @@ describe("getPackageTestCapabilitiesForDartProject", () => {
 		packageGraphContent?: string;
 	} = {}): string {
 		const folder = getRandomTempFolder();
-		defer("delete temp folder", () => tryDelete(folder));
 
 		if (packageConfig || packageGraphContent !== undefined) {
 			const dartToolDir = path.join(folder, ".dart_tool");

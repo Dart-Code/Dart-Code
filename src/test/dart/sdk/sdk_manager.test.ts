@@ -8,7 +8,7 @@ import { Logger, Sdks } from "../../../shared/interfaces";
 import { PromiseCompleter } from "../../../shared/utils";
 import * as fsUtils from "../../../shared/utils/fs";
 import { DartSdkManager, DartSdkManagerConfig, FlutterSdkManager, FlutterSdkManagerConfig } from "../../../shared/vscode/sdk_manager";
-import { defer, getRandomTempFolder, sb, tryDelete } from "../../helpers";
+import { getRandomTempFolder, sb } from "../../helpers";
 
 describe("SdkManager", () => {
 	let logger: Logger;
@@ -56,7 +56,6 @@ describe("SdkManager", () => {
 	function createSdkRoot(folderName: string) {
 		const tempFolder = getRandomTempFolder();
 		const sdkRoot = path.join(tempFolder, folderName);
-		defer(`delete temp sdk root folder ${tempFolder}`, () => tryDelete(tempFolder));
 		fs.mkdirSync(sdkRoot, { recursive: true });
 		return sdkRoot;
 	}

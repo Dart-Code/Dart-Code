@@ -9,7 +9,7 @@ import { arrayContainsArray } from "../../shared/utils/array";
 import { fsPath, homeRelativePath, isWithinPath, isWithinPathOrEqual } from "../../shared/utils/fs";
 import { hasTestFilter } from "../../shared/utils/test";
 import { getWorkspaceBaseDirectory, resolvePaths } from "../../shared/vscode/utils";
-import { defer, emptyFile, everythingFile, flutterEmptyFile, flutterHelloWorldFolder, flutterHelloWorldMainFile, getRandomTempFolder, helloWorldFolder, helloWorldMainFile, repoRoot, sb, tryDelete } from "../helpers";
+import { defer, emptyFile, everythingFile, flutterEmptyFile, flutterHelloWorldFolder, flutterHelloWorldMainFile, getRandomTempFolder, helloWorldFolder, helloWorldMainFile, repoRoot, sb } from "../helpers";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const fs = require("fs") as typeof import("fs");
@@ -74,7 +74,6 @@ describe("pubVersionIsAtLeast", () => {
 describe("util.isDartSdkFromFlutter", () => {
 	it("should consider Dart SDK to not be from Flutter", () => {
 		const tempFolder = getRandomTempFolder();
-		defer("Delete temp folder", () => tryDelete(tempFolder));
 		// Keep the three-level ancestor check inside tempFolder without a Flutter binary in bin/.
 		const dartSdkPath = path.join(tempFolder, "bin", "cache", "dart-sdk");
 		fs.mkdirSync(dartSdkPath, { recursive: true });
@@ -83,7 +82,6 @@ describe("util.isDartSdkFromFlutter", () => {
 	});
 	it("should consider Flutter's Dart SDK to be from Flutter", () => {
 		const tempFolder = getRandomTempFolder();
-		defer("Delete temp folder", () => tryDelete(tempFolder));
 		const flutterBinPath = path.join(tempFolder, "bin");
 		const dartSdkPath = path.join(flutterBinPath, "cache", "dart-sdk");
 		fs.mkdirSync(dartSdkPath, { recursive: true });
