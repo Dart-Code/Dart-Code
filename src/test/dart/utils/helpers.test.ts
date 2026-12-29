@@ -14,7 +14,7 @@ import { fsPath } from "../../../shared/utils/fs";
 import { waitFor } from "../../../shared/utils/promises";
 import { DartDebugClient, isProcessAlive, killProcessTree } from "../../dart_debug_client";
 import { CleanableDebugClient, terminateAndCleanupDebugClient } from "../../debug_helpers";
-import { activate, activateWithoutAnalysis, closeAllOpenFiles, closeFile, currentDoc, currentEditor, customScriptExt, defer, delay, documentEol, emptyFile, ext, fileSafeCurrentTestName, getFileSafeTestName, getPackages, getRandomTempFolder, helloWorldMainFile, logger, openFile, privateApi, runDeferredFunctions, sb, shouldDeleteTestLog, tryDelete } from "../../helpers";
+import { activate, activateWithoutAnalysis, closeAllOpenFiles, closeFile, currentDoc, currentEditor, customScriptExt, defer, deferUntilLast, delay, documentEol, emptyFile, ext, fileSafeCurrentTestName, getFileSafeTestName, getPackages, getRandomTempFolder, helloWorldMainFile, logger, openFile, privateApi, runDeferredFunctions, sb, shouldDeleteTestLog, tryDelete } from "../../helpers";
 
 describe("helpers", () => {
 	beforeEach("activate emptyFile", () => activate());
@@ -145,9 +145,8 @@ describe("helpers", () => {
 
 		const debugCommandsEnd = sb.stub(privateApi.debugCommands, "handleDebugSessionEnd");
 		const coordinatorEnd = sb.stub(privateApi.testCoordinator, "handleDebugSessionEnd");
-		const controllerEnd = privateApi.testController
-			? sb.stub(privateApi.testController, "handleDebugSessionEnd")
-			: undefined;
+		assert.ok(privateApi.testController);
+		const controllerEnd = sb.stub(privateApi.testController, "handleDebugSessionEnd");
 
 		await dc.stopAdapter();
 		await dc.stopAdapter();
@@ -158,10 +157,8 @@ describe("helpers", () => {
 		assert.equal(debugCommandsEnd.firstCall.args[0], session);
 		assert.equal(coordinatorEnd.callCount, 1);
 		assert.deepEqual(coordinatorEnd.firstCall.args, ["test-session", "test-session-id"]);
-		if (controllerEnd) {
-			assert.equal(controllerEnd.callCount, 1);
-			assert.equal(controllerEnd.firstCall.args[0], session);
-		}
+		assert.equal(controllerEnd.callCount, 1);
+		assert.equal(controllerEnd.firstCall.args[0], session);
 	});
 
 	async function startChildLauncherClient(launcherExt: string, launcherContents: string) {
@@ -303,15 +300,15 @@ describe("getFileSafeTestName", () => {
 describe("retry log retention", () => {
 	let originalCI: string | undefined;
 	let originalTestLogsDir: string | undefined;
-	let tempLogDir: string;
+	let tempLogDir: string | undefined;
 	let attempts = 0;
 	const attemptLogNames: string[] = [];
 
 	before("configure temporary CI log directory", async () => {
-		if (!ext.isActive)
-			await ext.activate();
 		originalCI = process.env.CI;
 		originalTestLogsDir = process.env.DC_TEST_LOGS;
+		if (!ext.isActive)
+			await ext.activate();
 		tempLogDir = fs.mkdtempSync(path.join(os.tmpdir(), "dc-retry-logs-"));
 		process.env.CI = "true";
 		process.env.DC_TEST_LOGS = tempLogDir;
@@ -329,13 +326,16 @@ describe("retry log retention", () => {
 			process.env.DC_TEST_LOGS = originalTestLogsDir;
 
 		if (tempLogDir)
-			fs.rmSync(tempLogDir, { force: true, maxRetries: 3, recursive: true });
+			tryDelete(tempLogDir);
 	});
 
-	it("short title", async function () {
+	it("keeps only the failed attempt log after retry passes", async function () {
 		this.retries(1);
 		assert.ok(fileSafeCurrentTestName.length < 100);
 		attemptLogNames.push(fileSafeCurrentTestName);
+		// Register before activateWithoutAnalysis() so this runs after setupTestLogging() deletes the passing retry log (LIFO).
+		if (attempts === 1)
+			deferUntilLast("Verify only failed attempt log remains", verifyOnlyFailedAttemptLogRemains);
 
 		await activateWithoutAnalysis(null);
 		attempts++;
@@ -345,7 +345,10 @@ describe("retry log retention", () => {
 			throw new Error("Simulated first-attempt failure");
 	});
 
-	it("keeps only the failed attempt log after retry passes", () => {
+	/** Verifies that only the failed attempt's log remains after the passing retry cleans up. */
+	function verifyOnlyFailedAttemptLogRemains(testResult?: string) {
+		assert.equal(testResult, "passed");
+		assert.ok(tempLogDir);
 		assert.equal(attempts, 2);
 		assert.equal(attemptLogNames.length, 2);
 		assert.notEqual(attemptLogNames[0], attemptLogNames[1]);
@@ -357,7 +360,7 @@ describe("retry log retention", () => {
 		const failedLogContent = fs.readFileSync(path.join(tempLogDir, remainingFiles[0]), "utf8");
 		assert.ok(failedLogContent.includes("retry-log-test-attempt-1"));
 		assert.equal(failedLogContent.includes("retry-log-test-attempt-2"), false);
-	});
+	}
 });
 
 describe("killProcessTree", () => {
