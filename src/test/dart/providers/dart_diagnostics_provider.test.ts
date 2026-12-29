@@ -14,7 +14,7 @@ main() {
 		`);
 
 		const errors = vs.languages.getDiagnostics(emptyFile);
-		assert.equal(0, errors.length);
+		assert.equal(errors.length, 0);
 	});
 
 	it("returns errors for an invalid file", async () => {
@@ -47,6 +47,6 @@ main() {
 		await delay(500);
 
 		const errors = vs.languages.getDiagnostics(emptyFileInExcludedBySettingFolder);
-		assert.equal(0, errors.length);
+		assert.equal(errors.length, 0);
 	});
 });

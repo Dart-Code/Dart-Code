@@ -68,10 +68,7 @@ describe("uriComparisonString", () => {
 		);
 	});
 
-	it("handles URIs", function () {
-		if (!constants.isWin)
-			this.skip();
-
+	it("handles URIs", () => {
 		assert.equal(
 			uriComparisonString(Uri.parse("http://foo/bar")),
 			"http://foo/bar",
@@ -157,10 +154,7 @@ describe("extractFlutterSdkPathFromPackagesFile", () => {
 		assert.equal(sdkPath?.toLowerCase(), expectedSdkPath.toLowerCase());
 	});
 
-	it("handles missing URIs", function () {
-		if (!constants.isWin)
-			this.skip();
-
+	it("handles missing URIs", () => {
 		createPackageConfig({});
 
 		const sdkPath = extractFlutterSdkPathFromPackagesFile(tempFolder);
@@ -426,8 +420,10 @@ describe("findProjectFolders", () => {
 		try {
 			fs.symlinkSync(targetPubspec, path.join(symlinkProject, "pubspec.yaml"));
 			symlinkCreated = true;
-		} catch {
-			// Ignore if symlinks are unsupported in this environment.
+		} catch (e) {
+			if (!constants.isWin)
+				throw e;
+			// Ignore if symlinks are disallowed on unprivileged Windows.
 		}
 
 		const projects = await findProjectFolders(
