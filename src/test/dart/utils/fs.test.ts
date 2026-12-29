@@ -1,14 +1,14 @@
 import { strict as assert } from "assert";
 import * as fs from "fs";
 import * as path from "path";
-import { ConfigurationTarget, Uri, workspace } from "vscode";
+import { Uri, workspace } from "vscode";
 import * as constants from "../../../shared/constants";
 import { LogCategory } from "../../../shared/enums";
 import { captureLogs, EmittingLogger, nullLogger } from "../../../shared/logging";
 import { sortBy } from "../../../shared/utils/array";
 import { createFolderForFile, existsAndIsDirectorySync, existsAndIsFileAsync, existsAndIsFileSync, extractFlutterSdkPathFromPackagesFile, findCommonAncestorFolder, findProjectFolders, forceWindowsDriveLetterToUppercase, forceWindowsDriveLetterToUppercaseInUriString, fsPath, getDartToolDir, getPackageName, getSdkVersion, hasPackageMapFile, hasPubspec, isFlutterRepo, mkDirRecursive, normalizeSlashes, prepareLogFilePath, projectReferencesFlutter, referencesBuildRunner, tryGetPackageName, tryReadPubspecContent, uriComparisonString } from "../../../shared/utils/fs";
 import { clearCaches, getAllProjectFolders, getAllProjectFoldersAndExclusions } from "../../../shared/vscode/utils";
-import { activateWithoutAnalysis, createTempPubPackage, defer, fakeCancellationToken, fixPath, flutterHelloWorldFolder, getRandomTempFolder, helloWorldExampleSubFolder, helloWorldFolder, helloWorldMainFile, helloWorldTestFolder, logger, privateApi, sb, setConfigForTest, testProjectsFolder, tryDelete, waitForResult } from "../../helpers";
+import { activateWithoutAnalysis, createTempPubPackage, defer, fakeCancellationToken, fixPath, flutterHelloWorldFolder, getRandomTempFolder, helloWorldExampleSubFolder, helloWorldFolder, helloWorldMainFile, helloWorldTestFolder, logger, privateApi, sb, testProjectsFolder, tryDelete, waitForResult } from "../../helpers";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const yaml = require("yaml") as typeof import("yaml");
@@ -88,7 +88,7 @@ describe("getPackageName", () => {
 	it("falls back to the folder name when pubspec.yaml is missing", () => {
 		const tempFolder = getRandomTempFolder();
 		const projectFolder = path.join(tempFolder, "workspace_project");
-		defer("delete temp folder", () => tryDelete(projectFolder));
+		defer("Delete temp folder", () => tryDelete(tempFolder));
 
 		fs.mkdirSync(projectFolder, { recursive: true });
 		assert.equal(getPackageName(projectFolder), "workspace_project");
@@ -842,18 +842,42 @@ describe("prepareLogFilePath and createFolderForFile", () => {
 	it("validates *LogFile settings via config getters", async () => {
 		await activateWithoutAnalysis();
 
+		let analyzerLogFileValue: string | undefined;
+		const realConfig = workspace.getConfiguration("dart");
+		function get<T>(section: string): T | undefined;
+		function get<T>(section: string, defaultValue: T): T;
+		function get<T>(section: string, defaultValue?: T): T | undefined {
+			if (section === "analyzerLogFile")
+				return (analyzerLogFileValue ?? defaultValue) as T;
+			return defaultValue !== undefined ? realConfig.get(section, defaultValue) : realConfig.get<T>(section);
+		}
+		// Stub workspace.getConfiguration instead of updating settings to avoid scheduling the extension's debounced config-reload timer.
+		const getConfiguration = sb.stub(workspace, "getConfiguration").callThrough();
+		getConfiguration.withArgs("dart").returns({
+			get,
+			has: (section) => realConfig.has(section),
+			inspect: (section) => realConfig.inspect(section),
+			update: realConfig.update.bind(realConfig),
+		});
+		// Restore before privateApi.config.reload() because defer() runs before sb.restore().
+		defer("Restore config", () => {
+			getConfiguration.restore();
+			privateApi.config.reload();
+		});
+		privateApi.config.reload();
+
 		const configWithLog = privateApi.config as { analyzerLogFile?: string };
 		const partialDir = path.join(tempFolder, "partial_dir");
-		await setConfigForTest("dart", "analyzerLogFile", `${partialDir}${path.sep}`);
+		analyzerLogFileValue = `${partialDir}${path.sep}`;
 		assert.equal(configWithLog.analyzerLogFile, undefined);
 		assert.equal(fs.existsSync(partialDir), false);
 
-		await workspace.getConfiguration("dart").update("analyzerLogFile", path.join(partialDir, "analyzer.lo"), ConfigurationTarget.Global);
+		analyzerLogFileValue = path.join(partialDir, "analyzer.lo");
 		assert.equal(configWithLog.analyzerLogFile, undefined);
 		assert.equal(fs.existsSync(partialDir), false);
 
 		const validLogFile = path.join(partialDir, "analyzer.log");
-		await workspace.getConfiguration("dart").update("analyzerLogFile", validLogFile, ConfigurationTarget.Global);
+		analyzerLogFileValue = validLogFile;
 		assert.equal(configWithLog.analyzerLogFile, validLogFile);
 		assert.equal(existsAndIsDirectorySync(partialDir), true);
 	});
@@ -869,9 +893,34 @@ describe("prepareLogFilePath and createFolderForFile", () => {
 		defer("dispose log listener", () => sub.dispose());
 
 		const fileLogger = captureLogs(emittingLogger, tempFolder, "Header\n", 2000, [LogCategory.Analyzer]);
+		defer("dispose file logger", () => fileLogger.dispose());
 		await waitForResult(() => warnings.length > 0);
+		assert.equal(warnings.length, 1);
+		assert.ok(warnings[0].includes(`Failed to write to log file ${tempFolder}`));
+
 		emittingLogger.info("Test message after stream error", LogCategory.Analyzer);
 		await fileLogger.dispose();
+		assert.equal(warnings.length, 1);
+	});
+
+	it("captureLogs writes header, matching messages, and footer to the log file", async () => {
+		const logFile = path.join(tempFolder, "nested", "capture.log");
+		const emittingLogger = new EmittingLogger();
+		const fileLogger = captureLogs(emittingLogger, logFile, "Header\n", 2000, [LogCategory.Analyzer]);
+		defer("dispose file logger", () => fileLogger.dispose());
+
+		emittingLogger.info("Included analyzer message", LogCategory.Analyzer);
+		emittingLogger.info("Excluded general message", LogCategory.General);
+		emittingLogger.warn("Always included warning", LogCategory.General);
+		await fileLogger.dispose();
+
+		const content = fs.readFileSync(logFile, "utf8");
+		assert.ok(content.startsWith("Header\n"));
+		assert.ok(content.includes("Log file started"));
+		assert.ok(content.includes("Included analyzer message"));
+		assert.equal(content.includes("Excluded general message"), false);
+		assert.ok(content.includes("Always included warning"));
+		assert.ok(content.includes("Log file ended"));
 	});
 });
 
