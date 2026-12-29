@@ -7,7 +7,7 @@ describe("dart_document_symbol_provider", () => {
 
 	// We have tests that require external packages.
 	before("get packages", () => getPackages());
-	beforeEach("activate flutterHelloWorldMainFile", () => activate(null));
+	beforeEach("activate", () => activate(null));
 
 	it("returns expected items for 'flutter/hello_world'", async () => {
 		await openFile(flutterHelloWorldMainFile);
@@ -21,6 +21,7 @@ describe("dart_document_symbol_provider", () => {
 		ensureDocumentSymbol(symbols, "MyHomePage", vs.SymbolKind.Class);
 		ensureDocumentSymbol(symbols, "MyHomePage", vs.SymbolKind.Constructor, "MyHomePage");
 		ensureDocumentSymbol(symbols, "build", vs.SymbolKind.Method, "MyHomePage");
+		ensureDocumentSymbol(symbols, "genericMethod", vs.SymbolKind.Function);
 		assert.equal(symbols.length, 7);
 	});
 });
