@@ -391,6 +391,10 @@ export type InputBoxAction =
  * UI interaction (but still exercising the event handlers).
  */
 export function stubCreateInputBoxActions(actions: InputBoxAction[]): void {
+	defer("verify all input box actions were consumed", (result) => {
+		if (result === "passed")
+			assert.equal(actions.length, 0, `${actions.length} unused input box action(s) remaining: ${JSON.stringify(actions)}`);
+	});
 	const createInputBox = sb.stub(vs.window, "createInputBox");
 	createInputBox.callsFake(() => {
 		let acceptHandler: () => void;
@@ -496,6 +500,10 @@ type QuickPickAction =
  * The next action will be chosen for each call to createQuickPick().
  */
 export function stubCreateQuickPickActions(actions: QuickPickAction[]): void {
+	defer("verify all quick pick actions were consumed", (result) => {
+		if (result === "passed")
+			assert.equal(actions.length, 0, `${actions.length} unused quick pick action(s) remaining: ${JSON.stringify(actions)}`);
+	});
 	const createQuickPick = sb.stub(vs.window, "createQuickPick");
 	createQuickPick.callsFake(() => {
 		let acceptHandler: () => void;
@@ -520,28 +528,41 @@ export function stubCreateQuickPickActions(actions: QuickPickAction[]): void {
 				if (!action)
 					throw new Error("No more quick pick actions were available");
 
+				// Validate labels synchronously so unmatched labels reject the command promise
+				// instead of escaping setImmediate as an uncaughtException.
+				let selectedItems: vs.QuickPickItem[] | undefined;
+				let activeItems: vs.QuickPickItem[] | undefined;
+				switch (action.kind) {
+					case "top-level-setting":
+						selectedItems = quickPick.items.filter((item) => item.label === action.label);
+						assert.ok(selectedItems.length > 0, `No quick pick item matched label "${action.label}"`);
+						break;
+					case "enum":
+						activeItems = quickPick.items.filter((item) => item.label === action.label);
+						assert.ok(activeItems.length > 0, `No quick pick item matched label "${action.label}"`);
+						break;
+					case "multi": {
+						const missingLabels = action.labels.filter((label) => !quickPick.items.some((item) => item.label === label));
+						assert.equal(missingLabels.length, 0, `No quick pick item matched label(s): ${missingLabels.join(", ")}`);
+						selectedItems = quickPick.items.filter((item) => action.labels.includes(item.label));
+						break;
+					}
+					case "accept-selected":
+					case "cancel":
+						break;
+				}
+
 				// Defer callbacks until after the implementation code has finished wiring up
 				// all event handlers.
 				setImmediate(() => {
-					switch (action.kind) {
-						case "cancel":
-							hideHandler?.();
-							break;
-						case "top-level-setting":
-							quickPick.selectedItems = quickPick.items.filter((item) => item.label === action.label);
-							acceptHandler?.();
-							break;
-						case "enum":
-							quickPick.activeItems = quickPick.items.filter((item) => item.label === action.label);
-							acceptHandler?.();
-							break;
-						case "multi":
-							quickPick.selectedItems = quickPick.items.filter((item) => action.labels.includes(item.label));
-							acceptHandler?.();
-							break;
-						case "accept-selected":
-							acceptHandler?.();
-							break;
+					if (action.kind === "cancel") {
+						hideHandler?.();
+					} else {
+						if (selectedItems)
+							quickPick.selectedItems = selectedItems;
+						if (activeItems)
+							quickPick.activeItems = activeItems;
+						acceptHandler?.();
 					}
 				});
 			},
@@ -747,6 +768,8 @@ before("configure default test settings", async () => {
 	await setConfigForTestRun("editor", "formatOnSave", false);
 	await setConfigForTestRun("editor", "formatOnType", false);
 });
+
+afterEach("restore fake timers", () => sb.clock?.restore());
 
 afterEach("wait for any debug sessions to end", async () => {
 	// Wait up to 2s for any active debug sessions to end, as some tests may end earlier and
@@ -1173,7 +1196,8 @@ export async function getCompletionsAt(
 	for (let remainingTries = 10; !results && remainingTries > 0; remainingTries--) {
 		results = await vs.commands.executeCommand<vs.CompletionList>("vscode.executeCompletionItemProvider", currentDoc().uri, position, triggerCharacter, resolveCount);
 	}
-	return results!.items;
+	assert.ok(results, `Did not get completions at "${searchText}"`);
+	return results.items;
 }
 
 export async function getSnippetCompletionsAt(
@@ -1185,25 +1209,24 @@ export async function getSnippetCompletionsAt(
 }
 
 export function ensureCompletion(items: vs.CompletionItem[], kind: vs.CompletionItemKind, expectedLabel: string, expectedFilterText?: string, documentation?: string): vs.CompletionItem {
-	const kinds = Array.isArray(kind) ? kind : [kind];
 	// Sometimes our mismatch is just the details afterwards, so we'll try to match on labels with/without and then verify
 	// afterwards so we can get better errors ("expected `exit(...)` but got `exit`" instead of "can't find `exit(...)` in [big list]").
 	const expectedShortLabel = expectedLabel.split("(")[0].trim();
 	const completionCandidates = items.filter((item) => {
 		const actualLabel = completionLabel(item);
 		const actualShortLabel = actualLabel.split("(")[0].trim();
-		return expectedShortLabel === actualShortLabel && kinds.includes(item.kind!);
+		return expectedShortLabel === actualShortLabel && item.kind === kind;
 	});
 	if (completionCandidates.length === 0) {
 		assert.fail(
 			`Couldn't find completion for ${expectedLabel} in\n`
-			+ items.map((item) => `        ${item.kind && vs.CompletionItemKind[item.kind]}/${completionLabel(item)}`).join("\n"),
+			+ items.map((item) => `        ${item.kind !== undefined ? vs.CompletionItemKind[item.kind] : undefined}/${completionLabel(item)}`).join("\n"),
 		);
 	}
 	if (completionCandidates.length > 1) {
 		assert.fail(
 			`Found multiple completions for ${expectedLabel} in\n`
-			+ completionCandidates.map((item) => `        ${item.kind && vs.CompletionItemKind[item.kind]}/${completionLabel(item)}`).join("\n"),
+			+ completionCandidates.map((item) => `        ${item.kind !== undefined ? vs.CompletionItemKind[item.kind] : undefined}/${completionLabel(item)}`).join("\n"),
 		);
 	}
 	const completion = completionCandidates[0];
@@ -1224,7 +1247,7 @@ export function ensureCompletion(items: vs.CompletionItem[], kind: vs.Completion
 	const actualResolvedFilterText = completion.filterText ?? actualLabel;
 	assert.equal(actualResolvedFilterText.trim(), expectedResolvedFilterText.trim());
 
-	if (documentation)
+	if (documentation !== undefined)
 		assert.equal((completion.documentation as vs.MarkdownString).value.trim(), documentation);
 	return completion;
 }
@@ -1278,7 +1301,7 @@ export async function ensureFileContent(uri: vs.Uri, expected: string, allowNewM
 	// Wait for a short period before checking to reduce changes of flaky tests.
 	await waitForResult(
 		() => normalise(doc.getText()) === normalise(expected),
-		"Document content did not match expected",
+		undefined,
 		100,
 		false,
 	);
@@ -1626,14 +1649,9 @@ export function ensurePackageTreeNode(items: vs.TreeItem[] | undefined | null, n
 	if (!foundItem)
 		throw new Error(`Did not find item matching ${label} in:\n${items.map((item) => `    ${renderedItemLabel(item)} (${typeof item.label === "string" ? item.label : item.label?.label ?? "<unnamed>"}, ${item.contextValue})`).join("\n")}`);
 
-	if (description)
+	if (description !== undefined)
 		assert.equal(foundItem.description, description);
 
-	assert.ok(
-		foundItem,
-		`Couldn't find ${nodeContext} tree node for ${label} in\n`
-		+ items.map((item) => `        ${item.constructor.name}/${renderedItemLabel(item)}`).join("\n"),
-	);
 	return foundItem;
 }
 
@@ -1703,9 +1721,7 @@ export function findProjectNode(projectPath: string): vs.TestItem {
 
 export function makeTestTextTree({ items, uriFilter, buffer = [], indent = 0, onlyFailures, onlyActive, sortByLabel }: { items?: vs.TestItemCollection, uriFilter?: vs.Uri, buffer?: string[]; indent?: number, onlyFailures?: boolean, onlyActive?: boolean, sortByLabel?: boolean } = {}): string[] {
 	const controller = privateApi.testController!;
-	const collection = items instanceof vs.Uri
-		? controller.controller.items
-		: items ?? controller.controller.items;
+	const collection = items ?? controller.controller.items;
 
 	const testItems: vs.TestItem[] = [];
 	collection.forEach((item) => testItems.push(item));

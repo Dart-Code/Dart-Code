@@ -3,7 +3,7 @@ import * as fs from "fs";
 import * as path from "path";
 import * as sinon from "sinon";
 import * as vs from "vscode";
-import { FLUTTER_CREATE_PROJECT_TRIGGER_FILE, flutterCreateAvailablePlatforms } from "../../../shared/constants";
+import { FLUTTER_CREATE_PROJECT_TRIGGER_FILE, flutterCreateAvailablePlatforms, flutterCreateTemplatesSupportingPlatforms } from "../../../shared/constants";
 import { FlutterCreateTriggerData } from "../../../shared/interfaces";
 import { fsPath } from "../../../shared/utils/fs";
 import { FlutterSampleSnippet } from "../../../shared/vscode/interfaces";
@@ -489,7 +489,11 @@ async function projectContainsTriggerFileForExpectedTemplate(commandToExecute: s
 	const selectedQuickPickLabels = selectedPlatforms ? [...selectedPlatforms] : undefined;
 	if (selectedQuickPickLabels && useOptionsAutomaticallyNextTime)
 		selectedQuickPickLabels.push("Don't ask next time");
-	stubCreateQuickPickActions([selectedQuickPickLabels ? { kind: "multi", labels: selectedQuickPickLabels } : { kind: "accept-selected" }]);
+	stubCreateQuickPickActions(
+		flutterCreateTemplatesSupportingPlatforms.includes(expectedTemplate)
+			? [selectedQuickPickLabels ? { kind: "multi", labels: selectedQuickPickLabels } : { kind: "accept-selected" }]
+			: [],
+	);
 
 	// Choose a random temp folder for the project output.
 	const showOpenDialog = sb.stub(vs.window, "showOpenDialog");
