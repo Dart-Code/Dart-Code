@@ -308,7 +308,6 @@ describe("debug autolaunch", () => {
 
 		it("ignores non-file URIs and still processes subsequent file URIs", async () => {
 			const emptyFolder = getRandomTempFolder();
-			defer(`delete ${emptyFolder}`, () => tryDelete(emptyFolder));
 			const { wf, filePath, startDebugSession } = createTestEnvironment();
 			const launchConfig = createLaunchConfig("Valid File URI Test");
 			const watcher = stubFileSystemWatcher();
