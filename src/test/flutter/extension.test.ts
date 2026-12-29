@@ -51,7 +51,7 @@ describe("extension", () => {
 		await activateWithoutAnalysis();
 		const toolEnv = privateApi.getToolEnv();
 		assert.ok(toolEnv?.FLUTTER_ROOT);
-		assert.ok(toolEnv?.FLUTTER_ROOT, privateApi.workspaceContext.sdks.flutter);
+		assert.equal(toolEnv?.FLUTTER_ROOT, privateApi.workspaceContext.sdks.flutter);
 	});
 	it("uses 'Dart & Flutter' as the TestController label", async () => {
 		await activateWithoutAnalysis();
