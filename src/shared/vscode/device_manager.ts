@@ -649,7 +649,7 @@ export class FlutterDeviceManager implements IAmDisposable {
 
 			return emulators;
 		} catch (e) {
-			this.logger.error({ message: e });
+			this.logger.error(e);
 			return [];
 		}
 	}
@@ -746,8 +746,8 @@ export class FlutterDeviceManager implements IAmDisposable {
 			};
 			pickableEmulators.push(pickableEmulator);
 
-			// Add a cold boot option for each android based emulator
-			if (pickableEmulator.device.platformType && pickableEmulator.device.platformType === "android" && this.daemon.capabilities.supportsAvdColdBootLaunch) {
+			// Add a cold boot option for each standard Android emulator (custom emulators do not support cold boot).
+			if (pickableEmulator.device.type === "emulator" && pickableEmulator.device.platformType === "android" && this.daemon.capabilities.supportsAvdColdBootLaunch) {
 				pickableEmulators.push({
 					alwaysShow: pickableEmulator.alwaysShow,
 					coldBoot: true,
