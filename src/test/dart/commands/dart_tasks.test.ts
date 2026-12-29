@@ -4,7 +4,7 @@ import * as path from "path";
 import * as vs from "vscode";
 import { executableNames } from "../../../shared/constants";
 import { fsPath } from "../../../shared/utils/fs";
-import { activateWithoutAnalysis, closeAllOpenFiles, defer, emptyFile, fixPath, getRandomTempFolder, helloWorldExampleSubFolder, helloWorldFolder, openFile, privateApi, sb, tryDelete } from "../../helpers";
+import { activateWithoutAnalysis, closeAllOpenFiles, defer, emptyFile, fixPath, getRandomTempFolder, helloWorldExampleSubFolder, helloWorldFolder, openFile, privateApi, sb } from "../../helpers";
 
 describe("dart tasks", () => {
 	before("activate", () => activateWithoutAnalysis());
@@ -18,7 +18,6 @@ describe("dart tasks", () => {
 
 	function createTempFlutterProject(): string {
 		const dir = fsPath(vs.Uri.file(getRandomTempFolder()));
-		defer("delete temp flutter project", () => tryDelete(dir));
 		fs.writeFileSync(
 			path.join(dir, "pubspec.yaml"),
 			"name: temp_flutter\ndependencies:\n  flutter:\n    sdk: flutter\n",
@@ -73,7 +72,6 @@ describe("dart tasks", () => {
 	it("dart.task.dartdoc does not execute a task when the selected folder is outside the workspace", async () => {
 		await closeAllOpenFiles();
 		const outsideFolder = fsPath(vs.Uri.file(getRandomTempFolder()));
-		defer("delete temp folder", () => tryDelete(outsideFolder));
 		const pickedItem: vs.QuickPickItem & { path: string } = { label: "outside", path: outsideFolder };
 		const showQuickPick = sb.stub(vs.window, "showQuickPick").resolves(pickedItem);
 		const executeTask = sb.stub(vs.tasks, "executeTask").resolves(undefined);

@@ -3,7 +3,7 @@ import * as fs from "fs";
 import * as path from "path";
 import * as vs from "vscode";
 import { addSdkToPathAction, addSdkToPathPrompt, addedToPathPrompt, addToPathInstructionsUrl, copySdkBinPathToClipboardAction, isMac, isWin, noSdkAvailablePrompt, noThanksAction, openInstructionsAction, sdkAlreadyOnPathPrompt, unableToAddToPathPrompt } from "../../../shared/constants";
-import { activate, defer, fixPath, getRandomTempFolder, privateApi, sb, tryDelete } from "../../helpers";
+import { activate, defer, fixPath, getRandomTempFolder, privateApi, sb } from "../../helpers";
 import { ChildProcessSpawnStub } from "../../mocks/child_process_spawn_stub";
 
 describe("AddSdkToPath", () => {
@@ -30,7 +30,6 @@ describe("AddSdkToPath", () => {
 	function useTempHome(): string {
 		const home = getRandomTempFolder();
 		setEnvVar("HOME", home);
-		defer("remove temp home", () => tryDelete(home));
 		return home;
 	}
 
