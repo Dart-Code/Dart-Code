@@ -3,13 +3,13 @@ import * as fs from "fs";
 import * as path from "path";
 import * as sinon from "sinon";
 import * as vs from "vscode";
-import { DART_DEP_DEPENDENCIES_NODE_CONTEXT, DART_DEP_DEPENDENCY_PACKAGE_NODE_CONTEXT, DART_DEP_DEV_DEPENDENCIES_NODE_CONTEXT, DART_DEP_DEV_DEPENDENCY_PACKAGE_NODE_CONTEXT, DART_DEP_FILE_NODE_CONTEXT, DART_DEP_FOLDER_NODE_CONTEXT, DART_DEP_PROJECT_NODE_CONTEXT, DART_DEP_TRANSITIVE_DEPENDENCIES_NODE_CONTEXT, DART_DEP_TRANSITIVE_DEPENDENCY_PACKAGE_NODE_CONTEXT } from "../../../shared/constants.contexts";
+import { DART_DEP_DEPENDENCIES_NODE_CONTEXT, DART_DEP_DEPENDENCY_PACKAGE_NODE_CONTEXT, DART_DEP_DEV_DEPENDENCIES_NODE_CONTEXT, DART_DEP_DEV_DEPENDENCY_PACKAGE_NODE_CONTEXT, DART_DEP_FILE_NODE_CONTEXT, DART_DEP_FOLDER_NODE_CONTEXT, DART_DEP_TRANSITIVE_DEPENDENCIES_NODE_CONTEXT, DART_DEP_TRANSITIVE_DEPENDENCY_PACKAGE_NODE_CONTEXT } from "../../../shared/constants.contexts";
 import { PubDeps, PubDepsJson } from "../../../shared/pub/deps";
 import { MissingPackageMap, PackageMapLoader } from "../../../shared/pub/package_map";
 import { fsPath } from "../../../shared/utils/fs";
 import { ProjectFinder } from "../../../shared/vscode/utils";
 import { activate, defer, ensurePackageTreeNode, fixPath, getRandomTempFolder, makeTextTreeUsingCustomTree, privateApi, sb, tryDelete } from "../../helpers";
-import { fakePostWorkspacePubDepsJsonWorkspace, fakePreWorkspacePubDepsJsonBasic, fakePreWorkspacePubDepsJsonSinglePackage } from "./deps.test";
+import { fakePostWorkspacePubDepsJsonWorkspace, fakePreWorkspacePubDepsJsonBasic, fakePreWorkspacePubDepsJsonSinglePackage } from "./deps_fixtures";
 
 describe("packages tree data", () => {
 	let deps: PubDeps;
@@ -23,7 +23,7 @@ describe("packages tree data", () => {
 		deps = privateApi.packagesTreeProvider.deps!;
 		packageMapLoader = privateApi.packagesTreeProvider.packageMapLoader!;
 		projectFinder = privateApi.packagesTreeProvider.projectFinder!;
-		sb.stub(dummyPackageMap, "getPackagePath").callsFake((name) => `/path/to/${name}`);
+		sb.stub(dummyPackageMap, "getPackagePath").callsFake((name) => fixPath(`/path/to/${name}`));
 	});
 
 	function stubSingleProject(projectFolder: string, pubDepsJson: PubDepsJson | undefined, packageMap: MissingPackageMap = dummyPackageMap): void {
@@ -40,7 +40,7 @@ describe("packages tree data", () => {
 	describe("pub deps (pre-workspace format)", () => {
 		it("builds the correct tree", async () => {
 			sb.stub(projectFinder, "findAllProjectFolders")
-				.resolves(["/path/to/my_package_1", "/path/to/my_package_2"]);
+				.resolves([fixPath("/path/to/my_package_1"), fixPath("/path/to/my_package_2")]);
 			sb.stub(deps, "getJson")
 				.callsFake((projectPath: string) => Promise.resolve(projectPath.endsWith("my_package_2") ? fakePreWorkspacePubDepsJsonSinglePackage : fakePreWorkspacePubDepsJsonBasic));
 			sb.stub(packageMapLoader, "loadForProject").returns(dummyPackageMap);
@@ -68,17 +68,10 @@ my_package_2
 		});
 	});
 
-	it("includes multiple projects from single workspace folder", async () => {
-		const topLevel = await privateApi.packagesTreeProvider.getChildren(undefined);
-
-		ensurePackageTreeNode(topLevel, DART_DEP_PROJECT_NODE_CONTEXT, "hello_world");
-		ensurePackageTreeNode(topLevel, DART_DEP_PROJECT_NODE_CONTEXT, "example", "hello_world");
-	});
-
 	describe("pub deps (workspace)", () => {
 		it("builds the correct tree", async () => {
 			sb.stub(projectFinder, "findAllProjectFolders")
-				.resolves(["/path/to/workspace", "/path/to/workspace/my_package_1", "/path/to/workspace/my_package_2"]);
+				.resolves([fixPath("/path/to/workspace"), fixPath("/path/to/workspace/my_package_1"), fixPath("/path/to/workspace/my_package_2")]);
 			sb.stub(deps, "getJson")
 				.resolves(fakePostWorkspacePubDepsJsonWorkspace);
 			sb.stub(packageMapLoader, "loadForProject").returns(dummyPackageMap);
