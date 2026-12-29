@@ -205,6 +205,11 @@ describe("flutter commands", () => {
 		const reloadExtension = executeCommand.withArgs("_dart.reloadExtension", ExtensionRestartReason.AfterFlutterUpgrade, sinon.match.any).resolves();
 
 		const firstUpgrade = vs.commands.executeCommand("flutter.upgrade");
+		defer("complete in-flight flutterUpgrade", async () => {
+			if (!completer.isComplete)
+				completer.resolve({ cancelled: true, exitCode: 1, stdout: "", stderr: "" });
+			await firstUpgrade;
+		});
 		await waitForResult(() => runFlutterInFolder.calledOnce);
 		await vs.commands.executeCommand("flutter.upgrade");
 
