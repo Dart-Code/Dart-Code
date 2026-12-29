@@ -99,7 +99,7 @@ import * as util from "./utils";
 import { promptToReloadExtension } from "./utils";
 import { addToLogHeader, clearLogHeader, getExtensionLogPath, getLogHeader } from "./utils/log";
 import { getToolEnv, safeToolSpawn, setFlutterRoot, setupToolEnv } from "./utils/processes";
-import { getFolderToRunCommandIn } from "./utils/vscode/projects";
+import { getFolderToRunCommandIn, getProjectSelection } from "./utils/vscode/projects";
 import { FlutterPostMessageSidebar } from "./views/devtools/legacy_post_message_sidebar/sidebar";
 import { PropertyEditor } from "./views/devtools/property_editor";
 import { FlutterDtdSidebar } from "./views/devtools/sidebar";
@@ -844,6 +844,7 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 			get isInTestFileThatHasImplementation() { return isInTestFileThatHasImplementation; },
 			getExperiments,
 			getFolderToRunCommandIn,
+			getProjectSelection,
 			getLogHeader,
 			getOutputChannel,
 			getOutputChannelNames,
