@@ -9,11 +9,11 @@ import * as vs from "vscode";
 import { isWin } from "../../../shared/constants";
 import { DebuggerType } from "../../../shared/enums";
 import { IAmDisposable } from "../../../shared/interfaces";
-import { disposeAll } from "../../../shared/utils";
+import { disposeAll, PromiseCompleter } from "../../../shared/utils";
 import { fsPath } from "../../../shared/utils/fs";
 import { waitFor } from "../../../shared/utils/promises";
 import { DartDebugClient, isProcessAlive, killProcessTree } from "../../dart_debug_client";
-import { CleanableDebugClient, terminateAndCleanupDebugClient } from "../../debug_helpers";
+import { CleanableDebugClient, terminateAndCleanupDebugClient, waitAllThrowIfTerminates } from "../../debug_helpers";
 import { activate, activateWithoutAnalysis, captureDebugSessionCustomEvents, closeAllOpenFiles, closeFile, currentDoc, currentEditor, customScriptExt, defer, deferUntilLast, delay, documentEol, emptyFile, ext, fileSafeCurrentTestName, getFileSafeTestName, getPackages, getRandomTempFolder, helloWorldMainFile, isTestDoneSuccessNotification, logger, openFile, privateApi, rangeOf, runDeferredFunctions, sb, setTestContent, shouldDeleteTestLog, tryDelete } from "../../helpers";
 
 describe("helpers", () => {
@@ -379,15 +379,20 @@ describe("killProcessTree", () => {
 			pid: 12345,
 			signalCode: null as NodeJS.Signals | null,
 		});
+		const taskkillStarted = new PromiseCompleter<void>();
+		const releaseTaskkill = new PromiseCompleter<void>();
+		let receivedPid: number | undefined;
+		let killCalledBeforeTaskkill: boolean | undefined;
 		let taskkillDone = false;
 		let resolved = false;
 
 		const runPromise = killProcessTree(fakeProc as unknown as ChildProcess, {
 			platform: "win32",
 			runTaskkill: async (pid) => {
-				assert.equal(pid, 12345);
-				assert.equal(fakeProc.kill.called, false);
-				await delay(30);
+				receivedPid = pid;
+				killCalledBeforeTaskkill = fakeProc.kill.called;
+				taskkillStarted.resolve();
+				await releaseTaskkill.promise;
 				taskkillDone = true;
 				fakeProc.exitCode = 1;
 				fakeProc.emit("exit", 1, null);
@@ -397,10 +402,13 @@ describe("killProcessTree", () => {
 			resolved = true;
 		});
 
-		await delay(10);
+		await taskkillStarted.promise;
+		assert.equal(receivedPid, 12345);
+		assert.equal(killCalledBeforeTaskkill, false);
 		assert.equal(taskkillDone, false);
 		assert.equal(resolved, false);
 
+		releaseTaskkill.resolve();
 		await runPromise;
 		assert.equal(taskkillDone, true);
 		assert.equal(resolved, true);
@@ -686,5 +694,79 @@ describe("captureDebugSessionCustomEvents", () => {
 			() => captureDebugSessionCustomEvents(() => Promise.reject(startError)),
 			(err) => err === startError,
 		);
+	});
+});
+
+describe("DartDebugClient.waitForCustomEvent", () => {
+	function createClient() {
+		return new DartDebugClient(DebuggerType.Dart, {}, privateApi.debugCommands, undefined, []);
+	}
+
+	before("ensure extension is active", async () => {
+		if (!privateApi)
+			await activateWithoutAnalysis(null);
+	});
+
+	it("resolves on a matching event and removes listeners", async () => {
+		const dc = createClient();
+		const eventType = "test.customEvent";
+		const initialTerminatedListeners = dc.listenerCount("terminated");
+
+		const promise = dc.waitForCustomEvent<{ id: number }>(eventType, (body) => body.id === 2);
+		assert.equal(dc.listenerCount(eventType), 1);
+		assert.equal(dc.listenerCount("terminated"), initialTerminatedListeners + 1);
+
+		dc.emit(eventType, { body: { id: 1 } });
+		assert.equal(dc.listenerCount(eventType), 1);
+		assert.equal(dc.listenerCount("terminated"), initialTerminatedListeners + 1);
+
+		dc.emit(eventType, { body: { id: 2 } });
+		assert.deepEqual(await promise, { id: 2 });
+		assert.equal(dc.listenerCount(eventType), 0);
+		assert.equal(dc.listenerCount("terminated"), initialTerminatedListeners);
+	});
+
+	it("rejects immediately on terminated and removes listeners", async function () {
+		this.timeout(2000);
+		const dc = createClient();
+		const eventType = "test.customEvent";
+		const initialTerminatedListeners = dc.listenerCount("terminated");
+
+		const promise = dc.waitForCustomEvent(eventType);
+		assert.equal(dc.listenerCount(eventType), 1);
+		assert.equal(dc.listenerCount("terminated"), initialTerminatedListeners + 1);
+
+		dc.emit("terminated");
+		await assert.rejects(
+			() => promise,
+			/Debug session terminated while waiting for customEvent 'test\.customEvent'/,
+		);
+		assert.equal(dc.listenerCount(eventType), 0);
+		assert.equal(dc.listenerCount("terminated"), initialTerminatedListeners);
+	});
+});
+
+describe("waitAllThrowIfTerminates", () => {
+	it("rejects immediately when already terminated without unhandled sibling rejections", async function () {
+		this.timeout(2000);
+		if (!privateApi)
+			await activateWithoutAnalysis(null);
+		const dc = new DartDebugClient(DebuggerType.Dart, {}, privateApi.debugCommands, undefined, []);
+		dc.hasTerminated = true;
+
+		const unhandledRejections: unknown[] = [];
+		const onUnhandledRejection = (reason: unknown) => unhandledRejections.push(reason);
+		process.on("unhandledRejection", onUnhandledRejection);
+		defer("remove unhandledRejection listener", () => process.off("unhandledRejection", onUnhandledRejection));
+
+		const alreadyRejected = Promise.reject(new Error("already rejected"));
+		const laterRejected = new PromiseCompleter<void>();
+		await assert.rejects(
+			() => waitAllThrowIfTerminates(dc, alreadyRejected, laterRejected.promise),
+			/Debug session already terminated/,
+		);
+		laterRejected.reject(new Error("later rejected"));
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		assert.deepEqual(unhandledRejections, []);
 	});
 });
