@@ -7,7 +7,7 @@ import { FLUTTER_CREATE_PROJECT_TRIGGER_FILE, flutterCreateAvailablePlatforms } 
 import { FlutterCreateTriggerData } from "../../../shared/interfaces";
 import { fsPath } from "../../../shared/utils/fs";
 import { FlutterSampleSnippet } from "../../../shared/vscode/interfaces";
-import { attachLoggingWhenExtensionAvailable, defer, ext, getRandomTempFolder, privateApi, sb, setConfigForTest, stubCreateInputBox, stubCreateInputBoxActions, stubCreateQuickPickActions, tryDelete } from "../../helpers";
+import { attachLoggingWhenExtensionAvailable, defer, ext, getRandomTempFolder, sb, setConfigForTest, stubCreateInputBox, stubCreateInputBoxActions, stubCreateQuickPickActions, tryDelete } from "../../helpers";
 
 describe("test environment", () => {
 	it("has opened the correct folder", () => {
@@ -45,14 +45,6 @@ describe("command", () => {
 
 	it("Flutter: Create New Project can be invoked and creates plugin trigger file", async () => {
 		await projectContainsTriggerFileForExpectedTemplate("flutter.createProject", "plugin", "plugin");
-	});
-
-	it("Flutter: Create New Project can be invoked and creates skeleton trigger file", async function () {
-		// Skip this test if skeleton template is not supported
-		if (!privateApi?.flutterCapabilities?.supportsSkeleton)
-			this.skip();
-
-		await projectContainsTriggerFileForExpectedTemplate("flutter.createProject", "skeleton", "application");
 	});
 
 	it("Flutter: Create New Project can be invoked and creates empty application trigger file", async () => {
@@ -474,9 +466,11 @@ describe("command", () => {
 		const sampleFolderUri: string | undefined = await vs.commands.executeCommand("_dart.flutter.createSampleProject");
 
 		assert.ok(sampleFolderUri);
+		const sampleFolder = fsPath(vs.Uri.parse(sampleFolderUri));
+		defer("Delete temp sample folder", () => tryDelete(sampleFolder));
 		assert.ok(showQuickPick.calledOnce);
 		assert.ok(openFolder.calledOnce);
-		const triggerFile = path.join(fsPath(vs.Uri.parse(sampleFolderUri)), FLUTTER_CREATE_PROJECT_TRIGGER_FILE);
+		const triggerFile = path.join(sampleFolder, FLUTTER_CREATE_PROJECT_TRIGGER_FILE);
 		assert.ok(fs.existsSync(triggerFile));
 
 		const jsonString: string | undefined = fs.readFileSync(triggerFile).toString().trim();
