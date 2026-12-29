@@ -1,7 +1,7 @@
 import * as path from "path";
 import * as vs from "vscode";
 import { fsPath } from "../../../shared/utils/fs";
-import { activate, ensureFileContent, ensureTestContent, executeCodeAction, helloWorldFolder, privateApi, rangeOf, sb, setTestContent, tryDelete } from "../../helpers";
+import { activate, defer, ensureFileContent, ensureTestContent, executeCodeAction, helloWorldFolder, privateApi, rangeOf, sb, setTestContent, tryDelete } from "../../helpers";
 
 describe("move top level to file refactor", () => {
 
@@ -9,13 +9,13 @@ describe("move top level to file refactor", () => {
 
 	describe("without interactive forms", () => {
 		beforeEach(function () {
-			// TODO(dantup): this is never the case so consider just removing these tests.
 			if (privateApi.dartCapabilities.supportsInteractiveForms)
 				this.skip();
 		});
 
 		it("can move a simple class", async () => {
 			const newFile = vs.Uri.file(path.join(fsPath(helloWorldFolder), "lib/my_new_class.dart"));
+			defer("Delete moved file", () => tryDelete(newFile));
 			const showSaveDialog = sb.stub(vs.window, "showSaveDialog");
 			showSaveDialog.resolves(newFile);
 
@@ -37,7 +37,6 @@ class C {}
 			await ensureFileContent(newFile, `
 class B {}
 		`);
-			tryDelete(newFile);
 		});
 	});
 
@@ -60,6 +59,7 @@ class B {}
 
 			// Stub the save dialog to return a new URI.
 			const newFile = vs.Uri.file(path.join(fsPath(helloWorldFolder), "lib/my_new_class.dart"));
+			defer("Delete moved file", () => tryDelete(newFile));
 			const showSaveDialog = sb.stub(vs.window, "showSaveDialog");
 			showSaveDialog.resolves(newFile);
 
@@ -81,7 +81,6 @@ class C {}
 			await ensureFileContent(newFile, `
 class B {}
 		`);
-			tryDelete(newFile);
 		});
 	});
 });

@@ -866,24 +866,25 @@ function setupTestFiles(files?: {
 	testFile: boolean,
 	testSrcFile: boolean,
 }): void {
-	createFolderForFile(fsPath(helloWorldGoToLibFile));
-	createFolderForFile(fsPath(helloWorldGoToLibSrcFile));
-	createFolderForFile(fsPath(helloWorldGoToTestFile));
-	createFolderForFile(fsPath(helloWorldGoToTestSrcFile));
-	if (files?.libFile)
-		fs.writeFileSync(fsPath(helloWorldGoToLibFile), "");
-	else
-		tryDelete(helloWorldGoToLibFile);
-	if (files?.libSrcFile)
-		fs.writeFileSync(fsPath(helloWorldGoToLibSrcFile), "");
-	else
-		tryDelete(helloWorldGoToLibSrcFile);
-	if (files?.testFile)
-		fs.writeFileSync(fsPath(helloWorldGoToTestFile), "");
-	else
-		tryDelete(helloWorldGoToTestFile);
-	if (files?.testSrcFile)
-		fs.writeFileSync(fsPath(helloWorldGoToTestSrcFile), "");
-	else
-		tryDelete(helloWorldGoToTestSrcFile);
+	if (!files) {
+		tryDelete(path.join(fsPath(helloWorldFolder), "lib", "goto"));
+		tryDelete(path.join(fsPath(helloWorldFolder), "lib", "src"));
+		tryDelete(path.join(fsPath(helloWorldFolder), "test", "goto"));
+		tryDelete(path.join(fsPath(helloWorldFolder), "test", "src"));
+		return;
+	}
+	const fileStates = [
+		[helloWorldGoToLibFile, files.libFile],
+		[helloWorldGoToLibSrcFile, files.libSrcFile],
+		[helloWorldGoToTestFile, files.testFile],
+		[helloWorldGoToTestSrcFile, files.testSrcFile],
+	] as const;
+	for (const [file, shouldExist] of fileStates) {
+		if (shouldExist) {
+			createFolderForFile(fsPath(file));
+			fs.writeFileSync(fsPath(file), "");
+		} else {
+			tryDelete(file);
+		}
+	}
 }

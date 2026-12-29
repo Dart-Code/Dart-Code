@@ -12,8 +12,6 @@ import { mkDirRecursive } from "../../../shared/utils/fs";
 import { activateWithoutAnalysis, customScriptExt, defer, fixPath, getRandomTempFolder, privateApi, sb, tryDelete } from "../../helpers";
 import { ChildProcessSpawnStub } from "../../mocks/child_process_spawn_stub";
 
-const tempFolder = getRandomTempFolder();
-
 describe("safeSpawn", () => {
 	testExecution("abc");
 	testExecution("a b c");
@@ -128,6 +126,8 @@ describe("safeSpawn", () => {
 
 function testExecution(filename: string) {
 	it(`can run shell scripts with names like ${filename}`, async () => {
+		const tempFolder = getRandomTempFolder();
+		defer("Delete temp folder", () => tryDelete(tempFolder));
 		mkDirRecursive(path.join(tempFolder, filename));
 		const fullPath = path.join(tempFolder, filename, `${filename}.${customScriptExt}`);
 		const contents = isWin
@@ -137,7 +137,7 @@ function testExecution(filename: string) {
 				ECHO %_string%
 				`
 			: `#!/usr/bin/env bash
-				echo $1
+				echo "$1"
 				`;
 		fs.writeFileSync(fullPath, contents);
 		fs.chmodSync(fullPath, "775");
