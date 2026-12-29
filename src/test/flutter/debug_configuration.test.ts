@@ -501,7 +501,6 @@ describe(`flutter run debugger`, () => {
 
 		it("resolves flutter.attach and flutter.attachProcess to Flutter debugger and Flutter project cwd when active editor is in a Dart package", async () => {
 			const root = fsPath(vs.Uri.file(getRandomTempFolder()));
-			defer("delete temp workspace", () => tryDelete(root));
 
 			const dartPackage = path.join(root, "dart_pkg");
 			const dartMainFile = path.join(dartPackage, "lib", "main.dart");
@@ -768,7 +767,6 @@ describe(`flutter run debugger`, () => {
 
 			// 1. Monorepo root cwd (no pubspec.yaml) with relative nested Flutter program.
 			const monorepoRoot = fsPath(vs.Uri.file(getRandomTempFolder()));
-			defer("delete temp monorepo", () => tryDelete(monorepoRoot));
 			const nestedAppRoot = path.join(monorepoRoot, "app");
 			const nestedMainFile = path.join(nestedAppRoot, "lib", "main.dart");
 			fs.mkdirSync(path.dirname(nestedMainFile), { recursive: true });
@@ -1611,14 +1609,23 @@ describe("InitialLaunchJsonDebugConfigProvider (Flutter)", () => {
 	});
 
 	it("falls back to default Dart & Flutter config when folder is undefined or has no projects", async () => {
-		const undefinedFolderConfigs = await privateApi.initialDebugProvider.provideDebugConfigurations!(undefined);
-		assert.deepStrictEqual(undefinedFolderConfigs, [
+		const expectedDefaultConfigs = [
 			{
 				name: "Dart & Flutter",
 				request: "launch",
 				type: "dart",
 			},
-		]);
+		];
+		const undefinedFolderConfigs = await privateApi.initialDebugProvider.provideDebugConfigurations!(undefined);
+		assert.deepStrictEqual(undefinedFolderConfigs, expectedDefaultConfigs);
+
+		const emptyFolder = getRandomTempFolder();
+		const emptyFolderConfigs = await privateApi.initialDebugProvider.provideDebugConfigurations!({
+			index: 0,
+			name: path.basename(emptyFolder),
+			uri: vs.Uri.file(emptyFolder),
+		});
+		assert.deepStrictEqual(emptyFolderConfigs, expectedDefaultConfigs);
 	});
 });
 
