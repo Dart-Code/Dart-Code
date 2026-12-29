@@ -11,7 +11,7 @@ import { VmServiceInfo } from "../../../shared/services/tooling_daemon_services"
 import { PromiseCompleter } from "../../../shared/utils";
 import { fsPath, homeRelativePath, isWithinPathOrEqual } from "../../../shared/utils/fs";
 import { ResolvedDartDebugConfig, resolveWithProvider, startFakeDebugSession } from "../../debug_helpers";
-import { activate, currentDoc, defer, ensureArrayContainsArray, FakeQuickPick, getLaunchConfiguration, getRandomTempFolder, helloWorldExampleSubFolderMainFile, helloWorldFolder, helloWorldMainFile, helloWorldTestMainFile, myPackageThingFile, privateApi, sb, setConfigForTest, setTestContent, waitForResult } from "../../helpers";
+import { activate, currentDoc, defer, ensureArrayContainsArray, FakeQuickPick, getLaunchConfiguration, getRandomTempFolder, helloWorldExampleSubFolderMainFile, helloWorldFolder, helloWorldMainFile, helloWorldTestMainFile, myPackageThingFile, openFile, privateApi, sb, setConfigForTest, setTestContent, waitForResult } from "../../helpers";
 
 describe("debug commands", () => {
 	before("activate", () => activate());
@@ -20,6 +20,7 @@ describe("debug commands", () => {
 		const session = startFakeDebugSession({ debuggerType: DebuggerType.Dart, name: "Fake Debug Session (debug command tests)" });
 		const saveAll = sb.stub(vs.workspace, "saveAll").resolves(true);
 
+		await openFile(helloWorldMainFile);
 		const doc = currentDoc();
 		await setTestContent(doc.getText() + "\n// dirty");
 
@@ -603,6 +604,10 @@ describe("debug commands", () => {
 	});
 
 	it("_dart.toggleDebugOptions rotates through the debug options", async () => {
+		const origDebugOption = privateApi.debugCommands.currentDebugOption;
+		defer("Restore currentDebugOption", () => {
+			privateApi.debugCommands.currentDebugOption = origDebugOption;
+		});
 		const applyNewDebugOption = sb.stub(privateApi.debugCommands, "applyNewDebugOption");
 
 		privateApi.debugCommands.currentDebugOption = DebugOption.MyCode;
@@ -620,6 +625,12 @@ describe("debug commands", () => {
 	});
 
 	it("handleBreakpointChange offers to debug all code for external Dart breakpoints", async () => {
+		const origDebugOption = privateApi.debugCommands.currentDebugOption;
+		const origHasPromptedAboutDebugSettings = privateApi.debugCommands.hasPromptedAboutDebugSettings;
+		defer("Restore debug options state", () => {
+			privateApi.debugCommands.currentDebugOption = origDebugOption;
+			privateApi.debugCommands.hasPromptedAboutDebugSettings = origHasPromptedAboutDebugSettings;
+		});
 		privateApi.debugCommands.hasPromptedAboutDebugSettings = false;
 
 		const applyNewDebugOption = sb.stub(privateApi.debugCommands, "applyNewDebugOption");
@@ -641,6 +652,12 @@ describe("debug commands", () => {
 	});
 
 	it("handleBreakpointChange does not prompt if already prompted", async () => {
+		const origDebugOption = privateApi.debugCommands.currentDebugOption;
+		const origHasPromptedAboutDebugSettings = privateApi.debugCommands.hasPromptedAboutDebugSettings;
+		defer("Restore debug options state", () => {
+			privateApi.debugCommands.currentDebugOption = origDebugOption;
+			privateApi.debugCommands.hasPromptedAboutDebugSettings = origHasPromptedAboutDebugSettings;
+		});
 		privateApi.debugCommands.hasPromptedAboutDebugSettings = true;
 
 		const applyNewDebugOption = sb.stub(privateApi.debugCommands, "applyNewDebugOption");
@@ -1125,6 +1142,11 @@ describe("debug commands", () => {
 
 			await setConfigForTest("dart", "showInspectorNotificationsForWidgetErrors", true);
 
+			const origSuppressFlutterWidgetErrors = privateApi.debugCommands.suppressFlutterWidgetErrors;
+			defer("Restore suppressFlutterWidgetErrors", () => {
+				privateApi.debugCommands.suppressFlutterWidgetErrors = origSuppressFlutterWidgetErrors;
+			});
+
 			// Suppressed when suppressFlutterWidgetErrors is true.
 			privateApi.debugCommands.suppressFlutterWidgetErrors = true;
 			privateApi.debugCommands.handleDebugSessionCustomEvent({
@@ -1323,6 +1345,7 @@ describe("debug commands", () => {
 			const showQuickPick = sb.stub(vs.window, "showQuickPick");
 
 			// Single option (exposed URI is identical to vmServiceUri).
+			await vs.env.clipboard.writeText("");
 			await vs.commands.executeCommand("dart.copyVmServiceUri");
 			assert.ok(showQuickPick.notCalled);
 			assert.equal(await vs.env.clipboard.readText(), "ws://127.0.0.1:8123/ws");
