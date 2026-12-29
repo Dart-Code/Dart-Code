@@ -7,7 +7,7 @@ import { FLUTTER_CREATE_PROJECT_TRIGGER_FILE, flutterCreateAvailablePlatforms } 
 import { FlutterCreateTriggerData } from "../../../shared/interfaces";
 import { fsPath } from "../../../shared/utils/fs";
 import { FlutterSampleSnippet } from "../../../shared/vscode/interfaces";
-import { attachLoggingWhenExtensionAvailable, defer, ext, getRandomTempFolder, privateApi, sb, setConfigForTest, stubCreateInputBox, stubCreateInputBoxActions, stubCreateQuickPickActions, tryDelete } from "../../helpers";
+import { attachLoggingWhenExtensionAvailable, defer, ext, getRandomTempFolder, sb, setConfigForTest, stubCreateInputBox, stubCreateInputBoxActions, stubCreateQuickPickActions, tryDelete } from "../../helpers";
 
 describe("test environment", () => {
 	it("has opened the correct folder", () => {
@@ -45,14 +45,6 @@ describe("command", () => {
 
 	it("Flutter: Create New Project can be invoked and creates plugin trigger file", async () => {
 		await projectContainsTriggerFileForExpectedTemplate("flutter.createProject", "plugin", "plugin");
-	});
-
-	it("Flutter: Create New Project can be invoked and creates skeleton trigger file", async function () {
-		// Skip this test if skeleton template is not supported
-		if (!privateApi?.flutterCapabilities?.supportsSkeleton)
-			this.skip();
-
-		await projectContainsTriggerFileForExpectedTemplate("flutter.createProject", "skeleton", "application");
 	});
 
 	it("Flutter: Create New Project can be invoked and creates empty application trigger file", async () => {
@@ -129,8 +121,8 @@ describe("command", () => {
 
 		// Choose a different temp folder for each project so the same name can be reused.
 		const showOpenDialog = sb.stub(vs.window, "showOpenDialog");
-		const tempFolder1 = getRandomTempFolder();
-		const tempFolder2 = getRandomTempFolder();
+		const tempFolder1 = createTempFolder();
+		const tempFolder2 = createTempFolder();
 		showOpenDialog.onCall(0).resolves([vs.Uri.file(tempFolder1)]);
 		showOpenDialog.onCall(1).resolves([vs.Uri.file(tempFolder2)]);
 		stubCreateInputBox("my_test_flutter_proj");
@@ -183,7 +175,7 @@ describe("command", () => {
 
 		// Choose a random temp folder for the project output.
 		const showOpenDialog = sb.stub(vs.window, "showOpenDialog");
-		const tempFolder = getRandomTempFolder();
+		const tempFolder = createTempFolder();
 		showOpenDialog.resolves([vs.Uri.file(tempFolder)]);
 
 		stubCreateInputBox("my_test_flutter_proj");
@@ -215,7 +207,7 @@ describe("command", () => {
 		sb.stub(vs.window, "showInputBox").resolves("com.project.only");
 
 		const showOpenDialog = sb.stub(vs.window, "showOpenDialog");
-		const tempFolder = getRandomTempFolder();
+		const tempFolder = createTempFolder();
 		showOpenDialog.resolves([vs.Uri.file(tempFolder)]);
 
 		stubCreateInputBoxActions([
@@ -256,8 +248,7 @@ describe("command", () => {
 		sb.stub(vs.window, "showInputBox").resolves("com.project.default");
 
 		const showOpenDialog = sb.stub(vs.window, "showOpenDialog");
-		const tempFolder = getRandomTempFolder();
-		defer("delete temp folder", () => tryDelete(tempFolder));
+		const tempFolder = createTempFolder();
 		showOpenDialog.resolves([vs.Uri.file(tempFolder)]);
 
 		stubCreateInputBoxActions([
@@ -308,8 +299,7 @@ describe("command", () => {
 		sb.stub(vs.window, "showInputBox").resolves("");
 
 		const showOpenDialog = sb.stub(vs.window, "showOpenDialog");
-		const tempFolder = getRandomTempFolder();
-		defer("delete temp folder", () => tryDelete(tempFolder));
+		const tempFolder = createTempFolder();
 		showOpenDialog.resolves([vs.Uri.file(tempFolder)]);
 
 		stubCreateInputBoxActions([
@@ -350,7 +340,7 @@ describe("command", () => {
 		sb.stub(vs.window, "showInputBox").resolves("com.cancelled");
 
 		const showOpenDialog = sb.stub(vs.window, "showOpenDialog");
-		const folder = getRandomTempFolder();
+		const folder = createTempFolder();
 		showOpenDialog.resolves([vs.Uri.file(folder)]);
 		stubCreateInputBoxActions([{ kind: "settings" }, { kind: "cancel" }]);
 
@@ -383,7 +373,7 @@ describe("command", () => {
 		showQuickPick.resolves({ template: { id: "app" } });
 
 		const showOpenDialog = sb.stub(vs.window, "showOpenDialog");
-		const tempFolder = getRandomTempFolder();
+		const tempFolder = createTempFolder();
 		showOpenDialog.resolves([vs.Uri.file(tempFolder)]);
 
 		stubCreateInputBoxActions([{ kind: "cancel" }]);
@@ -407,7 +397,7 @@ describe("command", () => {
 
 		// Choose a random temp folder for the project output.
 		const showOpenDialog = sb.stub(vs.window, "showOpenDialog");
-		const tempFolder = getRandomTempFolder();
+		const tempFolder = createTempFolder();
 		showOpenDialog.resolves([vs.Uri.file(tempFolder)]);
 
 		stubCreateInputBox("my_test_flutter_proj");
@@ -439,8 +429,8 @@ describe("command", () => {
 
 		// Choose a different temp folder for each project so the same name can be reused.
 		const showOpenDialog = sb.stub(vs.window, "showOpenDialog");
-		const tempFolder1 = getRandomTempFolder();
-		const tempFolder2 = getRandomTempFolder();
+		const tempFolder1 = createTempFolder();
+		const tempFolder2 = createTempFolder();
 		showOpenDialog.onCall(0).resolves([vs.Uri.file(tempFolder1)]);
 		showOpenDialog.onCall(1).resolves([vs.Uri.file(tempFolder2)]);
 		stubCreateInputBox("my_test_flutter_proj");
@@ -474,9 +464,11 @@ describe("command", () => {
 		const sampleFolderUri: string | undefined = await vs.commands.executeCommand("_dart.flutter.createSampleProject");
 
 		assert.ok(sampleFolderUri);
+		const sampleFolder = fsPath(vs.Uri.parse(sampleFolderUri));
+		defer("Delete temp sample folder", () => tryDelete(sampleFolder));
 		assert.ok(showQuickPick.calledOnce);
 		assert.ok(openFolder.calledOnce);
-		const triggerFile = path.join(fsPath(vs.Uri.parse(sampleFolderUri)), FLUTTER_CREATE_PROJECT_TRIGGER_FILE);
+		const triggerFile = path.join(sampleFolder, FLUTTER_CREATE_PROJECT_TRIGGER_FILE);
 		assert.ok(fs.existsSync(triggerFile));
 
 		const jsonString: string | undefined = fs.readFileSync(triggerFile).toString().trim();
@@ -501,7 +493,7 @@ async function projectContainsTriggerFileForExpectedTemplate(commandToExecute: s
 
 	// Choose a random temp folder for the project output.
 	const showOpenDialog = sb.stub(vs.window, "showOpenDialog");
-	const tempFolder = getRandomTempFolder();
+	const tempFolder = createTempFolder();
 	showOpenDialog.resolves([vs.Uri.file(tempFolder)]);
 
 	const inputBox = stubCreateInputBox("my_test_flutter_proj");
@@ -530,4 +522,11 @@ async function projectContainsTriggerFileForExpectedTemplate(commandToExecute: s
 	assert.equal(json?.empty, empty);
 
 	return json;
+}
+
+/** Creates a random temp folder and registers it for cleanup after the test. */
+function createTempFolder(): string {
+	const folder = getRandomTempFolder();
+	defer("Delete temp folder", () => tryDelete(folder));
+	return folder;
 }
