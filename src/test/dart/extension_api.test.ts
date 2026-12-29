@@ -228,21 +228,26 @@ describe("extension api", () => {
 		const executeCommandStub = sb.stub(commands, "executeCommand").callThrough();
 		const reloadStub = executeCommandStub.withArgs("_dart.reloadExtension", sinon.match.any, sinon.match.any).resolves();
 
-		sb.stub(privateApi.config, "configChangeDebounceDelayMs").get(() => 150);
+		// Must leave enough headroom for consecutive async configuration.update() calls
+		// (including the final reset updates) to land in the same debounce window on slower CI bots
+		// so reloadStub.callCount === 2 cannot fire early with another reload still pending.
+		const debounceDelayMs = 150;
+		const afterDebounceDelayMs = debounceDelayMs + 100;
+		sb.stub(privateApi.config, "configChangeDebounceDelayMs").get(() => debounceDelayMs);
 
 		let configsReset = false;
-		// Registered before setConfigForTest() so LIFO cleanup waits for the 150ms debounce
+		// Registered before setConfigForTest() so LIFO cleanup waits for the debounce
 		// after settings are restored while reloadStub is still active.
 		defer("Wait for debounced config reset", async () => {
 			if (!configsReset)
-				await delay(250);
+				await delay(afterDebounceDelayMs);
 		});
 
-		// Change a restart-requiring setting and revert it before the 150ms debounce expires.
+		// Change a restart-requiring setting and revert it before the debounce expires.
 		const origClosingLabels = workspace.getConfiguration("dart").get<boolean>("closingLabels");
 		await setConfigForTest("dart", "closingLabels", !origClosingLabels);
 		await workspace.getConfiguration("dart").update("closingLabels", origClosingLabels, ConfigurationTarget.Global);
-		await delay(250);
+		await delay(afterDebounceDelayMs);
 		assert.equal(reloadStub.callCount, 0);
 
 		// Now make multiple rapid changes to restart-requiring settings within the debounce window
@@ -288,7 +293,9 @@ describe("extension api", () => {
 				await commands.executeCommand("_dart.reloadExtension", ExtensionRestartReason.Test);
 		});
 
-		sb.stub(privateApi.config, "configChangeDebounceDelayMs").get(() => 100);
+		// Leave enough headroom for consecutive async config updates at setup and cleanup to coalesce into one reload window.
+		const debounceDelayMs = 100;
+		sb.stub(privateApi.config, "configChangeDebounceDelayMs").get(() => debounceDelayMs);
 		await setConfigForTest("dart", "extensionLogFile", extLogPath);
 		await setConfigForTest("dart", "analyzerLogFile", analyzerLogPath);
 
