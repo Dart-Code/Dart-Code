@@ -307,11 +307,10 @@ hello_world
 			const targetPos = positionOf(target.search);
 			const codeLenses = fileCodeLens.filter((cl) => cl.range.start.line === targetPos.line);
 			assert.equal(codeLenses.length, 2, `Expected Run and Debug CodeLenses for ${target.fullName}`);
-			if (codeLenses[0].command) {
-				const runAction = codeLenses.find((cl) => cl.command!.title === "Run");
-				assert.ok(runAction, `Expected Run CodeLens for ${target.fullName}`);
-				assert.equal((runAction.command!.arguments![0] as { fullName: string }).fullName, target.fullName);
-			}
+			assert.ok(codeLenses[0].command, `Expected resolved CodeLens command for ${target.fullName}`);
+			const runAction = codeLenses.find((cl) => cl.command!.title === "Run");
+			assert.ok(runAction, `Expected Run CodeLens for ${target.fullName}`);
+			assert.equal((runAction.command!.arguments![0] as { fullName: string }).fullName, target.fullName);
 		}
 	});
 
@@ -1292,7 +1291,7 @@ void main() => test("test 1", () {});
 		await openFile(helloWorldTestDiscoveryLargeFile);
 
 		// Try to wait for the tree to update and include all of the expected tests.
-		await waitFor(() => makeTestTextTree({ uriFilter: helloWorldTestDiscoveryLargeFile }).length, expectedTestCount);
+		await waitForResult(() => makeTestTextTree({ uriFilter: helloWorldTestDiscoveryLargeFile }).length === expectedTestCount);
 
 		const testTree = makeTestTextTree({ uriFilter: helloWorldTestDiscoveryLargeFile });
 		assert.equal(testTree.length, expectedTestCount);
