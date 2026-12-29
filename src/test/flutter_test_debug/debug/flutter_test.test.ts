@@ -10,7 +10,17 @@ import { getLaunchConfig } from "../../../shared/utils/test";
 import { DartFileCoverage } from "../../../shared/vscode/coverage";
 import { DartDebugClient } from "../../dart_debug_client";
 import { captureStartDebuggingConfigs, captureTestDebugConfigurations, createDebugClient, flutterTestDeviceId, killFlutterTester, startDebugger, waitAllThrowIfTerminates, waitForFlutterTestDevice } from "../../debug_helpers";
-import { activateWithoutAnalysis, captureDebugSessionCustomEvents, checkTreeNodeResults, customScriptExt, defer, deferUntilLast, delay, fakeCancellationToken, findSuiteNode, flutterHelloWorldCounterAppFile, flutterHelloWorldExamplePrinterFile, flutterHelloWorldExampleTestFile, flutterHelloWorldFolder, flutterHelloWorldMainFile, flutterHelloWorldPrinterFile, flutterIntegrationTestFile, flutterTestAnotherFile, flutterTestBrokenFile, flutterTestDriverAppFile, flutterTestDriverTestFile, flutterTestMainFile, flutterTestOtherFile, flutterTestSelective1File, flutterTestSelective2File, getCodeLens, getExpectedOutline, getExpectedResults, getLaunchConfiguration, getResolvedDebugConfiguration, isTestDoneSuccessNotification, makeTestTextTree, openFile, positionOf, privateApi, sb, setConfigForTest, waitForResult, watchPromise } from "../../helpers";
+import { activateWithoutAnalysis, captureDebugSessionCustomEvents, checkTreeNodeResults, clearTestTree, customScriptExt, defer, deferUntilLast, delay, fakeCancellationToken, findSuiteNode, flutterHelloWorldCounterAppFile, flutterHelloWorldExamplePrinterFile, flutterHelloWorldExampleTestFile, flutterHelloWorldFolder, flutterHelloWorldMainFile, flutterHelloWorldPrinterFile, flutterIntegrationTestFile, flutterTestAnotherFile, flutterTestBrokenFile, flutterTestDriverAppFile, flutterTestDriverTestFile, flutterTestMainFile, flutterTestOtherFile, flutterTestSelective1File, flutterTestSelective2File, getCodeLens, getExpectedOutline, getExpectedResults, getLaunchConfiguration, getResolvedDebugConfiguration, makeTestTextTree, openFile, positionOf, privateApi, sb, setConfigForTest, waitForResult, watchPromise } from "../../helpers";
+
+/**
+ * Returns whether `e` is a visible, non-skipped, passing `testDone` notification.
+ */
+function isPassingTestDoneNotification(e: vs.DebugSessionCustomEvent): boolean {
+	if (e.event !== "dart.testNotification")
+		return false;
+	const n = e.body as TestDoneNotification;
+	return n.type === "testDone" && n.result === "success" && !n.skipped && !n.hidden;
+}
 
 describe("flutter test debugger", () => {
 	beforeEach("activate flutterTestMainFile", () => activateWithoutAnalysis(flutterTestMainFile));
@@ -77,6 +87,8 @@ describe("flutter test debugger", () => {
 	});
 
 	it("runs all tests through Test: Run All Tests", async () => {
+		// Clear results from earlier tests so assertions require this run to populate the tree.
+		await clearTestTree();
 		// `testing.runAll` includes `integration_test`, which requires a connected device.
 		await waitForFlutterTestDevice();
 		const dm = privateApi.deviceManager!;
@@ -96,23 +108,20 @@ describe("flutter test debugger", () => {
 			startedSessions++;
 			runningSessions++;
 		});
+		defer("Dispose onDidStartDebugSession subscription", () => startSub.dispose());
 		const endSub = vs.debug.onDidTerminateDebugSession((_s) => {
 			runningSessions--;
 		});
+		defer("Dispose onDidTerminateDebugSession subscription", () => endSub.dispose());
 
-		try {
-			await captureDebugSessionCustomEvents(async () => vs.commands.executeCommand("testing.runAll"));
-			// Wait for all 3 sessions (example/test, test, and integration_test, which runs sequentially
-			// after the unit test sessions complete) to have started and terminated.
-			await waitFor(
-				() => startedSessions === 3 && runningSessions === 0,
-				50, // check every 50ms
-				60000, // wait up to 60 seconds
-			);
-		} finally {
-			startSub.dispose();
-			endSub.dispose();
-		}
+		await captureDebugSessionCustomEvents(async () => vs.commands.executeCommand("testing.runAll"));
+		// Wait for all 3 sessions (example/test, test, and integration_test, which runs sequentially
+		// after the unit test sessions complete) to have started and terminated.
+		await waitForResult(
+			() => startedSessions === 3 && runningSessions === 0,
+			"All 3 test debug sessions did not start and terminate",
+			60000, // wait up to 60 seconds
+		);
 
 		// Allow some time for all events to be processed to try and reduce flakes?
 		await delay(50);
@@ -283,13 +292,13 @@ describe("flutter test debugger", () => {
 
 		await openFile(flutterIntegrationTestFile);
 		const testBreakpoint = {
-			line: positionOf("^// BREAKPOINT1").line,
+			line: positionOf("^// BREAKPOINT1").line + 1, // positionOf is 0-based, but DAP expects 1-based.
 			path: fsPath(flutterIntegrationTestFile),
 		};
 
 		await openFile(flutterHelloWorldCounterAppFile);
 		const appBreakpoint = {
-			line: positionOf("^// BREAKPOINT1").line,
+			line: positionOf("^// BREAKPOINT1").line + 2, // positionOf is 0-based, DAP expects 1-based, and the comment is on the line above return Scaffold.
 			path: fsPath(flutterHelloWorldCounterAppFile),
 		};
 
@@ -362,9 +371,9 @@ describe("flutter test debugger", () => {
 						assert.ok(didStart);
 					});
 
-					// Ensure we got at least a "testDone" notification so we know the test run started correctly.
-					const testDoneNotification = customEvents.find(isTestDoneSuccessNotification);
-					assert.ok(testDoneNotification, JSON.stringify(customEvents.map((e) => e.body as unknown), undefined, 4));
+					// Ensure we got exactly one passing, non-skipped "testDone" notification.
+					const testDoneNotifications = customEvents.filter(isPassingTestDoneNotification);
+					assert.equal(testDoneNotifications.length, 1, JSON.stringify(customEvents.map((e) => e.body as unknown), undefined, 4));
 				}
 			});
 
@@ -436,12 +445,9 @@ describe("flutter test debugger", () => {
 						assert.ok(didStart);
 					});
 
-					// Ensure we got at least a "testDone" notification so we know the test run started correctly.
-					const testDoneNotification = customEvents.find(isTestDoneSuccessNotification);
-					assert.ok(testDoneNotification, JSON.stringify(customEvents.map((e) => e.body as unknown), undefined, 4));
-
-					const testDone = testDoneNotification.body as TestDoneNotification;
-					assert.equal(testDone.skipped, false); // Test should have run.
+					// Ensure we got exactly one passing, non-skipped "testDone" notification.
+					const testDoneNotifications = customEvents.filter(isPassingTestDoneNotification);
+					assert.equal(testDoneNotifications.length, 1, JSON.stringify(customEvents.map((e) => e.body as unknown), undefined, 4));
 				}
 			});
 
