@@ -16,7 +16,7 @@ import { DebugCommandHandler } from "../shared/vscode/interfaces";
 import { DebugClient, ILocation, IPartialLocation } from "./debug_client_ms";
 import { currentTestName, delay, logger, privateApi, watchPromise } from "./helpers";
 
-const customEventsToForward = ["dart.log", "dart.serviceExtensionAdded", "dart.serviceRegistered", "dart.debuggerUris", "dart.startTerminalProcess", "dart.exposeUrl", "flutter.appStart", "flutter.appStarted", "dart.toolEvent", "dart.flutter.devToolsDeepLink"];
+const customEventsToForward = ["dart.log", "dart.serviceExtensionAdded", "dart.serviceRegistered", "dart.debuggerUris", "dart.exposeUrl", "flutter.appStart", "flutter.appStarted", "flutter.serviceExtensionStateChanged", "dart.toolEvent", "dart.flutter.devToolsDeepLink"];
 
 type DebugClientArgs = { runtime: string, executable: string, args: string[] } | { runtime?: undefined, executable?: undefined, args?: undefined };
 
@@ -530,6 +530,7 @@ export class DartDebugClient extends DebugClient {
 				(e) => {
 					if (e.testID === test?.id) {
 						assert.equal(e.result, expectedStatus, `Test ${test.name} result was not as expected`);
+						assert.equal(e.skipped, false, `Test ${test.name} was unexpectedly skipped`);
 						return true;
 					} else {
 						return false;
