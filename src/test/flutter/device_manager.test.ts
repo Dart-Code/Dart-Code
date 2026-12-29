@@ -602,6 +602,24 @@ describe("device_manager", () => {
 		const emulators = await dm.getPickableEmulators(true);
 		assert.deepStrictEqual(emulators, []);
 		assert.equal(errorSpy.calledOnceWithExactly(error), true);
+
+		const dmWithFailingEmulators = new FlutterDeviceManager(
+			logger,
+			daemon,
+			{
+				flutterCustomEmulators: [],
+				flutterRememberSelectedDevice: true,
+				flutterSelectDeviceWhenConnected: true,
+				flutterShowEmulators: "local",
+				projectSearchDepth: 3,
+			},
+			privateApi.workspaceContext,
+			privateApi.context,
+		);
+		defer("Dispose dmWithFailingEmulators", () => dmWithFailingEmulators.dispose());
+
+		await waitForResult(() => errorSpy.calledTwice);
+		assert.equal(errorSpy.secondCall.calledWithExactly(error), true);
 	});
 
 	it("getPickableEmulators respects flutterShowEmulators never and local when remote, and includes emulator-creator", async () => {
