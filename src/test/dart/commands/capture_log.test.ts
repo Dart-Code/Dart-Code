@@ -1,5 +1,4 @@
 import { strict as assert } from "assert";
-import * as fs from "fs";
 import * as path from "path";
 import * as sinon from "sinon";
 import * as vs from "vscode";
@@ -8,6 +7,10 @@ import { DART_IS_CAPTURING_LOGS_CONTEXT } from "../../../shared/constants.contex
 import { LogCategory } from "../../../shared/enums";
 import { fsPath } from "../../../shared/utils/fs";
 import { activate, defer, logger, privateApi, sb, tryDelete, waitForResult } from "../../helpers";
+
+// Use CommonJS require so Sinon can spy on fs.createWriteStream directly.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const fs = require("fs") as typeof import("fs");
 
 describe("capture logs command", () => {
 	beforeEach("activate", () => activate());
@@ -34,7 +37,10 @@ describe("capture logs command", () => {
 			stopLogging: async () => {
 				await vs.commands.executeCommand("dart.stopLogging");
 				// Wait for the logging command to finish.
-				return (await loggingCommand)!;
+				const logFilename = (await loggingCommand)!;
+				if (logFilename)
+					defer("Delete test log file", () => tryDelete(logFilename));
+				return logFilename;
 			},
 			withProgress,
 		};
@@ -58,9 +64,27 @@ describe("capture logs command", () => {
 			stopLogging: async () => {
 				await vs.commands.executeCommand("dart.stopLogging");
 				// Wait for the logging command to finish.
-				return loggingCommand;
+				const logFilename = await loggingCommand;
+				if (logFilename)
+					defer("Delete test log file", () => tryDelete(logFilename));
+				return logFilename;
 			},
 		};
+	}
+
+	/**
+	 * Spies on `fs.createWriteStream` and defers deleting any captured log files created
+	 * during the test (for commands that reject or return `undefined` instead of a path).
+	 */
+	function deferDeleteCreatedLogs(): void {
+		const createWriteStream = sb.spy(fs, "createWriteStream");
+		defer("Delete test log file", () => {
+			for (const call of createWriteStream.getCalls()) {
+				const filePath: unknown = call.args[0];
+				if (typeof filePath === "string" && path.basename(filePath).startsWith("Dart-Code-Log-"))
+					tryDelete(filePath);
+			}
+		});
 	}
 
 	it("writes to the correct file", async () => {
@@ -69,7 +93,7 @@ describe("capture logs command", () => {
 		logger.info("This is a test"); // Should be logged
 		logger.info("This is an analyzer event", LogCategory.Analyzer); // Should be logged
 		logger.info("This is an flutter daemon event", LogCategory.FlutterDaemon); // Should not be logged
-		logger.info("This is an flutter daemon ERROR event", LogCategory.FlutterDaemon); // Should be logged because it's an error.
+		logger.error("This is an flutter daemon ERROR event", LogCategory.FlutterDaemon); // Should be logged because it's an error.
 
 		const logFilename = await log.stopLogging();
 
@@ -78,6 +102,9 @@ describe("capture logs command", () => {
 		const lastLine = lines[lines.length - 1];
 		assert.ok(lines.find((l) => l.endsWith("Log file started")), `Did not find 'Log file started' in ${platformEol}${lines.join(platformEol)}`);
 		assert.ok(lines.find((l) => l.includes("This is a test")), `Did not find 'This is a test' in ${platformEol}${lines.join(platformEol)}`);
+		assert.ok(lines.find((l) => l.includes("This is an analyzer event")), `Did not find 'This is an analyzer event' in ${platformEol}${lines.join(platformEol)}`);
+		assert.equal(lines.some((l) => l.includes("This is an flutter daemon event")), false, `Found 'This is an flutter daemon event' in ${platformEol}${lines.join(platformEol)}`);
+		assert.ok(lines.find((l) => l.includes("This is an flutter daemon ERROR event")), `Did not find 'This is an flutter daemon ERROR event' in ${platformEol}${lines.join(platformEol)}`);
 		assert.ok(lastLine.endsWith("Log file ended"), `Last line of log was '${lastLine}' instead of 'Log file ended'`);
 
 		// Ensure the log file was opened.
@@ -106,7 +133,7 @@ describe("capture logs command", () => {
 		const lines = fs.readFileSync(logFilename).toString().trim().split("\n").map((l) => l.trim());
 		assert.ok(lines.find((l) => l.includes("This is a test")), `Did not find 'This is a test' in ${platformEol}${lines.join(platformEol)}`);
 		assert.ok(lines.find((l) => l.includes("This is an analyzer event")), `Did not find 'This is an analyzer event' in ${platformEol}${lines.join(platformEol)}`);
-		assert.ok(lines.find((l) => !l.includes("This is a flutter daemon event")), `Found 'This is a flutter daemon event' in ${platformEol}${lines.join(platformEol)}`);
+		assert.equal(lines.some((l) => l.includes("This is a flutter daemon event")), false, `Found 'This is a flutter daemon event' in ${platformEol}${lines.join(platformEol)}`);
 	});
 
 	it("only logs analyzer when using Analyzer logging", async () => {
@@ -122,7 +149,7 @@ describe("capture logs command", () => {
 		const lines = fs.readFileSync(logFilename).toString().trim().split("\n").map((l) => l.trim());
 		assert.ok(lines.find((l) => l.includes("This is a test")), `Did not find 'This is a test' in ${platformEol}${lines.join(platformEol)}`);
 		assert.ok(lines.find((l) => l.includes("This is an analyzer event")), `Did not find 'This is an analyzer event' in ${platformEol}${lines.join(platformEol)}`);
-		assert.ok(lines.find((l) => !l.includes("This is a flutter daemon event")), `Found 'This is a flutter daemon event' in ${platformEol}${lines.join(platformEol)}`);
+		assert.equal(lines.some((l) => l.includes("This is a flutter daemon event")), false, `Found 'This is a flutter daemon event' in ${platformEol}${lines.join(platformEol)}`);
 	});
 
 	it("only logs debugging when using Debugging logging", async () => {
@@ -140,7 +167,7 @@ describe("capture logs command", () => {
 		assert.ok(lines.find((l) => l.includes("This is a test")), `Did not find 'This is a test' in ${platformEol}${lines.join(platformEol)}`);
 		assert.ok(lines.find((l) => l.includes("This is a vm service event")), `Did not find 'This is a vm service event' in ${platformEol}${lines.join(platformEol)}`);
 		assert.ok(lines.find((l) => l.includes("This is a dap event")), `Did not find 'This is a dap event' in ${platformEol}${lines.join(platformEol)}`);
-		assert.ok(lines.find((l) => !l.includes("This is an analyzer event")), `Found 'This is an analyzer event' in ${platformEol}${lines.join(platformEol)}`);
+		assert.equal(lines.some((l) => l.includes("This is an analyzer event")), false, `Found 'This is an analyzer event' in ${platformEol}${lines.join(platformEol)}`);
 	});
 
 	it("only logs extension when using ExtensionOnly logging", async () => {
@@ -156,7 +183,7 @@ describe("capture logs command", () => {
 		const lines = fs.readFileSync(logFilename).toString().trim().split("\n").map((l) => l.trim());
 		assert.ok(lines.find((l) => l.includes("This is a test")), `Did not find 'This is a test' in ${platformEol}${lines.join(platformEol)}`);
 		assert.ok(lines.find((l) => l.includes("This is a devtools event")), `Did not find 'This is a devtools event' in ${platformEol}${lines.join(platformEol)}`);
-		assert.ok(lines.find((l) => !l.includes("This is an analyzer event")), `Found 'This is an analyzer event' in ${platformEol}${lines.join(platformEol)}`);
+		assert.equal(lines.some((l) => l.includes("This is an analyzer event")), false, `Found 'This is an analyzer event' in ${platformEol}${lines.join(platformEol)}`);
 	});
 
 	it("always logs WARN and ERROR log to General", async () => {
@@ -164,6 +191,7 @@ describe("capture logs command", () => {
 
 		logger.info("This is a test"); // Should be logged
 		logger.info("This is a flutter daemon event", LogCategory.FlutterDaemon); // Should not be logged
+		logger.warn("This is a flutter daemon WARN event", LogCategory.FlutterDaemon); // Should be logged because it's a warning.
 		logger.error("This is a flutter daemon ERROR event", LogCategory.FlutterDaemon); // Should be logged because it's an error.
 
 		const logFilename = await log.stopLogging();
@@ -171,7 +199,8 @@ describe("capture logs command", () => {
 		assert.ok(fs.existsSync(logFilename));
 		const lines = fs.readFileSync(logFilename).toString().trim().split("\n").map((l) => l.trim());
 		assert.ok(lines.find((l) => l.includes("This is a test")), `Did not find 'This is a test' in ${platformEol}${lines.join(platformEol)}`);
-		assert.ok(lines.find((l) => !l.includes("This is a flutter daemon event")), "Unexpectedly found 'This is a flutter daemon event' in the log");
+		assert.equal(lines.some((l) => l.includes("This is a flutter daemon event")), false, `Unexpectedly found 'This is a flutter daemon event' in ${platformEol}${lines.join(platformEol)}`);
+		assert.ok(lines.find((l) => l.includes("This is a flutter daemon WARN event")), `Did not find 'This is a flutter daemon WARN event' in ${platformEol}${lines.join(platformEol)}`);
 		assert.ok(lines.find((l) => l.includes("This is a flutter daemon ERROR event")), `Did not find 'This is a flutter daemon ERROR event' in ${platformEol}${lines.join(platformEol)}`);
 	});
 
@@ -249,6 +278,8 @@ describe("capture logs command", () => {
 
 		tokenSource.cancel();
 		const logFilename = await loggingCommand;
+		if (logFilename)
+			defer("Delete test log file", () => tryDelete(logFilename));
 		assert.ok(logFilename && fs.existsSync(logFilename));
 		assert.ok(fs.readFileSync(logFilename, "utf8").includes("Log file ended"));
 		assert.deepEqual(getCapturingLogsContextValues(executeCommand), [true, false]);
@@ -256,6 +287,7 @@ describe("capture logs command", () => {
 	});
 
 	it("resets the capturing logs context if withProgress rejects", async () => {
+		deferDeleteCreatedLogs();
 		const executeCommand = sb.spy(vs.commands, "executeCommand");
 		const setSendLogsToClient = sb.spy(privateApi.debugCommands, "setSendLogsToClient");
 		sb.stub(vs.window, "withProgress").rejects(new Error("Progress failed"));
@@ -294,6 +326,8 @@ describe("capture logs command", () => {
 		// Stopping the first capture must leave context active while the second is still running.
 		tokenSource1.cancel();
 		const logFilename1 = await loggingCommand1;
+		if (logFilename1)
+			defer("Delete test log file 1", () => tryDelete(logFilename1));
 		assert.ok(logFilename1 && fs.existsSync(logFilename1));
 		assert.equal(getCapturingLogsContextValues(executeCommand).includes(false), false);
 		assert.equal(setSendLogsToClient.calledWithExactly(false), false);
@@ -301,12 +335,15 @@ describe("capture logs command", () => {
 		// Stopping the remaining capture must reset the context.
 		await vs.commands.executeCommand("dart.stopLogging");
 		const logFilename2 = await loggingCommand2;
+		if (logFilename2)
+			defer("Delete test log file 2", () => tryDelete(logFilename2));
 		assert.ok(logFilename2 && fs.existsSync(logFilename2));
 		assert.equal(getCapturingLogsContextValues(executeCommand).at(-1), false);
 		assert.equal(setSendLogsToClient.calledWithExactly(false), true);
 	});
 
 	it("resets the capturing logs context and stops active capture on extension reload", async () => {
+		deferDeleteCreatedLogs();
 		const executeCommand = sb.spy(vs.commands, "executeCommand");
 		const setSendLogsToClient = sb.spy(privateApi.debugCommands, "setSendLogsToClient");
 		const withProgress = sb.spy(vs.window, "withProgress");
