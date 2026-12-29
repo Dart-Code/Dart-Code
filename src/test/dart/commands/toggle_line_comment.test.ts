@@ -94,8 +94,8 @@ bar() {
 }
 		`);
 		select(
-			rangeOf(`|print('foo`),
-			rangeOf(`|print('bar`),
+			rangeOf(`||print('foo`),
+			rangeOf(`||print('bar`),
 		);
 
 		await waitForEditorChange(() => vs.commands.executeCommand("dart.toggleLineComment"));
