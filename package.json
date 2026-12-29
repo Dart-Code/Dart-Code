@@ -13,6 +13,7 @@
 		"lint": "eslint",
 		"lint:fix": "eslint --fix",
 		"find-duplicates": "jscpd extensions/dart/src/extension extensions/flutter/src src/shared --similarity 0.80 --min-lines 10 --min-tokens 70 --no-tips",
+		"find-duplicates:tests": "jscpd src/test --ignore \"**/test_projects/**\" --similarity 0.80 --min-lines 15 --min-tokens 70 --no-tips",
 		"pretest": "npm run build && npm run build-tests",
 		"test": "xvfb-maybe -a -- node ./extensions/dart/out/src/test/test_all.js",
 		"pretest:with-coverage": "npm run clean-coverage && npm run build:coverage && npm run build-tests:coverage",
