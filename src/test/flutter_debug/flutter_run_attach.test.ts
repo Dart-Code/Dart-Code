@@ -7,7 +7,7 @@ import { DartVsCodeLaunchArgs } from "../../shared/debugging/interfaces";
 import { DebuggerType } from "../../shared/enums";
 import { DartDebugClient } from "../dart_debug_client";
 import { createDebugClient, flutterTestDeviceId, flutterTestDeviceIsWeb, killFlutterTester, spawnFlutterProcess, waitAllThrowIfTerminates, waitForFlutterTestDevice } from "../debug_helpers";
-import { activateWithoutAnalysis, deferUntilLast, delay, fileSafeCurrentTestName, flutterHelloWorldMainFile, getAttachConfiguration, getPackages, logger, watchPromise } from "../helpers";
+import { activateWithoutAnalysis, defer, deferUntilLast, delay, fileSafeCurrentTestName, flutterHelloWorldMainFile, getAttachConfiguration, getPackages, logger, tryDelete, watchPromise } from "../helpers";
 
 describe("flutter run debugger (attach)", () => {
 	beforeEach("Skip attach tests for web devices", function () {
@@ -29,6 +29,8 @@ describe("flutter run debugger (attach)", () => {
 	});
 
 	async function attachDebugger(vmServiceUri?: string): Promise<vs.DebugConfiguration & DartVsCodeLaunchArgs> {
+		const tempPidFile = path.join(os.tmpdir(), fileSafeCurrentTestName);
+		defer("Delete temp pid file", () => tryDelete(tempPidFile));
 		const config = await getAttachConfiguration({
 			args: [
 				// Disable DDS when connecting, because we launch processes with `flutter run` which
@@ -39,7 +41,7 @@ describe("flutter run debugger (attach)", () => {
 				// Use pid-file as a convenient way of getting the test name into the command line args
 				// for easier debugging of processes that hang around on CI (we dump the process command
 				// line at the end of the test run).
-				"--pid-file", path.join(os.tmpdir(), fileSafeCurrentTestName),
+				"--pid-file", tempPidFile,
 			],
 			deviceId: flutterTestDeviceId,
 			vmServiceUri,
