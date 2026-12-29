@@ -7,7 +7,7 @@ import * as vs from "vscode";
 import { noAction } from "../../../shared/constants";
 import { createFolderForFile, fsPath } from "../../../shared/utils/fs";
 import { createTestFileAction, defaultTestFileContents } from "../../../shared/utils/test";
-import { activate, createTempTestFile, currentDoc, currentEditor, defer, emptyFile, helloWorldFolder, helloWorldGoToLibFile, helloWorldGoToLibSrcFile, helloWorldGoToTestFile, helloWorldGoToTestSrcFile, helloWorldMainFile, helloWorldMainLibFile, helloWorldTestEmptyFile, helloWorldTestMainFile, helloWorldTestTreeFile, openFile, privateApi, sb, setConfigForTest, tryDelete, waitForResult } from "../../helpers";
+import { activate, createTempTestFile, currentDoc, currentEditor, defer, emptyFile, helloWorldFolder, helloWorldGoToLibFile, helloWorldGoToLibSrcFile, helloWorldGoToTestFile, helloWorldGoToTestSrcFile, helloWorldMainFile, helloWorldMainLibFile, helloWorldTestMainFile, helloWorldTestTreeFile, openFile, privateApi, sb, setConfigForTest, tryDelete, waitForResult } from "../../helpers";
 
 for (const commandName of ["dart.goToTestOrImplementationFile", "dart.findTestOrImplementationFile"] as const) {
 	describe(commandName, () => {
@@ -245,26 +245,29 @@ for (const commandName of ["dart.goToTestOrImplementationFile", "dart.findTestOr
 			});
 
 			it("can create a test file that doesn't already exist", async () => {
-				const testFilePath = fsPath(helloWorldTestEmptyFile);
-				const testFileRelativePath = "test/empty_test.dart";
+				const implFile = vs.Uri.file(path.join(fsPath(helloWorldFolder), "lib", "unmatched.dart"));
+				const testFile = vs.Uri.file(path.join(fsPath(helloWorldFolder), "test", "unmatched_test.dart"));
+				const testFilePath = fsPath(testFile);
+				const testFileRelativePath = "test/unmatched_test.dart";
+				createTempTestFile(fsPath(implFile));
 				tryDelete(testFilePath);
+				defer("Delete test file for implementation", () => tryDelete(testFilePath));
 
 				const showInformationMessage = sb.stub(vs.window, "showInformationMessage");
 				const createNewTestFilePrompt = showInformationMessage
 					.withArgs(`Would you like to create a test file at ${testFileRelativePath}?`, sinon.match.any)
 					.resolves(createTestFileAction(testFileRelativePath));
 
-				await openFile(emptyFile);
+				await openFile(implFile);
 
 				// Allow some time to check, because of async stuff.
 				await waitForResult(() => privateApi.isInTestFileThatHasImplementation === false && privateApi.isInImplementationFileThatCanHaveTest === true);
 
 				// Also ensure the file doesn't already exist.
 				assert.ok(!fs.existsSync(testFilePath));
-				defer("Delete test file for implementation", () => tryDelete(testFilePath));
 
 				// Run the command as if we clicked it in the context menu.
-				await vs.commands.executeCommand("dart.goToTests", emptyFile);
+				await vs.commands.executeCommand("dart.goToTests", implFile);
 
 				// Check we were prompted and created the file.
 				assert.ok(createNewTestFilePrompt.calledOnce);
@@ -272,19 +275,22 @@ for (const commandName of ["dart.goToTestOrImplementationFile", "dart.findTestOr
 
 				// Check the file has the correct contents.
 				const actual = fs.readFileSync(testFilePath, "utf8");
-				const expected = defaultTestFileContents(false, "empty");
+				const expected = defaultTestFileContents(false, "unmatched");
 				assert.equal(actual, expected.contents);
 
 				// Check the file is open and has the correct selection.
 				const e = currentEditor();
-				assert.equal(e.document.uri.toString(), helloWorldTestEmptyFile.toString());
+				assert.equal(e.document.uri.toString(), testFile.toString());
 				assert.equal(e.document.offsetAt(e.selection.start), expected.selectionOffset);
 				assert.equal(e.document.offsetAt(e.selection.end) - e.document.offsetAt(e.selection.start), expected.selectionLength);
 			});
 
 			it("does not create a test file when declining the creation prompt", async () => {
-				const testFilePath = fsPath(helloWorldTestEmptyFile);
-				const testFileRelativePath = "test/empty_test.dart";
+				const implFile = vs.Uri.file(path.join(fsPath(helloWorldFolder), "lib", "unmatched.dart"));
+				const testFile = vs.Uri.file(path.join(fsPath(helloWorldFolder), "test", "unmatched_test.dart"));
+				const testFilePath = fsPath(testFile);
+				const testFileRelativePath = "test/unmatched_test.dart";
+				createTempTestFile(fsPath(implFile));
 				tryDelete(testFilePath);
 				defer("Delete test file for implementation", () => tryDelete(testFilePath));
 
@@ -293,14 +299,14 @@ for (const commandName of ["dart.goToTestOrImplementationFile", "dart.findTestOr
 					.withArgs(`Would you like to create a test file at ${testFileRelativePath}?`, sinon.match.any)
 					.resolves(noAction);
 
-				await openFile(emptyFile);
+				await openFile(implFile);
 				await waitForResult(() => privateApi.isInTestFileThatHasImplementation === false && privateApi.isInImplementationFileThatCanHaveTest === true);
 
-				await vs.commands.executeCommand("dart.goToTests", emptyFile);
+				await vs.commands.executeCommand("dart.goToTests", implFile);
 
 				assert.ok(createNewTestFilePrompt.calledOnce);
 				assert.ok(!fs.existsSync(testFilePath));
-				assert.equal(currentDoc().uri.toString(), emptyFile.toString());
+				assert.equal(currentDoc().uri.toString(), implFile.toString());
 			});
 
 			it("does not prompt to create an implementation file for an unmatched test file", async () => {
