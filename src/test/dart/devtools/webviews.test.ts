@@ -32,12 +32,18 @@ class MockClassList {
 	}
 }
 
+/** Creates an `EventEmitter` automatically disposed at the end of the current test. */
+function deferredEmitter<T>(): vs.EventEmitter<T> {
+	const emitter = new vs.EventEmitter<T>();
+	defer("Dispose test EventEmitter", () => emitter.dispose());
+	return emitter;
+}
+
 /**
  * Creates a fake VS Code `Webview` recorder capturing rendered HTML, options, and posted messages.
  */
 function createRecorder() {
 	const listeners: Array<(m: unknown) => unknown> = [];
-	const emitter = new vs.EventEmitter<unknown>();
 	const postedMessages: unknown[] = [];
 	let html = "";
 	let options: vs.WebviewOptions = {};
@@ -48,8 +54,7 @@ function createRecorder() {
 		set html(v: string) { html = v; },
 		onDidReceiveMessage: (fn: (e: unknown) => unknown) => {
 			listeners.push(fn);
-			const sub = emitter.event(fn);
-			return { dispose: () => { listeners.splice(listeners.indexOf(fn), 1); sub.dispose(); } };
+			return { dispose: () => { const i = listeners.indexOf(fn); if (i !== -1) listeners.splice(i, 1); } };
 		},
 		get options() { return options; },
 		set options(v: vs.WebviewOptions) { options = v; },
@@ -72,10 +77,11 @@ function stubWebviewApis() {
 	sb.stub(vs.window, "createWebviewPanel").callsFake(() => {
 		const rec = createRecorder();
 		panels.push(rec);
-		const onDispose = new vs.EventEmitter<void>();
+		const onDispose = deferredEmitter<void>();
+		const onDidChangeViewState = deferredEmitter<vs.WebviewPanelOnDidChangeViewStateEvent>();
 		const panel: vs.WebviewPanel = {
-			active: true, dispose: () => onDispose.fire(),
-			onDidChangeViewState: new vs.EventEmitter<vs.WebviewPanelOnDidChangeViewStateEvent>().event,
+			active: true, dispose: () => { onDispose.fire(); onDispose.dispose(); onDidChangeViewState.dispose(); },
+			onDidChangeViewState: onDidChangeViewState.event,
 			onDidDispose: onDispose.event, options: {}, reveal: () => undefined,
 			title: "", viewColumn: vs.ViewColumn.Beside, viewType: "test", visible: true, webview: rec.webview,
 		};
@@ -91,8 +97,8 @@ function stubWebviewApis() {
 function fakeView(rec: ReturnType<typeof createRecorder>, onDidDispose?: vs.Event<void>): vs.WebviewView {
 	return {
 		badge: undefined, description: undefined,
-		onDidChangeVisibility: new vs.EventEmitter<void>().event,
-		onDidDispose: onDidDispose ?? new vs.EventEmitter<void>().event,
+		onDidChangeVisibility: deferredEmitter<void>().event,
+		onDidDispose: onDidDispose ?? deferredEmitter<void>().event,
 		show: () => undefined, title: undefined, viewType: "testView", visible: true, webview: rec.webview,
 	};
 }
@@ -126,6 +132,17 @@ function parseAndAssertStrictHtml(html: string) {
 	return { bodyContent: body[1], cssNonce, scriptContent: scripts[0][2], scriptNonce };
 }
 
+/** Extracts initial `class` tokens and `src` attribute from the HTML start tag with `id`. */
+function parseElement(html: string, id: string): { classes: string[]; src: string } | undefined {
+	// Whitespace-delimited attributes avoid matching data-id/data-class/data-src.
+	const tag = new RegExp(`<[^<>]*\\sid="${id}"[^<>]*>`, "i").exec(html)?.[0];
+	if (!tag) return undefined;
+	return {
+		classes: (/\sclass="([^"]*)"/i.exec(tag)?.[1] ?? "").split(/\s+/).filter(Boolean),
+		src: /\ssrc="([^"]*)"/i.exec(tag)?.[1] ?? "",
+	};
+}
+
 /**
  * Executes the webview script in an isolated VM context backed by mock DOM, storage, and theme APIs.
  */
@@ -133,20 +150,22 @@ function createHarness(html: string, frameId: "devToolsFrame" | "widgetPreviewFr
 	const { bodyContent, scriptContent } = parseAndAssertStrictHtml(html);
 	let background = "#1e1e1e";
 	const bodyClassList = new MockClassList(["vscode-dark"]);
+	const frameAttr = parseElement(bodyContent, frameId);
+	assert.ok(frameAttr, `Expected element #${frameId} in webview body`);
+	const msgAttr = parseElement(bodyContent, "messageContainer");
+	const retryAttr = parseElement(bodyContent, "retryButton");
 	const frame: MockFrameElement = {
-		classList: new MockClassList(),
-		contentWindow: { focus: sinon.spy(() => undefined), postMessage: sinon.spy((_m: unknown, _o: string) => undefined) },
-		id: frameId, onerror: null, onload: null, remove: sinon.spy(() => undefined), src: "about:blank",
+		classList: new MockClassList(frameAttr.classes),
+		contentWindow: { focus: sb.spy(() => undefined), postMessage: sb.spy((_m: unknown, _o: string) => undefined) },
+		id: frameId, onerror: null, onload: null, remove: sb.spy(() => undefined), src: frameAttr.src,
 	};
-	const hasMsg = bodyContent.includes('id="messageContainer"');
-	const hasRetry = bodyContent.includes('id="retryButton"');
-	const messageContainer = { classList: new MockClassList(hasMsg ? ["hidden"] : []) };
+	const messageContainer = { classList: new MockClassList(msgAttr?.classes) };
 	const messageTitle = { textContent: "" };
 	const messageBody = { textContent: "" };
 	const retryListeners: Array<() => unknown> = [];
 	const retryButton = {
 		addEventListener: (ev: string, fn: () => unknown) => { if (ev === "click") retryListeners.push(fn); },
-		classList: new MockClassList(hasRetry ? ["hidden"] : []),
+		classList: new MockClassList(retryAttr?.classes),
 	};
 	const authFrames: MockFrameElement[] = [];
 	const sentToExtension: unknown[] = [];
@@ -167,14 +186,14 @@ function createHarness(html: string, frameId: "devToolsFrame" | "widgetPreviewFr
 		activeElement: null as unknown,
 		addEventListener: (ev: string, fn: (e: unknown) => unknown) => docListeners.set(ev, [...(docListeners.get(ev) ?? []), fn]),
 		body: docBody,
-		createElement: (): MockFrameElement => ({ classList: new MockClassList(), contentWindow: null, id: "", onerror: null, onload: null, remove: sinon.spy(() => undefined), src: "" }),
+		createElement: (): MockFrameElement => ({ classList: new MockClassList(), contentWindow: null, id: "", onerror: null, onload: null, remove: sb.spy(() => undefined), src: "" }),
 		documentElement: {},
 		getElementById: (id: string) => {
 			if (id === frameId) return frame;
-			if (hasMsg && id === "messageContainer") return messageContainer;
-			if (hasMsg && id === "messageTitle") return messageTitle;
-			if (hasMsg && id === "messageBody") return messageBody;
-			if (hasRetry && id === "retryButton") return retryButton;
+			if (msgAttr && id === "messageContainer") return messageContainer;
+			if (id === "messageTitle" && parseElement(bodyContent, id)) return messageTitle;
+			if (id === "messageBody" && parseElement(bodyContent, id)) return messageBody;
+			if (retryAttr && id === "retryButton") return retryButton;
 			return null;
 		},
 	};
@@ -186,7 +205,16 @@ function createHarness(html: string, frameId: "devToolsFrame" | "widgetPreviewFr
 
 	const ctx = vm.createContext({
 		KeyboardEvent: class { constructor(public readonly type: string, public readonly init: unknown) { } },
-		MutationObserver: class { constructor(cb: (m: Array<{ type: string; attributeName: string }>) => void) { observers.push(cb); } public observe() { } },
+		MutationObserver: class {
+			constructor(private readonly cb: (m: Array<{ type: string; attributeName: string }>) => void) { }
+			public observe(target: unknown, opts?: { attributes?: boolean; attributeFilter?: string[]; attributeOldValue?: boolean }) {
+				// Record only observers watching class attribute mutations on document.body.
+				const watchesAttrs = opts?.attributes === true || (opts?.attributes !== false && (!!opts?.attributeFilter || !!opts?.attributeOldValue));
+				const matchesClass = !opts?.attributeFilter || opts.attributeFilter.includes("class");
+				if (target === docBody && watchesAttrs && matchesClass && !observers.includes(this.cb))
+					observers.push(this.cb);
+			}
+		},
 		URL,
 		acquireVsCodeApi: () => ({
 			getState: () => options?.initialState,
@@ -197,13 +225,20 @@ function createHarness(html: string, frameId: "devToolsFrame" | "widgetPreviewFr
 		console: { log: () => undefined, warn: () => undefined },
 		document: docObj,
 		encodeURIComponent,
-		getComputedStyle: () => ({ getPropertyValue: (p: string) => p.endsWith("-background") ? background : "#cccccc" }),
+		getComputedStyle: (el: unknown) => ({
+			getPropertyValue: (p: string) => {
+				if (el !== docObj.documentElement) return "";
+				if (p === "--vscode-editor-background" || p === "--vscode-sideBar-background") return background;
+				return (p === "--vscode-editor-foreground" || p === "--vscode-sideBar-foreground" || p === "--vscode-sideBarTitle-foreground") ? "#cccccc" : "";
+			},
+		}),
 		navigator: { clipboard: { writeText: (t: string) => { clipboardWrites.push(t); return Promise.resolve(); } } },
 		setTimeout,
 		window: winObj,
 	});
 	vm.runInContext(scriptContent, ctx);
 	for (const fn of docListeners.get("DOMContentLoaded") ?? []) fn({});
+	assert.ok(observers.length > 0, "Expected MutationObserver.observe(document.body, ...) to be called");
 
 	return {
 		authFrames, clipboardWrites, frame, keyboardEvents, messageBody, messageContainer, messageTitle, retryButton, savedStates, sentToExtension,
@@ -241,13 +276,14 @@ function assertSetUrlsMessage(message: unknown, expectedViewUrl: string): void {
 	assert.equal(message.urls.viewUrl, expectedViewUrl);
 }
 
-function setFirebaseEnv(): void {
+function setFirebaseEnv(enabled: boolean): void {
 	const prev = process.env[firebaseStudioEnvironmentVariableName];
 	defer("Restore Firebase env", () => {
 		if (prev === undefined) delete process.env[firebaseStudioEnvironmentVariableName];
 		else process.env[firebaseStudioEnvironmentVariableName] = prev;
 	});
-	process.env[firebaseStudioEnvironmentVariableName] = "1";
+	if (enabled) process.env[firebaseStudioEnvironmentVariableName] = "1";
+	else delete process.env[firebaseStudioEnvironmentVariableName];
 }
 
 describe("DevTools and Widget Preview webviews", () => {
@@ -354,7 +390,7 @@ describe("DevTools and Widget Preview webviews", () => {
 		assert.equal(harness.messageContainer.classList.contains("hidden"), true);
 
 		// Frame source/origin checks and non-string launchUrl payload guard.
-		await harness.dispatchMessage({ data: { command: "launchUrl", data: { url: "https://flutter.dev" } }, origin: "http://127.0.0.1:9100", source: { postMessage: sinon.spy(() => undefined) } });
+		await harness.dispatchMessage({ data: { command: "launchUrl", data: { url: "https://flutter.dev" } }, origin: "http://127.0.0.1:9100", source: { postMessage: sb.spy(() => undefined) } });
 		await harness.dispatchMessage({ data: { command: "launchUrl", data: { url: "http://evil.example" } }, origin: "http://evil.example", source: harness.frame.contentWindow });
 		await harness.dispatchMessage({ data: { command: "launchUrl", data: { url: "https://flutter.dev" } }, origin: "null", source: harness.frame.contentWindow });
 		await harness.dispatchMessage({ data: { command: "launchUrl", data: { url: 123 } }, origin: "http://127.0.0.1:9100", source: harness.frame.contentWindow });
@@ -396,6 +432,7 @@ describe("DevTools and Widget Preview webviews", () => {
 		assert.equal(reloads, 0);
 
 		// IPv6 and non-Firebase WSL/SSH forwarding (authUrls dropped when MONOSPACE_ENV unset).
+		setFirebaseEnv(false);
 		const asExternalUri = sb.stub(vs.env, "asExternalUri");
 		asExternalUri.callsFake((uri: vs.Uri) => Promise.resolve(uri));
 		await sidebar.setUrls({ authUrls: undefined, viewUrl: "http://[::1]:9100/inspector?c=1" }, false);
@@ -408,7 +445,7 @@ describe("DevTools and Widget Preview webviews", () => {
 		assert.ok(harness.frame.src.startsWith("http://localhost:19100/inspector"));
 
 		// Firebase Studio HTTPS mapping + CSS-hidden auth iframe + async unload race.
-		setFirebaseEnv();
+		setFirebaseEnv(true);
 		asExternalUri.callsFake((uri: vs.Uri) => {
 			const port = uri.authority.split(":").pop() ?? "80";
 			return Promise.resolve(vs.Uri.parse(`https://${port}-firebase.cluster.cloudworkstations.dev${uri.path}?${uri.query}`));
@@ -569,7 +606,7 @@ describe("DevTools and Widget Preview webviews", () => {
 		assert.ok(harness.frame.src.startsWith("http://127.0.0.1:9100/logging?"));
 
 		// Rejects wrong source, wrong origin, and "null" origin; accepts valid frame events.
-		await harness.dispatchMessage({ data: { command: "clipboard-write", data: "bad" }, origin: "http://127.0.0.1:9100", source: { postMessage: sinon.spy(() => undefined) } });
+		await harness.dispatchMessage({ data: { command: "clipboard-write", data: "bad" }, origin: "http://127.0.0.1:9100", source: { postMessage: sb.spy(() => undefined) } });
 		await harness.dispatchMessage({ data: { command: "keydown", data: { code: "KeyP", ctrlKey: true } }, origin: "http://127.0.0.1:9999", source: harness.frame.contentWindow });
 		await harness.dispatchMessage({ data: { command: "keydown", data: { code: "KeyA", ctrlKey: true } }, origin: "http://127.0.0.1:9100", source: harness.frame.contentWindow });
 		assert.equal(harness.clipboardWrites.length, 0);
@@ -606,7 +643,7 @@ describe("DevTools and Widget Preview webviews", () => {
 		await harness.dispatchMessage({ data: rec.postedMessages[0], origin: "vscode-webview://host", source: null });
 		assert.ok(harness.frame.src.startsWith("http://127.0.0.1:9100/vsCodeFlutterPanel?"));
 
-		await harness.dispatchMessage({ data: { id: 1, jsonrpc: "2.0", method: "vsCode.getCapabilities" }, origin: "http://127.0.0.1:9100", source: { postMessage: sinon.spy(() => undefined) } });
+		await harness.dispatchMessage({ data: { id: 1, jsonrpc: "2.0", method: "vsCode.getCapabilities" }, origin: "http://127.0.0.1:9100", source: { postMessage: sb.spy(() => undefined) } });
 		await harness.dispatchMessage({ data: { id: 2, jsonrpc: "2.0", method: "vsCode.getCapabilities" }, origin: "null", source: harness.frame.contentWindow });
 		assert.equal(harness.sentToExtension.length, 0);
 
@@ -773,6 +810,7 @@ describe("DevTools and Widget Preview webviews", () => {
 		// Disposing while resolveWebviewView awaits pending URLs unblocks immediately without setting HTML.
 		const neverResolves = new Promise<{ authUrls: undefined; viewUrl: string } | undefined>(() => undefined);
 		const pendingSide = privateApi.webViewsForTest.createWidgetPreviewSidebarView(neverResolves);
+		defer("Dispose pending sidebar", () => pendingSide.dispose());
 		const pendingProvider = providers.get("sidebarWidgetPreview");
 		assert.ok(pendingProvider);
 		const pendingRec = createRecorder();
