@@ -11,7 +11,7 @@ import { PromiseCompleter } from "../../../shared/utils";
 import { fsPath } from "../../../shared/utils/fs";
 import { PickableSetting } from "../../../shared/vscode/input";
 import { startFakeDebugSession } from "../../debug_helpers";
-import { activate, defer, flutterHelloWorldFolder, getRandomTempFolder, privateApi, sb, setConfigForTest, stubCreateInputBoxActions, stubCreateQuickPickActions, tryDelete, waitForResult } from "../../helpers";
+import { activate, defer, flutterHelloWorldFolder, getRandomTempFolder, privateApi, sb, setConfigForTest, stubCreateInputBoxActions, stubCreateQuickPickActions, waitForResult } from "../../helpers";
 
 describe("flutter commands", () => {
 	before("activate", () => activate());
@@ -34,7 +34,6 @@ describe("flutter commands", () => {
 
 		it("uses the configured output folder and active debug session", async () => {
 			const screenshotFolder = getRandomTempFolder();
-			defer("delete screenshot folder", () => tryDelete(screenshotFolder));
 			const runFlutterInFolder = sb.stub(privateApi.flutterCommands, "runFlutterInFolder").resolves(undefined);
 			createActiveFlutterDebugSession();
 
@@ -60,7 +59,6 @@ describe("flutter commands", () => {
 
 		it("prompts for a folder using fsPath when unset, reveals it if requested, and caches it for the session", async () => {
 			const tempFolder = getRandomTempFolder();
-			defer("delete temp folder", () => tryDelete(tempFolder));
 			const screenshotFolder = fsPath(vs.Uri.file(path.join(tempFolder, "screenshots")));
 			const runFlutterInFolder = sb.stub(privateApi.flutterCommands, "runFlutterInFolder").resolves(undefined);
 			createActiveFlutterDebugSession();
@@ -121,7 +119,6 @@ describe("flutter commands", () => {
 
 		it("does not cache the selected folder if directory creation fails", async () => {
 			const tempFolder = getRandomTempFolder();
-			defer("delete temp folder", () => tryDelete(tempFolder));
 			const blockerFile = path.join(tempFolder, "not_a_dir");
 			fs.writeFileSync(blockerFile, "");
 			const uncreatableFolder = path.join(blockerFile, "screenshots");
