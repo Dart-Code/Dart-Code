@@ -8,11 +8,17 @@ import { activateWithoutAnalysis, defer, extApi, helloWorldExampleSubFolder, hel
 
 type InspectResult = ReturnType<vs.WorkspaceConfiguration["inspect"]>;
 
-function stubDartConfig(options: { inspectResult?: InspectResult; resourceUri?: vs.Uri; values?: Record<string, unknown> }) {
+function stubDartConfig(options: { inspectResult?: InspectResult; inspectResults?: Record<string, InspectResult>; resourceUri?: vs.Uri; values?: Record<string, unknown> }) {
 	const realConfig = vs.workspace.getConfiguration("dart", options.resourceUri);
+	const inspectResults = options.inspectResults;
 	const inspectStub = "inspectResult" in options
 		? sb.stub().returns(options.inspectResult)
-		: sb.stub().callsFake((section: string) => realConfig.inspect(section));
+		: inspectResults
+			? sb.stub().callsFake((section: string) =>
+				Object.prototype.hasOwnProperty.call(inspectResults, section)
+					? inspectResults[section]
+					: realConfig.inspect(section))
+			: sb.stub().callsFake((section: string) => realConfig.inspect(section));
 
 	function get<T>(section: string): T | undefined;
 	function get<T>(section: string, defaultValue: T): T;
@@ -220,5 +226,239 @@ describe("Config path settings", () => {
 		const resourceConfig = privateApi.config.for(helloWorldFolder);
 		assert.deepStrictEqual(resourceConfig.analysisExcludedFolders, []);
 		assert.deepStrictEqual(resourceConfig.hotReloadPatterns, []);
+	});
+});
+
+describe("Config normalization", () => {
+	beforeEach("activate", () => activateWithoutAnalysis());
+
+	it("normalizes devToolsLocation for null, empty string, legacy strings, and partial objects", () => {
+		const values: Record<string, unknown> = { devToolsLocation: null };
+		stubDartConfig({ values });
+
+		assert.deepStrictEqual(privateApi.config.devToolsLocation, { default: "beside" });
+
+		values.devToolsLocation = "";
+		assert.deepStrictEqual(privateApi.config.devToolsLocation, { default: "beside" });
+
+		values.devToolsLocation = "external";
+		assert.deepStrictEqual(privateApi.config.devToolsLocation, { default: "external" });
+
+		values.devToolsLocation = "sidebar";
+		assert.deepStrictEqual(privateApi.config.devToolsLocation, { default: "sidebar" });
+
+		values.devToolsLocation = { inspector: "sidebar" };
+		assert.deepStrictEqual(privateApi.config.devToolsLocation, { default: "beside", inspector: "sidebar" });
+
+		values.devToolsLocation = { default: "active", inspector: "sidebar" };
+		assert.deepStrictEqual(privateApi.config.devToolsLocation, { default: "active", inspector: "sidebar" });
+	});
+
+	it("normalizes legacy flutterHotReloadOnSave values", () => {
+		const values: Record<string, unknown> = { flutterHotReloadOnSave: true };
+		stubDartConfig({ values });
+
+		assert.equal(privateApi.config.flutterHotReloadOnSave, "manual");
+
+		values.flutterHotReloadOnSave = false;
+		assert.equal(privateApi.config.flutterHotReloadOnSave, "never");
+
+		values.flutterHotReloadOnSave = "always";
+		assert.equal(privateApi.config.flutterHotReloadOnSave, "all");
+
+		values.flutterHotReloadOnSave = "allIfDirty";
+		assert.equal(privateApi.config.flutterHotReloadOnSave, "allIfDirty");
+
+		values.flutterHotReloadOnSave = "manualIfDirty";
+		assert.equal(privateApi.config.flutterHotReloadOnSave, "manualIfDirty");
+
+		values.flutterHotReloadOnSave = null;
+		assert.equal(privateApi.config.flutterHotReloadOnSave, "manual");
+	});
+
+	it("normalizes legacy hotReloadOnSave values", () => {
+		const values: Record<string, unknown> = { hotReloadOnSave: "always" };
+		stubDartConfig({ values });
+
+		assert.equal(privateApi.config.hotReloadOnSave, "all");
+
+		values.hotReloadOnSave = "manual";
+		assert.equal(privateApi.config.hotReloadOnSave, "manual");
+
+		values.hotReloadOnSave = "allIfDirty";
+		assert.equal(privateApi.config.hotReloadOnSave, "allIfDirty");
+
+		values.hotReloadOnSave = null;
+		assert.equal(privateApi.config.hotReloadOnSave, "never");
+	});
+
+	it("normalizes legacy boolean runPubGetOnPubspecChanges values", () => {
+		const values: Record<string, unknown> = { runPubGetOnPubspecChanges: true };
+		stubDartConfig({ resourceUri: helloWorldFolder, values });
+
+		const resourceConfig = privateApi.config.for(helloWorldFolder);
+		assert.equal(resourceConfig.runPubGetOnPubspecChanges, "always");
+
+		values.runPubGetOnPubspecChanges = false;
+		assert.equal(resourceConfig.runPubGetOnPubspecChanges, "never");
+
+		values.runPubGetOnPubspecChanges = "prompt";
+		assert.equal(resourceConfig.runPubGetOnPubspecChanges, "prompt");
+
+		values.runPubGetOnPubspecChanges = null;
+		assert.equal(resourceConfig.runPubGetOnPubspecChanges, "always");
+	});
+});
+
+describe("Config workspace and unmerged scope precedence", () => {
+	beforeEach("activate", () => activateWithoutAnalysis());
+
+	it("reads workspace-only SDK settings with workspaceValue taking precedence over workspaceFolderValue", () => {
+		const dartCommand = { args: ["--version"], executable: "/workspace/get-dart" };
+		const dartFolderCommand = { args: ["--folder"], executable: "/folder/get-dart" };
+		const flutterCommand = { args: ["--version"], executable: "/workspace/get-flutter" };
+		const flutterFolderCommand = { args: ["--folder"], executable: "/folder/get-flutter" };
+
+		const inspectResults: Record<string, InspectResult> = {
+			flutterSdkPath: undefined,
+			getDartSdkCommand: { defaultValue: undefined, globalValue: { executable: "/global/get-dart" }, key: "dart.getDartSdkCommand" },
+			getFlutterSdkCommand: { defaultValue: undefined, globalValue: { executable: "/global/get-flutter" }, key: "dart.getFlutterSdkCommand" },
+			sdkPath: { defaultValue: null, globalValue: "/global/dart-sdk", key: "dart.sdkPath" },
+		};
+		stubDartConfig({ inspectResults });
+
+		assert.equal(privateApi.config.workspaceSdkPath, undefined);
+		assert.equal(privateApi.config.workspaceFlutterSdkPath, undefined);
+		assert.equal(privateApi.config.workspaceGetDartSdkCommand, undefined);
+		assert.equal(privateApi.config.workspaceGetFlutterSdkCommand, undefined);
+
+		// Prefer workspaceValue over workspaceFolderValue.
+		inspectResults.sdkPath = {
+			globalValue: "/global/dart-sdk",
+			key: "dart.sdkPath",
+			workspaceFolderValue: "./folder-dart-sdk",
+			workspaceValue: "./workspace-dart-sdk",
+		};
+		inspectResults.flutterSdkPath = {
+			globalValue: "/global/flutter-sdk",
+			key: "dart.flutterSdkPath",
+			workspaceFolderValue: "./folder-flutter-sdk",
+			workspaceValue: "./workspace-flutter-sdk",
+		};
+		inspectResults.getDartSdkCommand = {
+			globalValue: { executable: "/global/get-dart" },
+			key: "dart.getDartSdkCommand",
+			workspaceFolderValue: dartFolderCommand,
+			workspaceValue: dartCommand,
+		};
+		inspectResults.getFlutterSdkCommand = {
+			globalValue: { executable: "/global/get-flutter" },
+			key: "dart.getFlutterSdkCommand",
+			workspaceFolderValue: flutterFolderCommand,
+			workspaceValue: flutterCommand,
+		};
+
+		assert.equal(privateApi.config.workspaceSdkPath, path.join(fsPath(helloWorldFolder), "workspace-dart-sdk"));
+		assert.equal(privateApi.config.workspaceFlutterSdkPath, path.join(fsPath(helloWorldFolder), "workspace-flutter-sdk"));
+		assert.deepStrictEqual(privateApi.config.workspaceGetDartSdkCommand, dartCommand);
+		assert.deepStrictEqual(privateApi.config.workspaceGetFlutterSdkCommand, flutterCommand);
+
+		// Fall back to workspaceFolderValue when workspaceValue is unset.
+		inspectResults.sdkPath = {
+			globalValue: "/global/dart-sdk",
+			key: "dart.sdkPath",
+			workspaceFolderValue: "./folder-dart-sdk",
+		};
+		inspectResults.flutterSdkPath = {
+			globalValue: "/global/flutter-sdk",
+			key: "dart.flutterSdkPath",
+			workspaceFolderValue: "./folder-flutter-sdk",
+		};
+		inspectResults.getDartSdkCommand = {
+			globalValue: { executable: "/global/get-dart" },
+			key: "dart.getDartSdkCommand",
+			workspaceFolderValue: dartFolderCommand,
+		};
+		inspectResults.getFlutterSdkCommand = {
+			globalValue: { executable: "/global/get-flutter" },
+			key: "dart.getFlutterSdkCommand",
+			workspaceFolderValue: flutterFolderCommand,
+		};
+
+		assert.equal(privateApi.config.workspaceSdkPath, path.join(fsPath(helloWorldFolder), "folder-dart-sdk"));
+		assert.equal(privateApi.config.workspaceFlutterSdkPath, path.join(fsPath(helloWorldFolder), "folder-flutter-sdk"));
+		assert.deepStrictEqual(privateApi.config.workspaceGetDartSdkCommand, dartFolderCommand);
+		assert.deepStrictEqual(privateApi.config.workspaceGetFlutterSdkCommand, flutterFolderCommand);
+	});
+
+	it("selects the most specific valid scope for testFileMappings without merging lower scopes", () => {
+		const defaultMappings = { "lib/${dir}/${name}.dart": "test/${dir}/${name}_test.dart" };
+		const globalMappings = { "src/${name}.dart": "tests/${name}_test.dart" };
+		const workspaceMappings = { "pkg/${name}.dart": "pkg_test/${name}_test.dart" };
+		const folderMappings = { "app/${name}.dart": "app_test/${name}_test.dart" };
+
+		const inspectResults: Record<string, InspectResult> = {
+			testFileMappings: {
+				defaultValue: defaultMappings,
+				globalValue: globalMappings,
+				key: "dart.testFileMappings",
+				workspaceFolderValue: folderMappings,
+				workspaceValue: workspaceMappings,
+			},
+		};
+		stubDartConfig({ inspectResults, resourceUri: helloWorldFolder });
+		const resourceConfig = privateApi.config.for(helloWorldFolder);
+
+		assert.deepStrictEqual(resourceConfig.testFileMappings, folderMappings);
+
+		// An explicit empty object clears lower-scope mappings instead of inheriting them.
+		inspectResults.testFileMappings = {
+			defaultValue: defaultMappings,
+			globalValue: globalMappings,
+			key: "dart.testFileMappings",
+			workspaceFolderValue: {},
+			workspaceValue: workspaceMappings,
+		};
+		assert.deepStrictEqual(resourceConfig.testFileMappings, {});
+
+		// Malformed non-object values fall back to the next valid plain object scope.
+		inspectResults.testFileMappings = {
+			defaultValue: defaultMappings,
+			globalValue: globalMappings,
+			key: "dart.testFileMappings",
+			workspaceFolderValue: ["invalid"],
+			workspaceValue: null,
+		};
+		assert.deepStrictEqual(resourceConfig.testFileMappings, globalMappings);
+
+		inspectResults.testFileMappings = {
+			defaultValue: defaultMappings,
+			globalValue: "invalid",
+			key: "dart.testFileMappings",
+			workspaceValue: workspaceMappings,
+		};
+		assert.deepStrictEqual(resourceConfig.testFileMappings, workspaceMappings);
+
+		inspectResults.testFileMappings = {
+			defaultValue: defaultMappings,
+			globalValue: "invalid",
+			key: "dart.testFileMappings",
+			workspaceFolderValue: null,
+			workspaceValue: ["invalid"],
+		};
+		assert.deepStrictEqual(resourceConfig.testFileMappings, defaultMappings);
+
+		// Returns an empty object when inspect is undefined or all scopes are malformed.
+		inspectResults.testFileMappings = undefined;
+		assert.deepStrictEqual(resourceConfig.testFileMappings, {});
+
+		inspectResults.testFileMappings = {
+			defaultValue: "invalid",
+			globalValue: ["invalid"],
+			key: "dart.testFileMappings",
+			workspaceFolderValue: null,
+			workspaceValue: 42,
+		};
+		assert.deepStrictEqual(resourceConfig.testFileMappings, {});
 	});
 });
