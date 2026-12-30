@@ -130,6 +130,35 @@ let extensionLog: IAmDisposableAsync | undefined;
 let currentExtensionLogPath: string | undefined;
 const exportedApi: PublicDartExtensionApi & { [internalApiSymbol]?: InternalExtensionApi } = new PublicDartExtensionApiImpl();
 
+const basePrivateApi = {
+	clearCaches,
+	commandState,
+	config,
+	createClosingLabelsDecorations: (client) => new LspClosingLabelsDecorations(client),
+	createGenerateLocalizationsOnSaveHandler: () => new GenerateLocalizationsOnSaveHandler(),
+	createHotReloadOnSaveHandler: () => new HotReloadOnSaveHandler(),
+	dartCapabilities,
+	debugSessions,
+	ensureFlutterInitialized: (flutterScript: string) => ensureFlutterInitialized(logger, flutterScript),
+	envUtils,
+	extensionApiModel,
+	flutterCapabilities,
+	getExperiments,
+	getFolderToRunCommandIn,
+	getLogHeader,
+	getOutputChannel,
+	getOutputChannelNames,
+	getProjectSelection,
+	getToolEnv,
+	handleNewProjects: () => handleNewProjects(logger),
+	get isInImplementationFileThatCanHaveTest() { return isInImplementationFileThatCanHaveTest; },
+	get isInTestFileThatHasImplementation() { return isInTestFileThatHasImplementation; },
+	logger,
+	safeToolSpawn,
+} satisfies Partial<InternalExtensionApi>;
+
+type SessionPrivateApi = Omit<InternalExtensionApi, keyof typeof basePrivateApi>;
+
 // Keep a running in-memory buffer of last 500 log events we can give to the
 // user when something crashed even if they don't have disk-logging enabled.
 export const ringLog: RingLog = new RingLog(500);
@@ -234,7 +263,7 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 
 	if (!workspaceContextUnverified.sdks.dart || (workspaceContextUnverified.hasAnyFlutterProjects && !workspaceContextUnverified.sdks.flutter)) {
 		// Don't set anything else up; we can't work like this!
-		clearSessionPrivateApi();
+		setPrivateApi();
 		sdkUtils.handleMissingSdks(workspaceContextUnverified);
 		return;
 	}
@@ -770,126 +799,93 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 
 	// Only expose the private APIs during test runs. These are not for use by other extensions, but
 	// by our tests to access the internals of things that aren't otherwise exposed.
-	if (isDartCodeTestRun) {
-		const privateApi: InternalExtensionApi = {
-			addDependencyCommand,
-			addSdkToPathCommands,
-			analyzer,
-			clearCaches,
-			commandState,
-			config,
-			context: extContext,
-			createAddDependencyCommandForTest: (extensionStorageUri) => new AddDependencyCommand(logger, extContext, workspaceContext, dartCapabilities, pubApi, analytics, extensionStorageUri),
-			createClosingLabelsDecorations: (client) => new LspClosingLabelsDecorations(client),
-			createFlutterDaemonForTest: workspaceContext.hasAnyFlutterProjects && sdks.flutter
-				? (options?: { isolateLogger?: boolean; portFromLocalExtension?: number }) => {
-					const subscriptions: IAmDisposable[] = [];
-					const daemonLogger = options?.isolateLogger ? new EmittingLogger() : logger;
-					const daemon = new FlutterDaemon(daemonLogger, analytics, workspaceContext as FlutterWorkspaceContext, flutterCapabilities, undefined, options?.portFromLocalExtension);
-					if (options?.isolateLogger)
-						setUpDaemonMessageHandler(daemonLogger, { subscriptions }, daemon);
-					daemon.start();
-					return {
-						daemon,
-						dispose: async () => {
-							disposeAll(subscriptions);
-							if (options?.isolateLogger)
-								daemonLogger.dispose();
-							await daemon.dispose();
-						},
-					};
-				}
-				: undefined,
-			createFlutterProjectWatcher: () => new FlutterProjectWatcher(logger, workspaceContext),
-			createGenerateLocalizationsOnSaveHandler: () => new GenerateLocalizationsOnSaveHandler(),
-			createHotReloadOnSaveHandler: () => new HotReloadOnSaveHandler(),
-			createWidgetPreviewManagerForTest: sdks.flutter
-				? (options) => {
-					const flutterSdkPath = sdks.flutter;
-					if (!flutterSdkPath)
-						throw new Error("Flutter SDK is required");
-					const firstFlutterProject = workspaceContext.firstFlutterProject;
-					const firstWorkspaceFolder = vs.workspace.workspaceFolders?.[0];
-					const defaultWorkingDir = firstFlutterProject
-						? getPubWorkspaceFolderOrPackageFolderPath(firstFlutterProject)
-						: (firstWorkspaceFolder ? fsPath(firstWorkspaceFolder.uri) : "");
-					return new FlutterWidgetPreviewManager(
-						logger,
-						flutterSdkPath,
-						options.dtdUri ?? dartToolingDaemon?.dtdUri,
-						options.devtoolsServerUri ?? devTools?.devtoolsUrl,
-						options.tempWorkingDirectory ?? defaultWorkingDir,
-						options.location,
-						options.behavior,
-					);
-				}
-				: undefined,
-			currentAnalysis: () => withTimeout(analyzer.onCurrentAnalysisComplete, "In-progress analysis did not complete", 120),
-			dartCapabilities,
-			dartCommands,
-			dartTaskProvider,
-			debugAdapterDescriptorFactory,
-			debugCommands,
-			debugProvider,
-			debugSessions,
-			devTools,
-			deviceManager,
-			dynamicDebugProvider,
-			ensureFlutterInitialized: (flutterScript: string) => ensureFlutterInitialized(logger, flutterScript),
-			envUtils,
-			extensionApiModel,
-			fileTracker: analyzer.fileTracker,
-			flutterCapabilities,
-			flutterCommands,
-			flutterDaemon,
-			flutterUiGuideDecorations,
-			get isInImplementationFileThatCanHaveTest() { return isInImplementationFileThatCanHaveTest; },
-			get isInTestFileThatHasImplementation() { return isInTestFileThatHasImplementation; },
-			getExperiments,
-			getFolderToRunCommandIn,
-			getProjectSelection,
-			getLogHeader,
-			getOutputChannel,
-			getOutputChannelNames,
-			getToolEnv,
-			handleNewProjects: () => handleNewProjects(logger),
-			hotReloadOnSaveHandler,
-			initialAnalysis: analyzer.onInitialAnalysis,
-			initialDebugProvider,
-			interactiveRefactors: analyzer.refactors,
-			logger,
-			mcpServerProvider,
-			nextAnalysis: () => withTimeout(analyzer.onNextAnalysisComplete, "Next analysis did not complete", 120),
-			packageCommands,
-			packagesTreeProvider: dartPackagesProvider,
-			pubGlobal,
-			safeToolSpawn,
-			sdkUtils,
-			showUserPrompts,
-			testController: vsCodeTestController,
-			testCoordinator,
-			testDiscoverer,
-			testModel,
-			testNameFilterHintTrackerFactory: testNameFilterHint,
-			toolingDaemon: dartToolingDaemon,
-			trackerFactories,
-			webClient,
-			webViewsForTest: {
-				createLegacyPostMessageSidebar: () => new FlutterPostMessageSidebar(devTools, deviceManager, dartCapabilities, logger),
-				createSidebarDevTools: (page) => new SidebarDevTools(page, devTools, dartCapabilities, logger),
-				createWidgetPreviewEmbeddedView: (previewUrls, pageTitle) => new WidgetPreviewEmbeddedView(logger, previewUrls, pageTitle),
-				createWidgetPreviewSidebarView: (previewUrls) => new WidgetPreviewSidebarView(() => { }, previewUrls),
-			},
-			workspaceContext,
-		};
-		// Copy all fields and getters from privateApi into the existing object so that it works
-		// correctly through exports.
-		const exportedApiRecord = exportedApi as unknown as Record<string, unknown>;
-		Object.defineProperties(
-			exportedApiRecord[internalApiSymbol] ??= {},
-			Object.getOwnPropertyDescriptors(privateApi)
-		);
-	}
+	setPrivateApi({
+		addDependencyCommand,
+		addSdkToPathCommands,
+		analyzer,
+		context: extContext,
+		createAddDependencyCommandForTest: (extensionStorageUri) => new AddDependencyCommand(logger, extContext, workspaceContext, dartCapabilities, pubApi, analytics, extensionStorageUri),
+		createFlutterDaemonForTest: workspaceContext.hasAnyFlutterProjects && sdks.flutter
+			? (options?: { isolateLogger?: boolean; portFromLocalExtension?: number }) => {
+				const subscriptions: IAmDisposable[] = [];
+				const daemonLogger = options?.isolateLogger ? new EmittingLogger() : logger;
+				const daemon = new FlutterDaemon(daemonLogger, analytics, workspaceContext as FlutterWorkspaceContext, flutterCapabilities, undefined, options?.portFromLocalExtension);
+				if (options?.isolateLogger)
+					setUpDaemonMessageHandler(daemonLogger, { subscriptions }, daemon);
+				daemon.start();
+				return {
+					daemon,
+					dispose: async () => {
+						disposeAll(subscriptions);
+						if (options?.isolateLogger)
+							daemonLogger.dispose();
+						await daemon.dispose();
+					},
+				};
+			}
+			: undefined,
+		createFlutterProjectWatcher: () => new FlutterProjectWatcher(logger, workspaceContext),
+		createWidgetPreviewManagerForTest: sdks.flutter
+			? (options) => {
+				const flutterSdkPath = sdks.flutter;
+				if (!flutterSdkPath)
+					throw new Error("Flutter SDK is required");
+				const firstFlutterProject = workspaceContext.firstFlutterProject;
+				const firstWorkspaceFolder = vs.workspace.workspaceFolders?.[0];
+				const defaultWorkingDir = firstFlutterProject
+					? getPubWorkspaceFolderOrPackageFolderPath(firstFlutterProject)
+					: (firstWorkspaceFolder ? fsPath(firstWorkspaceFolder.uri) : "");
+				return new FlutterWidgetPreviewManager(
+					logger,
+					flutterSdkPath,
+					options.dtdUri ?? dartToolingDaemon?.dtdUri,
+					options.devtoolsServerUri ?? devTools?.devtoolsUrl,
+					options.tempWorkingDirectory ?? defaultWorkingDir,
+					options.location,
+					options.behavior,
+				);
+			}
+			: undefined,
+		currentAnalysis: () => withTimeout(analyzer.onCurrentAnalysisComplete, "In-progress analysis did not complete", 120),
+		dartCommands,
+		dartTaskProvider,
+		debugAdapterDescriptorFactory,
+		debugCommands,
+		debugProvider,
+		devTools,
+		deviceManager,
+		dynamicDebugProvider,
+		fileTracker: analyzer.fileTracker,
+		flutterCommands,
+		flutterDaemon,
+		flutterUiGuideDecorations,
+		hotReloadOnSaveHandler,
+		initialAnalysis: analyzer.onInitialAnalysis,
+		initialDebugProvider,
+		interactiveRefactors: analyzer.refactors,
+		mcpServerProvider,
+		nextAnalysis: () => withTimeout(analyzer.onNextAnalysisComplete, "Next analysis did not complete", 120),
+		packageCommands,
+		packagesTreeProvider: dartPackagesProvider,
+		pubGlobal,
+		sdkUtils,
+		showUserPrompts,
+		testController: vsCodeTestController,
+		testCoordinator,
+		testDiscoverer,
+		testModel,
+		testNameFilterHintTrackerFactory: testNameFilterHint,
+		toolingDaemon: dartToolingDaemon,
+		trackerFactories,
+		webClient,
+		webViewsForTest: {
+			createLegacyPostMessageSidebar: () => new FlutterPostMessageSidebar(devTools, deviceManager, dartCapabilities, logger),
+			createSidebarDevTools: (page) => new SidebarDevTools(page, devTools, dartCapabilities, logger),
+			createWidgetPreviewEmbeddedView: (previewUrls, pageTitle) => new WidgetPreviewEmbeddedView(logger, previewUrls, pageTitle),
+			createWidgetPreviewSidebarView: (previewUrls) => new WidgetPreviewSidebarView(() => { }, previewUrls),
+		},
+		workspaceContext,
+	});
 
 	return exportedApi;
 }
@@ -1093,7 +1089,7 @@ export async function deactivate(isRestart = false, reason: ExtensionRestartReas
 	const daemon = flutterDaemon;
 	clearSessionState();
 	if (!isRestart)
-		clearSessionPrivateApi();
+		setPrivateApi();
 
 	const loggersToDispose = [...loggers];
 	loggers.length = 0;
@@ -1127,27 +1123,6 @@ export async function deactivate(isRestart = false, reason: ExtensionRestartReas
 	}
 }
 
-const persistentPrivateApiKeys: ReadonlySet<string> = new Set<keyof InternalExtensionApi>([
-	"clearCaches",
-	"commandState",
-	"config",
-	"createHotReloadOnSaveHandler",
-	"dartCapabilities",
-	"debugSessions",
-	"envUtils",
-	"flutterCapabilities",
-	"getExperiments",
-	"getFolderToRunCommandIn",
-	"getLogHeader",
-	"getOutputChannel",
-	"getOutputChannelNames",
-	"getToolEnv",
-	"isInImplementationFileThatCanHaveTest",
-	"isInTestFileThatHasImplementation",
-	"logger",
-	"safeToolSpawn",
-]);
-
 /**
  * Clears session-scoped module state so deactivated or partial-activation instances and `FLUTTER_ROOT`
  * cannot leak across `_dart.reloadExtension` reloads or early missing-SDK exits.
@@ -1160,19 +1135,27 @@ function clearSessionState() {
 }
 
 /**
- * Clears session-scoped properties on `exportedApi[internalApiSymbol]` when deactivating permanently
- * or returning early on missing SDKs, while preserving module-level helpers/singletons (such as
- * `logger`, `getLogHeader`, `getToolEnv`, and `config`).
+ * Updates `exportedApi[internalApiSymbol]` in place during test runs.
+ * Passing `sessionApi` replaces all own properties with `basePrivateApi` plus `sessionApi`.
+ * Omitting `sessionApi` clears session-scoped properties while keeping `basePrivateApi`
+ * (or returns early if the object has not been initialized yet).
  */
-function clearSessionPrivateApi() {
-	const internalApi = exportedApi[internalApiSymbol];
-	if (!internalApi)
+function setPrivateApi(sessionApi?: SessionPrivateApi) {
+	if (!isDartCodeTestRun)
 		return;
 
-	for (const key of Object.keys(internalApi)) {
-		if (!persistentPrivateApiKeys.has(key))
-			Reflect.deleteProperty(internalApi, key);
-	}
+	const exportedApiRecord = exportedApi as unknown as Record<string, unknown>;
+	const existing = exportedApiRecord[internalApiSymbol] as Record<string, unknown> | undefined;
+	if (!existing && !sessionApi)
+		return;
+
+	const internalApi = existing ?? {};
+	exportedApiRecord[internalApiSymbol] = internalApi;
+	for (const key of Object.getOwnPropertyNames(internalApi))
+		Reflect.deleteProperty(internalApi, key);
+	Object.defineProperties(internalApi, Object.getOwnPropertyDescriptors(basePrivateApi));
+	if (sessionApi)
+		Object.defineProperties(internalApi, Object.getOwnPropertyDescriptors(sessionApi));
 }
 
 function setCommandVisiblity(enable: boolean, workspaceContext?: WorkspaceContext) {
