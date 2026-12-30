@@ -294,7 +294,7 @@ export class DevToolsManager implements IAmDisposable {
 	/// When a new Debug session starts, we can reconnect any views that are still open
 	// in the disconnected state.
 	public async reconnectDisconnectedEmbeddedViews(session: DartDebugSessionInformation & { vmServiceUri: string }): Promise<void> {
-		if (!this.devtoolsUrl)
+		if (!this.devtoolsUrl || session.configuration.suppressDevTools)
 			return;
 
 		for (const pageId of Object.keys(devToolsEmbeddedViews)) {

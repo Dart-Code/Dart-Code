@@ -183,9 +183,7 @@ export function startFakeDebugSession(options?: {
 	hasStarted?: boolean;
 	id?: string;
 	name?: string;
-	configuration?: Partial<DebugConfiguration>;
-	suppressHotReload?: boolean;
-	suppressDevTools?: boolean;
+	configuration?: Partial<DebugConfiguration & DartVsCodeLaunchArgs>;
 }): DebugSession & { hotReloadCount: number; hotRestartCount: number } {
 	const debuggerType = options?.debuggerType;
 	const configuration = {
@@ -193,8 +191,6 @@ export function startFakeDebugSession(options?: {
 		name: options?.name ?? "Fake Debug Session",
 		request: "launch",
 		type: "dart",
-		...(options?.suppressHotReload !== undefined ? { suppressHotReload: options.suppressHotReload } : undefined),
-		...(options?.suppressDevTools !== undefined ? { suppressDevTools: options.suppressDevTools } : undefined),
 		...options?.configuration,
 	};
 

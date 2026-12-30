@@ -105,7 +105,7 @@ export class DebugCommands implements IAmDisposable {
 
 		this.disposables.push(vs.debug.onDidChangeBreakpoints((e) => this.handleBreakpointChange(e)));
 		this.disposables.push(vs.debug.onDidStartDebugSession((s) => this.handleDebugSessionStart(s)));
-		this.disposables.push(vs.debug.onDidChangeActiveDebugSession(() => this.updateActiveDebugSessionContexts()));
+		this.disposables.push(vs.debug.onDidChangeActiveDebugSession((s) => this.handleActiveDebugSessionChange(s)));
 		this.disposables.push(vs.debug.onDidReceiveDebugSessionCustomEvent((e) => this.handleDebugSessionCustomEvent(e)));
 		this.disposables.push(vs.debug.onDidTerminateDebugSession((s) => this.handleDebugSessionEnd(s)));
 		this.disposables.push(this.logging.onCaptureLogs((isCapturing) => this.setSendLogsToClient(isCapturing)));
@@ -116,7 +116,7 @@ export class DebugCommands implements IAmDisposable {
 		this.disposables.push(vs.window.onDidChangeActiveTextEditor(() => this.updateRunnableContexts()));
 		// Run for current open editor.
 		this.updateRunnableContexts();
-		this.updateActiveDebugSessionContexts();
+		this.handleActiveDebugSessionChange();
 
 		this.disposables.push(vs.commands.registerCommand("flutter.overridePlatform", () => this.vmServices.overridePlatform()));
 		this.disposables.push(vs.commands.registerCommand("flutter.toggleDebugPainting", () => this.vmServices.toggle(VmServiceExtension.DebugPaint)));
@@ -642,7 +642,7 @@ export class DebugCommands implements IAmDisposable {
 		});
 
 		this.debugOptions.show();
-		this.updateActiveDebugSessionContexts();
+		this.handleActiveDebugSessionChange();
 
 		return session;
 	}
@@ -696,12 +696,12 @@ export class DebugCommands implements IAmDisposable {
 			])
 				void vs.commands.executeCommand("setContext", debugContext, false);
 		}
-		this.updateActiveDebugSessionContexts();
+		this.handleActiveDebugSessionChange(vs.debug.activeDebugSession?.id === s.id ? undefined : vs.debug.activeDebugSession);
 	}
 
 	/** Updates context keys used to hide toolbar/keybinding command entries for suppressed active sessions. */
-	private updateActiveDebugSessionContexts(): void {
-		const configuration = vs.debug.activeDebugSession?.configuration;
+	public handleActiveDebugSessionChange(session: vs.DebugSession | undefined = vs.debug.activeDebugSession): void {
+		const configuration = session?.type === "dart" ? session.configuration : undefined;
 		void vs.commands.executeCommand("setContext", SUPPRESS_HOT_RELOAD_CONTEXT, configuration?.suppressHotReload === true);
 		void vs.commands.executeCommand("setContext", SUPPRESS_DEV_TOOLS_CONTEXT, configuration?.suppressDevTools === true);
 	}

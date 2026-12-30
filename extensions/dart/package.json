@@ -3562,12 +3562,12 @@
 							},
 							"suppressHotReload": {
 								"type": "boolean",
-								"markdownDescription": "Whether to suppress Dart-Code's hot reload and hot restart handling for this session (including hot reload on save) and hide its hot reload toolbar/touch bar buttons, command palette entry, and keybinding while this session is active. This is useful for extension-managed sessions where another extension or parent debug session coordinates hot reload.",
+								"markdownDescription": "Whether to suppress Dart-Code's hot reload and hot restart handling for this session (including hot reload on save) and hide its hot reload toolbar/touch bar buttons, command palette entries, and keybinding while this session is active. This is useful for extension-managed sessions where another extension or parent debug session coordinates hot reload.",
 								"default": false
 							},
 							"suppressDevTools": {
 								"type": "boolean",
-								"markdownDescription": "Whether to hide Dart-Code's DevTools toolbar/touch bar buttons and suppress automatically opening DevTools for this session while it is active. This is useful for extension-managed sessions that manage DevTools themselves.",
+								"markdownDescription": "Whether to hide Dart-Code's DevTools toolbar/touch bar buttons while this session is active and suppress automatically opening DevTools for this session. This is useful for extension-managed sessions that manage DevTools themselves.",
 								"default": false
 							},
 							"noDebug": {
@@ -3632,12 +3632,12 @@
 							},
 							"suppressHotReload": {
 								"type": "boolean",
-								"markdownDescription": "Whether to suppress Dart-Code's hot reload and hot restart handling for this session (including hot reload on save) and hide its hot reload toolbar/touch bar buttons, command palette entry, and keybinding while this session is active. This is useful for extension-managed sessions where another extension or parent debug session coordinates hot reload.",
+								"markdownDescription": "Whether to suppress Dart-Code's hot reload and hot restart handling for this session (including hot reload on save) and hide its hot reload toolbar/touch bar buttons, command palette entries, and keybinding while this session is active. This is useful for extension-managed sessions where another extension or parent debug session coordinates hot reload.",
 								"default": false
 							},
 							"suppressDevTools": {
 								"type": "boolean",
-								"markdownDescription": "Whether to hide Dart-Code's DevTools toolbar/touch bar buttons and suppress automatically opening DevTools for this session while it is active. This is useful for extension-managed sessions that manage DevTools themselves.",
+								"markdownDescription": "Whether to hide Dart-Code's DevTools toolbar/touch bar buttons while this session is active and suppress automatically opening DevTools for this session. This is useful for extension-managed sessions that manage DevTools themselves.",
 								"default": false
 							}
 						}
