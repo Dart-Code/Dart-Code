@@ -19,6 +19,7 @@ import { TestSessionCoordinator } from "../test/coordinator";
 import { CoverageParser } from "../test/coverage";
 import { TestModel, TreeNode } from "../test/test_model";
 import { PromiseCompleter } from "../utils";
+import { TestFileMappings } from "../utils/test_file_mappings";
 import { FlutterDeviceManager } from "./device_manager";
 import { SettingsEditorItem } from "./input";
 import { InteractiveRefactors } from "./interactive_refactors";
@@ -157,6 +158,7 @@ export interface InternalExtensionApi {
 		customDartDapPath: string | undefined;
 		customFlutterDapPath: string | undefined;
 		daemonPort: number | undefined;
+		devToolsLocation: { default: "beside" | "active" | "external" | "sidebar" } & Record<string, "beside" | "active" | "external" | "sidebar" | undefined>;
 		dynamicTestTracking: boolean;
 		enablePub: boolean;
 		env: object;
@@ -169,6 +171,8 @@ export interface InternalExtensionApi {
 		for(uri?: Uri): {
 			analysisExcludedFolders: string[];
 			hotReloadPatterns: string[];
+			runPubGetOnPubspecChanges: "always" | "prompt" | "never";
+			testFileMappings: TestFileMappings;
 		};
 		hasExplicitShowTodosSetting: boolean;
 		hotReloadOnSave: "never" | "manual" | "manualIfDirty" | "all" | "allIfDirty";
@@ -177,6 +181,9 @@ export interface InternalExtensionApi {
 		runPubGetOnNestedProjects: "none" | "both" | "above" | "below";
 		sdkPath: string | undefined;
 		sdkPaths: string[];
+		workspaceFlutterSdkPath: string | undefined;
+		workspaceGetDartSdkCommand: GetSDKCommandConfig | undefined;
+		workspaceGetFlutterSdkCommand: GetSDKCommandConfig | undefined;
 		workspaceSdkPath: string | undefined;
 	};
 	context: Context;
