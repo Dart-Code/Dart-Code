@@ -51,7 +51,7 @@ Line 25`,
 		defer("dispose log listener", () => sub.dispose());
 
 		const toLocaleTimeStringSpy = sb.spy(Date.prototype, "toLocaleTimeString");
-		const clock = sb.useFakeTimers({ now: new Date(2026, 0, 1, 12, 34, 56).getTime(), shouldClearNativeTimers: true });
+		const clock = sb.useFakeTimers({ now: new Date(2026, 0, 1, 12, 34, 56).getTime(), toFake: ["Date"] });
 		defer("Restore fake timers", () => clock.restore());
 		const expectedTimestamp = new Date(2026, 0, 1, 12, 34, 56).toLocaleTimeString();
 		toLocaleTimeStringSpy.resetHistory();
