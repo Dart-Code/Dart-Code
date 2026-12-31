@@ -194,37 +194,36 @@ export class DebugConfigProvider implements DebugConfigurationProvider {
 		let deviceToLaunchOn = shouldPrepareDevice ? await this.prepareLaunchDevice(debugConfig) : undefined;
 		if (deviceToLaunchOn === "UNABLE_TO_LAUNCH")
 			return undefined;
-		if (requiresDevice) {
-			if (this.deviceManager && this.daemon && deviceToLaunchOn?.id !== "flutter-tester") {
-				let supportedPlatforms = this.daemon.capabilities.providesPlatformTypes && projectRoot
+		if (requiresDevice && this.deviceManager && this.daemon && deviceToLaunchOn?.id !== "flutter-tester") {
+			let supportedPlatforms = this.daemon.capabilities.providesPlatformTypes && projectRoot
+				? (await this.deviceManager.tryGetSupportedPlatformTypes(projectRoot))
+				: undefined;
+
+			if (!suppressPrompts) {
+				// If the current device is not valid, prompt the user.
+				if (!this.deviceManager.isSupported(supportedPlatforms, deviceToLaunchOn))
+					deviceToLaunchOn = await this.deviceManager.showDevicePicker(supportedPlatforms, projectRoot);
+
+				// Refresh the supported platforms, as we may have enabled new platforms during
+				// the call to showDevicePicker.
+				supportedPlatforms = this.daemon.capabilities.providesPlatformTypes && projectRoot
 					? (await this.deviceManager.tryGetSupportedPlatformTypes(projectRoot))
 					: undefined;
+			}
 
-				if (!suppressPrompts) {
-					// If the current device is not valid, prompt the user.
-					if (!this.deviceManager.isSupported(supportedPlatforms, deviceToLaunchOn))
-						deviceToLaunchOn = await this.deviceManager.showDevicePicker(supportedPlatforms, projectRoot);
-
-					// Refresh the supported platforms, as the we may have enabled new platforms during
-					// the call to showDevicePicker.
-					supportedPlatforms = this.daemon.capabilities.providesPlatformTypes && projectRoot
-						? (await this.deviceManager.tryGetSupportedPlatformTypes(projectRoot))
-						: undefined;
-				}
-
-				// If we still don't have a valid device, show an error.
-				if (!this.deviceManager.isSupported(supportedPlatforms, deviceToLaunchOn)) {
-					if (!suppressPrompts) {
-						if (deviceToLaunchOn) {
-							logger.warn(`Unable to launch because ${deviceToLaunchOn.id} is not valid for this project (${deviceToLaunchOn.platformType} is not allowed according to [${supportedPlatforms?.join(", ")}])`);
-							void window.showInformationMessage("Cannot launch without a valid device for this project");
-						} else {
-							logger.warn("Unable to launch due to no active device");
-							void window.showInformationMessage("Cannot launch without an active device");
-						}
-					}
+			// If we still don't have a valid device, show an error.
+			if (!this.deviceManager.isSupported(supportedPlatforms, deviceToLaunchOn)) {
+				if (suppressPrompts)
 					return undefined; // undefined means silent (don't open launch.json).
+
+				if (deviceToLaunchOn) {
+					logger.warn(`Unable to launch because ${deviceToLaunchOn.id} is not valid for this project (${deviceToLaunchOn.platformType} is not allowed according to [${supportedPlatforms?.join(", ")}])`);
+					void window.showInformationMessage("Cannot launch without a valid device for this project");
+				} else {
+					logger.warn("Unable to launch due to no active device");
+					void window.showInformationMessage("Cannot launch without an active device");
 				}
+				return undefined; // undefined means silent (don't open launch.json).
 			}
 		}
 
@@ -968,92 +967,45 @@ export class DynamicDebugConfigProvider implements DebugConfigurationProvider {
 	constructor(private readonly logger: Logger, private readonly deviceManager: FlutterDeviceManager | undefined) { }
 
 	public async provideDebugConfigurations(folder: WorkspaceFolder | undefined, _token?: CancellationToken): Promise<DebugConfiguration[]> {
-		const results: DebugConfiguration[] = [];
+		if (!folder)
+			return [];
 
-		const rootFolder = folder ? fsPath(folder.uri) : undefined;
-		const projectFolders = folder
-			? await getAllProjectFolders(this.logger, getExcludedFolders, { requirePubspec: true, searchDepth: config.projectSearchDepth, workspaceFolders: [folder] })
-			: [];
+		const results: DebugConfiguration[] = [];
+		const rootFolder = fsPath(folder.uri);
+		const projectFolders = await getAllProjectFolders(this.logger, getExcludedFolders, { requirePubspec: true, searchDepth: config.projectSearchDepth, workspaceFolders: [folder] });
 		for (const projectFolder of projectFolders) {
 			const isFlutter = isFlutterProjectFolder(projectFolder);
 			const name = path.basename(projectFolder);
-			// Compute cwd, using undefined instead of empty if rootFolder === projectFolder
-			const cwd = rootFolder ? path.relative(rootFolder, projectFolder) || undefined : undefined;
-			const exists = (p: string) => projectFolder && fs.existsSync(path.join(projectFolder, p));
+			// Compute cwd, using undefined instead of empty if rootFolder === projectFolder.
+			const cwd = path.relative(rootFolder, projectFolder) || undefined;
+			const exists = (p: string) => fs.existsSync(path.join(projectFolder, p));
+			const addConfig = (label: string, program: string, extra?: Partial<DebugConfiguration>) => {
+				results.push({
+					name: `${name} (${label})`,
+					program,
+					cwd,
+					request: "launch",
+					type: "dart",
+					...extra,
+				});
+			};
 
 			if (isFlutter && exists("lib/main.dart") && this.deviceManager) {
-				results.push({
-					name: `${name} (Flutter)`,
-					program: "lib/main.dart",
-					cwd,
-					request: "launch",
-					type: "dart",
-				});
+				addConfig("Flutter", "lib/main.dart");
 				const devices = await this.deviceManager.getValidDevicesForProject(projectFolder);
-				for (const device of devices) {
-					const deviceLabel = this.deviceManager?.labelForDevice(device);
-					results.push({
-						name: `${name} (Flutter ${deviceLabel})`,
-						program: "lib/main.dart",
-						cwd,
-						deviceId: device.id,
-						request: "launch",
-						type: "dart",
-					});
-				}
-				results.push({
-					name: `${name} (Flutter profile mode)`,
-					program: "lib/main.dart",
-					cwd,
-					request: "launch",
-					type: "dart",
-					flutterMode: "profile",
-				});
-				results.push({
-					name: `${name} (Flutter release mode)`,
-					program: "lib/main.dart",
-					cwd,
-					request: "launch",
-					type: "dart",
-					flutterMode: "release",
-				});
+				for (const device of devices)
+					addConfig(`Flutter ${this.deviceManager.labelForDevice(device)}`, "lib/main.dart", { deviceId: device.id });
+				addConfig("Flutter profile mode", "lib/main.dart", { flutterMode: "profile" });
+				addConfig("Flutter release mode", "lib/main.dart", { flutterMode: "release" });
 			}
-			if (!isFlutter && exists("web")) {
-				results.push({
-					name: `${name} (Dart Web)`,
-					program: "web",
-					cwd,
-					request: "launch",
-					type: "dart",
-				});
-			}
-			if (exists("bin/main.dart")) {
-				results.push({
-					name: `${name} (Dart)`,
-					program: "bin/main.dart",
-					cwd,
-					request: "launch",
-					type: "dart",
-				});
-			}
-			if (exists("test")) {
-				results.push({
-					name: `${name} (${isFlutter ? "Flutter" : "Dart"} Tests)`,
-					program: "test",
-					cwd,
-					request: "launch",
-					type: "dart",
-				});
-			}
-			if (isFlutter && exists("integration_test")) {
-				results.push({
-					name: `${name} (${isFlutter ? "Flutter" : "Dart"} Integration Tests)`,
-					program: "integration_test",
-					cwd,
-					request: "launch",
-					type: "dart",
-				});
-			}
+			if (!isFlutter && exists("web"))
+				addConfig("Dart Web", "web");
+			if (exists("bin/main.dart"))
+				addConfig("Dart", "bin/main.dart");
+			if (exists("test"))
+				addConfig(`${isFlutter ? "Flutter" : "Dart"} Tests`, "test");
+			if (isFlutter && exists("integration_test"))
+				addConfig("Flutter Integration Tests", "integration_test");
 		}
 		return results;
 	}
