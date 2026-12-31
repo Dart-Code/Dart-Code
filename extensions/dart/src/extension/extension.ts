@@ -835,6 +835,7 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 			dynamicDebugProvider,
 			ensureFlutterInitialized: (flutterScript: string) => ensureFlutterInitialized(logger, flutterScript),
 			envUtils,
+			extensionApiModel,
 			fileTracker: analyzer.fileTracker,
 			flutterCapabilities,
 			flutterCommands,
