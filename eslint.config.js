@@ -26,6 +26,8 @@ const restrictedDebugImportPatterns = [
 	},
 ];
 
+const disallowedFakeTimerMethods = new Set(["nextTick", "setImmediate", "clearImmediate", "queueMicrotask"]);
+
 export default defineConfig([
 	eslint.configs.recommended,
 	tseslint.configs.recommendedTypeChecked, // TODO(dantup): Consider strict.
@@ -73,11 +75,36 @@ export default defineConfig([
 							},
 						}),
 					},
+					// Requires an explicit non-empty `toFake` array on `useFakeTimers(...)` and disallows faking
+					// microtask/immediate APIs (`nextTick`, `setImmediate`, `clearImmediate`, `queueMicrotask`),
+					// which can wedge async Node streams like `captureLogs()`.
+					"require-fake-timers-to-fake": {
+						create: (ctx) => ({
+							'CallExpression[callee.type="MemberExpression"][callee.property.name="useFakeTimers"]': (node) => {
+								const arg = node.arguments[0];
+								const toFakeProp = arg?.type === "ObjectExpression"
+									? arg.properties.find((p) => p.type === "Property" && !p.computed && p.key.type === "Identifier" && p.key.name === "toFake")
+									: undefined;
+								if (toFakeProp?.value.type !== "ArrayExpression" || toFakeProp.value.elements.length === 0) {
+									ctx.report({ node, message: 'Pass an explicit non-empty `toFake` array (e.g. `toFake: ["setTimeout", "clearTimeout"]` or `["Date"]`) to `useFakeTimers()`.' });
+									return;
+								}
+								for (const el of toFakeProp.value.elements) {
+									if (el?.type !== "Literal" || typeof el.value !== "string") {
+										ctx.report({ node: el ?? toFakeProp.value, message: "Use string literals in `useFakeTimers({ toFake: [...] })`." });
+									} else if (disallowedFakeTimerMethods.has(el.value)) {
+										ctx.report({ node: el, message: `Do not fake "${el.value}" in useFakeTimers(); faking it breaks async Node streams such as captureLogs().` });
+									}
+								}
+							},
+						}),
+					},
 				},
 			},
 		},
 		rules: {
 			"dart-code/no-extension-context-state": "error",
+			"dart-code/require-fake-timers-to-fake": "error",
 			"no-restricted-properties": [
 				"error",
 				{
