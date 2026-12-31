@@ -4,7 +4,6 @@ import * as sinon from "sinon";
 import * as vs from "vscode";
 import { executableNames } from "../../shared/constants";
 import { fsPath, getRandomInt, isWithinPath } from "../../shared/utils/fs";
-import { waitFor } from "../../shared/utils/promises";
 import { activate, closeAllOpenFiles, createTempTestFile, defer, delay, flutterHelloWorldExampleFolder, flutterHelloWorldFolder, flutterHelloWorldMainFile, helloWorldFolder, openFile, privateApi, sb, setConfigForTest, setTestContent, waitForResult } from "../helpers";
 
 type GenerateLocalizationsOnSaveSetting = "never" | "manual" | "manualIfDirty" | "all" | "allIfDirty";
@@ -23,7 +22,7 @@ describe("generate localizations on save", () => {
 		await setTestContent('{"hello": "Hello"}\n');
 		await editor.document.save();
 
-		await waitFor(() => genL10nCommand.calledOnce);
+		await waitForResult(() => genL10nCommand.calledOnce);
 		assert.equal(genL10nCommand.firstCall.args.length, 2);
 		assert.equal(genL10nCommand.firstCall.args[0], "flutter.task.genl10n");
 		const genL10nUri = genL10nCommand.firstCall.args[1] as vs.Uri;
