@@ -85,6 +85,7 @@ describe("debug commands", () => {
 
 		// Automatic DevTools still triggers for a normal (unsuppressed) session.
 		executeCommand.resetHistory();
+		spawnDevTools.resetHistory();
 		const normal = startFakeDebugSession({ configuration: { openDevTools: "performance" }, debuggerType: DebuggerType.Dart, id: "normal-devtools" });
 		privateApi.debugCommands.handleDebugSessionCustomEvent({
 			body: { vmServiceUri: "ws://127.0.0.1:8124/ws" },
@@ -95,6 +96,7 @@ describe("debug commands", () => {
 			executeCommand.getCalls().some((call) => call.args[0] === "dart.openDevTools" && (call.args[1] as { debugSessionId?: string } | undefined)?.debugSessionId === normal.id),
 			true,
 		);
+		await waitForResult(() => spawnDevTools.calledOnce);
 	});
 
 	it("updates suppression context keys for the active debug session", () => {

@@ -116,7 +116,7 @@ export class DebugCommands implements IAmDisposable {
 		this.disposables.push(vs.window.onDidChangeActiveTextEditor(() => this.updateRunnableContexts()));
 		// Run for current open editor.
 		this.updateRunnableContexts();
-		this.handleActiveDebugSessionChange();
+		this.handleActiveDebugSessionChange(vs.debug.activeDebugSession);
 
 		this.disposables.push(vs.commands.registerCommand("flutter.overridePlatform", () => this.vmServices.overridePlatform()));
 		this.disposables.push(vs.commands.registerCommand("flutter.toggleDebugPainting", () => this.vmServices.toggle(VmServiceExtension.DebugPaint)));
@@ -642,7 +642,7 @@ export class DebugCommands implements IAmDisposable {
 		});
 
 		this.debugOptions.show();
-		this.handleActiveDebugSessionChange();
+		this.handleActiveDebugSessionChange(vs.debug.activeDebugSession);
 
 		return session;
 	}
@@ -700,7 +700,7 @@ export class DebugCommands implements IAmDisposable {
 	}
 
 	/** Updates context keys used to hide toolbar/keybinding command entries for suppressed active sessions. */
-	public handleActiveDebugSessionChange(session: vs.DebugSession | undefined = vs.debug.activeDebugSession): void {
+	public handleActiveDebugSessionChange(session: vs.DebugSession | undefined): void {
 		const configuration = session?.type === "dart" ? session.configuration : undefined;
 		void vs.commands.executeCommand("setContext", SUPPRESS_HOT_RELOAD_CONTEXT, configuration?.suppressHotReload === true);
 		void vs.commands.executeCommand("setContext", SUPPRESS_DEV_TOOLS_CONTEXT, configuration?.suppressDevTools === true);
