@@ -4,6 +4,7 @@ import * as path from "path";
 import * as sinon from "sinon";
 import * as vs from "vscode";
 import { cpuProfilerPage, performancePage, widgetInspectorPage } from "../../../shared/constants";
+import { DartVsCodeLaunchArgs } from "../../../shared/debugging/interfaces";
 import { DartWorkspaceContext, DevToolsPage } from "../../../shared/interfaces";
 import { DartDebugSessionInformation } from "../../../shared/vscode/interfaces";
 import { startFakeDebugSession } from "../../debug_helpers";
@@ -20,8 +21,8 @@ describe("DevTools", () => {
 		);
 	}
 
-	function startSessionWithVmService(id = "fake-session-1", vmServiceUri = "ws://fake-host:123/ws"): DartDebugSessionInformation & { vmServiceUri: string } {
-		const debugSession = startFakeDebugSession({ id });
+	function startSessionWithVmService(id = "fake-session-1", vmServiceUri = "ws://fake-host:123/ws", configuration?: Partial<vs.DebugConfiguration & DartVsCodeLaunchArgs>): DartDebugSessionInformation & { vmServiceUri: string } {
+		const debugSession = startFakeDebugSession({ configuration, id });
 		privateApi.debugCommands.handleDebugSessionCustomEvent({
 			body: { vmServiceUri },
 			event: "dart.debuggerUris",
@@ -372,6 +373,25 @@ describe("DevTools", () => {
 			assert.equal(memoryPanel.session, newSession);
 
 			privateApi.devTools.handleDebugSessionEnd(newSession.session);
+		});
+
+		it("does not reconnect disconnected embedded views to a session with suppressDevTools", async () => {
+			const session1 = startSessionWithVmService("session-disconnect", "ws://fake-host:111/ws");
+			await privateApi.devTools.spawn(session1, { pageId: "memory", location: "beside" }, false);
+
+			const memoryPanel = privateApi.devTools.devToolsEmbeddedViews.memory?.[0];
+			assert.ok(memoryPanel);
+			const inspectorPanel = privateApi.devTools.devToolsEmbeddedViews.inspector?.[0];
+			assert.ok(inspectorPanel);
+
+			session1.hasEnded = true;
+			inspectorPanel.session = undefined;
+
+			const suppressedSession = startSessionWithVmService("session-suppressed", "ws://fake-host:444/ws", { suppressDevTools: true });
+			await privateApi.devTools.reconnectDisconnectedEmbeddedViews(suppressedSession);
+
+			assert.equal(memoryPanel.session, session1);
+			assert.equal(inspectorPanel.session, undefined);
 		});
 
 		it("returns early from reconnectDisconnectedEmbeddedViews and reloadEmbeddedViews when devtoolsUrl is undefined", async () => {

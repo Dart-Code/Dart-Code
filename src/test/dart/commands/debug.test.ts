@@ -5,7 +5,8 @@ import * as path from "path";
 import * as sinon from "sinon";
 import * as vs from "vscode";
 import { debugLaunchProgressId, debugTerminatingProgressId, doNotAskAgainAction, doNotShowAgainAction, moreInfoAction, widgetInspectorPage } from "../../../shared/constants";
-import { DebugOption, DebuggerType, debugOptionNames, LogCategory, LogSeverity } from "../../../shared/enums";
+import { SUPPRESS_DEV_TOOLS_CONTEXT, SUPPRESS_HOT_RELOAD_CONTEXT } from "../../../shared/constants.contexts";
+import { DebugOption, DebuggerType, debugOptionNames, LogCategory, LogSeverity, VmServiceExtension } from "../../../shared/enums";
 import { DartToolingDaemon } from "../../../shared/services/tooling_daemon";
 import { VmServiceInfo } from "../../../shared/services/tooling_daemon_services";
 import { PromiseCompleter } from "../../../shared/utils";
@@ -41,6 +42,140 @@ describe("debug commands", () => {
 
 		assert.ok(saveAll.calledOnce);
 		assert.equal(session.hotReloadCount, 1);
+	});
+
+	it("skips hot reload and hot restart only for sessions with suppressHotReload", async () => {
+		const suppressed = startFakeDebugSession({ configuration: { suppressHotReload: true }, debuggerType: DebuggerType.Dart, id: "suppress-hot-reload" });
+		const normal = startFakeDebugSession({ debuggerType: DebuggerType.Dart, id: "normal-hot-reload" });
+
+		await vs.commands.executeCommand("dart.hotReload");
+		assert.equal(suppressed.hotReloadCount, 0);
+		assert.equal(normal.hotReloadCount, 1);
+
+		const suppressedRestart = startFakeDebugSession({ configuration: { suppressHotReload: true }, debuggerType: DebuggerType.Flutter, id: "suppress-hot-restart" });
+		const normalRestart = startFakeDebugSession({ debuggerType: DebuggerType.Flutter, id: "normal-hot-restart" });
+
+		await vs.commands.executeCommand("flutter.hotRestart");
+		assert.equal(suppressedRestart.hotRestartCount, 0);
+		assert.equal(normalRestart.hotRestartCount, 1);
+	});
+
+	it("does not fire onWillHotRestart when all active sessions have suppressHotReload", async () => {
+		const suppressedRestart = startFakeDebugSession({ configuration: { suppressHotReload: true }, debuggerType: DebuggerType.Flutter, id: "only-suppress-hot-restart" });
+
+		privateApi.debugCommands.handleDebugSessionCustomEvent({
+			body: { extensionRPC: VmServiceExtension.DebugPaint, isolateId: "isolate-1" },
+			event: "dart.serviceExtensionAdded",
+			session: suppressedRestart,
+		});
+		assert.equal(privateApi.debugCommands.vmServices.serviceExtensionIsLoaded(VmServiceExtension.DebugPaint), true);
+
+		await vs.commands.executeCommand("flutter.hotRestart");
+		assert.equal(suppressedRestart.hotRestartCount, 0);
+		assert.equal(privateApi.debugCommands.vmServices.serviceExtensionIsLoaded(VmServiceExtension.DebugPaint), true);
+	});
+
+	it("skips automatic DevTools for sessions with suppressDevTools", async () => {
+		const suppressed = startFakeDebugSession({ configuration: { openDevTools: "performance", suppressDevTools: true }, debuggerType: DebuggerType.Dart, id: "suppress-devtools" });
+		const spawnDevTools = sb.stub(privateApi.devTools, "spawn").resolves({ url: "http://127.0.0.1:9100", dispose: () => undefined });
+		const executeCommand = sb.spy(vs.commands, "executeCommand");
+
+		privateApi.debugCommands.handleDebugSessionCustomEvent({
+			body: { vmServiceUri: "ws://127.0.0.1:8123/ws" },
+			event: "dart.debuggerUris",
+			session: suppressed,
+		});
+
+		assert.equal(executeCommand.getCalls().some((call) => call.args[0] === "dart.openDevTools"), false);
+		assert.equal(spawnDevTools.notCalled, true);
+
+		// Starting DevTools automatically via the command is also skipped for this session.
+		await vs.commands.executeCommand("dart.openDevTools", { debugSessionId: suppressed.id, triggeredAutomatically: true, pageId: "performance" });
+		assert.equal(spawnDevTools.notCalled, true);
+
+		// Manual DevTools opening still works for a suppressed session.
+		await vs.commands.executeCommand("dart.openDevTools", { debugSessionId: suppressed.id, pageId: "performance" });
+		assert.equal(spawnDevTools.calledOnce, true);
+
+		// Automatic DevTools still triggers for a normal (unsuppressed) session.
+		executeCommand.resetHistory();
+		spawnDevTools.resetHistory();
+		const normal = startFakeDebugSession({ configuration: { openDevTools: "performance" }, debuggerType: DebuggerType.Dart, id: "normal-devtools" });
+		privateApi.debugCommands.handleDebugSessionCustomEvent({
+			body: { vmServiceUri: "ws://127.0.0.1:8124/ws" },
+			event: "dart.debuggerUris",
+			session: normal,
+		});
+		assert.equal(
+			executeCommand.getCalls().some((call) => call.args[0] === "dart.openDevTools" && (call.args[1] as { debugSessionId?: string } | undefined)?.debugSessionId === normal.id),
+			true,
+		);
+		await waitForResult(() => spawnDevTools.calledOnce);
+	});
+
+	it("updates suppression context keys for the active debug session", () => {
+		const suppressHotReloadOnly = startFakeDebugSession({ configuration: { suppressHotReload: true }, debuggerType: DebuggerType.Dart, id: "active-suppress-hot-reload" });
+		const suppressDevToolsOnly = startFakeDebugSession({ configuration: { suppressDevTools: true }, debuggerType: DebuggerType.Dart, id: "active-suppress-devtools" });
+		const normal = startFakeDebugSession({ debuggerType: DebuggerType.Dart, id: "active-normal" });
+		const nonDartSession = {
+			configuration: { name: "Jaspr", request: "launch", suppressDevTools: true, suppressHotReload: true, type: "jaspr" },
+			id: "active-non-dart",
+			name: "Jaspr",
+			type: "jaspr",
+			workspaceFolder: undefined,
+			customRequest: () => Promise.resolve(undefined),
+			getDebugProtocolBreakpoint: () => Promise.resolve(undefined),
+		} as vs.DebugSession;
+		const executeCommand = sb.spy(vs.commands, "executeCommand");
+
+		function latestContext(contextKey: string): unknown {
+			return executeCommand.getCalls()
+				.filter((call) => call.args[0] === "setContext" && call.args[1] === contextKey)
+				.map((call): unknown => call.args[2])
+				.at(-1);
+		}
+
+		// Only suppressHotReload set.
+		executeCommand.resetHistory();
+		privateApi.debugCommands.handleActiveDebugSessionChange(suppressHotReloadOnly);
+		assert.equal(latestContext(SUPPRESS_HOT_RELOAD_CONTEXT), true);
+		assert.equal(latestContext(SUPPRESS_DEV_TOOLS_CONTEXT), false);
+
+		// Only suppressDevTools set.
+		executeCommand.resetHistory();
+		privateApi.debugCommands.handleActiveDebugSessionChange(suppressDevToolsOnly);
+		assert.equal(latestContext(SUPPRESS_HOT_RELOAD_CONTEXT), false);
+		assert.equal(latestContext(SUPPRESS_DEV_TOOLS_CONTEXT), true);
+
+		// Normal Dart session.
+		executeCommand.resetHistory();
+		privateApi.debugCommands.handleActiveDebugSessionChange(normal);
+		assert.equal(latestContext(SUPPRESS_HOT_RELOAD_CONTEXT), false);
+		assert.equal(latestContext(SUPPRESS_DEV_TOOLS_CONTEXT), false);
+
+		// Non-Dart session with both flags set should not toggle Dart-Code contexts.
+		executeCommand.resetHistory();
+		privateApi.debugCommands.handleActiveDebugSessionChange(nonDartSession);
+		assert.equal(latestContext(SUPPRESS_HOT_RELOAD_CONTEXT), false);
+		assert.equal(latestContext(SUPPRESS_DEV_TOOLS_CONTEXT), false);
+
+		// No active session.
+		executeCommand.resetHistory();
+		privateApi.debugCommands.handleActiveDebugSessionChange(undefined);
+		assert.equal(latestContext(SUPPRESS_HOT_RELOAD_CONTEXT), false);
+		assert.equal(latestContext(SUPPRESS_DEV_TOOLS_CONTEXT), false);
+
+		// Ending an active suppressed session while vs.debug.activeDebugSession still points to it resets contexts.
+		const suppressedBoth = startFakeDebugSession({ configuration: { suppressDevTools: true, suppressHotReload: true }, debuggerType: DebuggerType.Dart, id: "active-suppress-both" });
+		sb.stub(vs.debug, "activeDebugSession").value(suppressedBoth);
+		privateApi.debugCommands.handleActiveDebugSessionChange(suppressedBoth);
+		assert.equal(latestContext(SUPPRESS_HOT_RELOAD_CONTEXT), true);
+		assert.equal(latestContext(SUPPRESS_DEV_TOOLS_CONTEXT), true);
+
+		executeCommand.resetHistory();
+		privateApi.debugCommands.handleDebugSessionEnd(suppressedBoth);
+		assert.equal(latestContext(SUPPRESS_HOT_RELOAD_CONTEXT), false);
+		assert.equal(latestContext(SUPPRESS_DEV_TOOLS_CONTEXT), false);
 	});
 
 	it("dart.rerunLastDebugSession reruns the pre-setup snapshot of the most recently cached debug configuration without sharing mutable state", async () => {

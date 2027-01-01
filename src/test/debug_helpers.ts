@@ -190,16 +190,19 @@ export function startFakeDebugSession(options?: {
 	hasStarted?: boolean;
 	id?: string;
 	name?: string;
-}): DebugSession & { hotReloadCount: number } {
+	configuration?: Partial<DebugConfiguration & DartVsCodeLaunchArgs>;
+}): DebugSession & { hotReloadCount: number; hotRestartCount: number } {
 	const debuggerType = options?.debuggerType;
 	const configuration = {
 		debuggerType,
 		name: options?.name ?? "Fake Debug Session",
 		request: "launch",
 		type: "dart",
+		...options?.configuration,
 	};
 
 	let hotReloadCount = 0;
+	let hotRestartCount = 0;
 	const session = {
 		configuration,
 		id: options?.id ?? `fake-${debuggerType ?? "session"}`,
@@ -211,9 +214,12 @@ export function startFakeDebugSession(options?: {
 		async customRequest(command: string) {
 			if (command === "hotReload")
 				hotReloadCount++;
+			else if (command === "hotRestart")
+				hotRestartCount++;
 		},
 		get hotReloadCount() { return hotReloadCount; },
-	} as DebugSession & { hotReloadCount: number };
+		get hotRestartCount() { return hotRestartCount; },
+	} as DebugSession & { hotReloadCount: number; hotRestartCount: number };
 
 	const dartSession = privateApi.debugCommands.handleDebugSessionStart(session);
 	if (options?.hasStarted && dartSession)

@@ -102,6 +102,7 @@ export interface DebugCommandHandler {
 		getCurrentServiceExtensionValue(session: unknown, id: VmServiceExtension): Promise<unknown>;
 		sendExtensionValue(session: unknown, id: VmServiceExtension, value: unknown): Promise<void>;
 	};
+	handleActiveDebugSessionChange(session: DebugSession | undefined): void;
 	handleDebugSessionStart(session: DebugSession): DartDebugSessionInformation | undefined;
 	handleDebugSessionEnd(session: DebugSession): void;
 	handleDebugSessionCustomEvent(e: DebugSessionCustomEvent): void;

@@ -728,7 +728,7 @@
 		"keybindings": [
 			{
 				"command": "dart.hotReload",
-				"when": "inDebugMode && debugType == dart && dart-code:service.reloadSources || inDebugMode && debugType == dart && dart-code:isInDartDebugSession",
+				"when": "inDebugMode && debugType == dart && dart-code:service.reloadSources && !dart-code:suppressHotReload || inDebugMode && debugType == dart && dart-code:isInDartDebugSession && !dart-code:suppressHotReload",
 				"key": "ctrl+f5"
 			},
 			{
@@ -1094,11 +1094,11 @@
 				},
 				{
 					"command": "flutter.hotRestart",
-					"when": "dart-code:anyFlutterProjectLoaded && inDebugMode && debugType == dart"
+					"when": "dart-code:anyFlutterProjectLoaded && inDebugMode && debugType == dart && !dart-code:suppressHotReload"
 				},
 				{
 					"command": "flutter.hotReload",
-					"when": "dart-code:anyFlutterProjectLoaded && inDebugMode && debugType == dart && dart-code:service.reloadSources"
+					"when": "dart-code:anyFlutterProjectLoaded && inDebugMode && debugType == dart && dart-code:service.reloadSources && !dart-code:suppressHotReload"
 				},
 				{
 					"command": "_dart.hotReload.touchBar",
@@ -1106,7 +1106,7 @@
 				},
 				{
 					"command": "dart.hotReload",
-					"when": "inDebugMode && debugType == dart && dart-code:service.reloadSources || inDebugMode && debugType == dart && dart-code:isInDartDebugSession"
+					"when": "inDebugMode && debugType == dart && dart-code:service.reloadSources && !dart-code:suppressHotReload || inDebugMode && debugType == dart && dart-code:isInDartDebugSession && !dart-code:suppressHotReload"
 				},
 				{
 					"command": "_dart.hotReload.withSave",
@@ -1233,22 +1233,22 @@
 				{
 					"command": "_dart.hotReload.withSave",
 					"group": "navigation@59",
-					"when": "inDebugMode && debugType == dart && dart-code:service.reloadSources || inDebugMode && debugType == dart && dart-code:isInDartDebugSession"
+					"when": "inDebugMode && debugType == dart && dart-code:service.reloadSources && !dart-code:suppressHotReload || inDebugMode && debugType == dart && dart-code:isInDartDebugSession && !dart-code:suppressHotReload"
 				},
 				{
 					"command": "dart.openDevToolsInspector",
 					"group": "navigation@90",
-					"when": "dart-code:anyFlutterProjectLoaded && inDebugMode && debugType == dart && dart-code:isInFlutterDebugModeDebugSession && config.dart.showDevToolsDebugToolBarButtons"
+					"when": "dart-code:anyFlutterProjectLoaded && inDebugMode && debugType == dart && dart-code:isInFlutterDebugModeDebugSession && config.dart.showDevToolsDebugToolBarButtons && !dart-code:suppressDevTools"
 				},
 				{
 					"command": "dart.openDevToolsPerformance",
 					"group": "navigation@90",
-					"when": "dart-code:anyFlutterProjectLoaded && inDebugMode && debugType == dart && dart-code:isInFlutterProfileModeDebugSession && config.dart.showDevToolsDebugToolBarButtons"
+					"when": "dart-code:anyFlutterProjectLoaded && inDebugMode && debugType == dart && dart-code:isInFlutterProfileModeDebugSession && config.dart.showDevToolsDebugToolBarButtons && !dart-code:suppressDevTools"
 				},
 				{
 					"command": "dart.openDevToolsCpuProfiler",
 					"group": "navigation@90",
-					"when": "!dart-code:anyFlutterProjectLoaded && inDebugMode && debugType == dart && config.dart.showDevToolsDebugToolBarButtons"
+					"when": "!dart-code:anyFlutterProjectLoaded && inDebugMode && debugType == dart && config.dart.showDevToolsDebugToolBarButtons && !dart-code:suppressDevTools"
 				}
 			],
 			"debug/variables/context": [
@@ -1266,12 +1266,12 @@
 			"touchBar": [
 				{
 					"command": "_dart.hotReload.touchBar",
-					"when": "inDebugMode && debugType == dart && dart-code:service.reloadSources || inDebugMode && debugType == dart && dart-code:isInDartDebugSession",
+					"when": "inDebugMode && debugType == dart && dart-code:service.reloadSources && !dart-code:suppressHotReload || inDebugMode && debugType == dart && dart-code:isInDartDebugSession && !dart-code:suppressHotReload",
 					"group": "9_debug@5"
 				},
 				{
 					"command": "_dart.openDevTools.touchBar",
-					"when": "inDebugMode && debugType == dart",
+					"when": "inDebugMode && debugType == dart && !dart-code:suppressDevTools",
 					"group": "92_debug_tools"
 				},
 				{
@@ -3560,6 +3560,16 @@
 								"markdownDescription": "Suppress launching a browser window when running on the web-server device. This is useful for launch compound configurations where another app is being started that will embed the application.",
 								"default": false
 							},
+							"suppressHotReload": {
+								"type": "boolean",
+								"markdownDescription": "Whether to suppress Dart-Code's hot reload and hot restart handling for this session (including hot reload on save) and hide its hot reload toolbar/touch bar buttons, command palette entries, and keybinding while this session is active. This is useful for extension-managed sessions where another extension or parent debug session coordinates hot reload.",
+								"default": false
+							},
+							"suppressDevTools": {
+								"type": "boolean",
+								"markdownDescription": "Whether to hide Dart-Code's DevTools toolbar/touch bar buttons while this session is active and suppress automatically opening DevTools for this session. This is useful for extension-managed sessions that manage DevTools themselves.",
+								"default": false
+							},
 							"noDebug": {
 								"type": "boolean",
 								"markdownDescription": "Whether to run the application without attaching a debugger. This will prevent breakpoints, break-on-exception and commands that require calling VM Service extensions from working.",
@@ -3619,6 +3629,16 @@
 							"deleteServiceInfoFile": {
 								"type": "boolean",
 								"markdownDescription": "Whether to delete the file in vmServiceInfoFile after reading the contents and connecting to its VM Service."
+							},
+							"suppressHotReload": {
+								"type": "boolean",
+								"markdownDescription": "Whether to suppress Dart-Code's hot reload and hot restart handling for this session (including hot reload on save) and hide its hot reload toolbar/touch bar buttons, command palette entries, and keybinding while this session is active. This is useful for extension-managed sessions where another extension or parent debug session coordinates hot reload.",
+								"default": false
+							},
+							"suppressDevTools": {
+								"type": "boolean",
+								"markdownDescription": "Whether to hide Dart-Code's DevTools toolbar/touch bar buttons while this session is active and suppress automatically opening DevTools for this session. This is useful for extension-managed sessions that manage DevTools themselves.",
+								"default": false
 							}
 						}
 					}
