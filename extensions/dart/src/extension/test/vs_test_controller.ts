@@ -203,8 +203,8 @@ export class VsCodeTestController implements TestEventListener, IAmDisposable {
 			// partial exclusions on the per-suite path.
 			if (!debug && (wholeSuitesToRun.length || (isRunningAll && !testsToExclude.size && !nodesToRun.length))) {
 				const suppressPrompts = perSuiteNodesToRun.length > 0 ? true : undefined;
-				await vs.commands.executeCommand("_dart.runAllTestsWithoutDebugging", wholeSuitesToRun, nodesToExclude, includeCoverage, run, isRunningAll, token, suppressPrompts);
-				if (token.isCancellationRequested)
+				const wasCancelled = await vs.commands.executeCommand<boolean>("_dart.runAllTestsWithoutDebugging", wholeSuitesToRun, nodesToExclude, includeCoverage, run, isRunningAll, token, suppressPrompts);
+				if (wasCancelled || token.isCancellationRequested)
 					return;
 			}
 

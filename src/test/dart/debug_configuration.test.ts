@@ -652,7 +652,8 @@ describe("dart test debugger", () => {
 
 			const startDebugging = sb.stub(vs.debug, "startDebugging").resolves(false);
 			const showErrorMessage = sb.stub(vs.window, "showErrorMessage").resolves(undefined);
-			await vs.commands.executeCommand("_dart.runAllTestsWithoutDebugging", [selective1.suite.node, selective2.suite.node], [selective2.suite.node], false, undefined, true);
+			const wasCancelled = await vs.commands.executeCommand<boolean>("_dart.runAllTestsWithoutDebugging", [selective1.suite.node, selective2.suite.node], [selective2.suite.node], false, undefined, true);
+			assert.equal(wasCancelled, false);
 
 			assert.ok(showErrorMessage.notCalled);
 			assert.ok(startDebugging.calledOnce);
@@ -664,7 +665,8 @@ describe("dart test debugger", () => {
 
 			// If all supplied suites are excluded, do not launch or show an error.
 			startDebugging.resetHistory();
-			await vs.commands.executeCommand("_dart.runAllTestsWithoutDebugging", [selective1.suite.node], [selective1.suite.node], false, undefined, true);
+			const excludedWasCancelled = await vs.commands.executeCommand<boolean>("_dart.runAllTestsWithoutDebugging", [selective1.suite.node], [selective1.suite.node], false, undefined, true);
+			assert.equal(excludedWasCancelled, false);
 			assert.ok(startDebugging.notCalled);
 			assert.ok(showErrorMessage.notCalled);
 
@@ -672,7 +674,8 @@ describe("dart test debugger", () => {
 			const tempFolder = getRandomTempFolder();
 			const orphanSuite = registerSuiteWithTests(path.join(tempFolder, "test", "orphan_test.dart"));
 			showErrorMessage.resetHistory();
-			await vs.commands.executeCommand("_dart.runAllTestsWithoutDebugging", [orphanSuite.suite.node], [selective2.suite.node], false, undefined, true);
+			const orphanWasCancelled = await vs.commands.executeCommand<boolean>("_dart.runAllTestsWithoutDebugging", [orphanSuite.suite.node], [selective2.suite.node], false, undefined, true);
+			assert.equal(orphanWasCancelled, false);
 			assert.ok(startDebugging.notCalled);
 			assert.ok(showErrorMessage.calledOnceWithExactly("Unable to find any test folders"));
 		});

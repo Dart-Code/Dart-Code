@@ -2310,6 +2310,44 @@ void main() => test("test inside ${newFilename}", () {});
 			assert.equal(showErrorMessageCalled, false);
 			assert.equal(executeCommand.calledWith("_dart.runAllTestsWithoutDebugging"), false);
 		});
+
+		it("does not launch partially excluded suites when the batch progress notification is cancelled", async () => {
+			const { brokenPath, todayItem } = await prepareBrokenSuite();
+
+			const progressCts = new vs.CancellationTokenSource();
+			const requestCts = new vs.CancellationTokenSource();
+			defer("Dispose batch cancellation token sources", () => {
+				progressCts.dispose();
+				requestCts.dispose();
+			});
+
+			const report = sb.stub();
+			sb.stub(vs.window, "withProgress").callsFake(async (_options, task) => {
+				await task({ report }, progressCts.token);
+			});
+
+			const executeCommand = sb.spy(vs.commands, "executeCommand");
+			const { startDebugging, disconnectedSessionIds } = stubDebugSessionsWithCancellation(() => {
+				progressCts.cancel();
+			});
+
+			const controller = privateApi.testController!;
+			await controller.runTests(false, false, new vs.TestRunRequest(undefined, [todayItem]), requestCts.token);
+
+			assert.equal(progressCts.token.isCancellationRequested, true);
+			assert.equal(requestCts.token.isCancellationRequested, false);
+			assert.ok(startDebugging.stub.callCount >= 1);
+			assert.equal(disconnectedSessionIds.length, startDebugging.stub.callCount);
+			assert.equal(
+				startDebugging.stub.getCalls().some((call) => (call.args[1] as vs.DebugConfiguration).program === brokenPath),
+				false,
+				"Partially excluded suite must not launch after batch cancellation",
+			);
+
+			const batchCall = executeCommand.getCalls().find((call) => call.args[0] === "_dart.runAllTestsWithoutDebugging");
+			assert.ok(batchCall, "Expected _dart.runAllTestsWithoutDebugging to be invoked");
+			assert.equal(await (batchCall.returnValue as Thenable<boolean>), true);
+		});
 	});
 
 	function stubDebugSessionsWithCancellation(

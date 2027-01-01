@@ -53,7 +53,16 @@ export class TestCommands implements IAmDisposable {
 		this.updateEditorContexts(vs.window.activeTextEditor);
 	}
 
-	private async runAllTestsWithoutDebugging(suites: SuiteNode[] | undefined, exclusions: RunnableTreeNode[] | undefined, includeCoverage: boolean, testRun: vs.TestRun | undefined, isRunningAll: boolean, token?: vs.CancellationToken, suppressPrompts?: boolean): Promise<void> {
+	/**
+	 * Runs whole suites in batches grouped by project and test type (integration vs. non-integration).
+	 *
+	 * Returns `true` if the run was cancelled (via either `token` or the batch progress notification),
+	 * and `false` otherwise.
+	 */
+	private async runAllTestsWithoutDebugging(suites: SuiteNode[] | undefined, exclusions: RunnableTreeNode[] | undefined, includeCoverage: boolean, testRun: vs.TestRun | undefined, isRunningAll: boolean, token?: vs.CancellationToken, suppressPrompts?: boolean): Promise<boolean> {
+		if (token?.isCancellationRequested)
+			return true;
+
 		// To run multiple folders/suites, we can pass the first as `program` and the rest as `args` which
 		// will be appended immediately after `program`. However, this only works for things in the same project
 		// as the first one that runs will be used for resolving package: URIs etc. We also can't mix and match
@@ -135,7 +144,7 @@ export class TestCommands implements IAmDisposable {
 		if (projectsWithTests.length === 0) {
 			if (!suites?.length || includedSuites?.length)
 				void vs.window.showErrorMessage("Unable to find any test folders");
-			return;
+			return !!token?.isCancellationRequested;
 		}
 
 		const runProjectTests = (projectWithTests: { projectFolder: string, name: string, relativeTestPaths: string[] }, sessionToken: vs.CancellationToken | undefined = token) => {
@@ -168,11 +177,12 @@ export class TestCommands implements IAmDisposable {
 		const totalItems = projectsWithTests.length;
 		if (totalItems === 1) {
 			await runProjectTests(projectsWithTests[0]);
-			return;
+			return !!token?.isCancellationRequested;
 		}
 
 		const nonIntegrationTestProjects = projectsWithTests.filter((p) => !p.integrationTests);
 		const integrationTestProjects = projectsWithTests.filter((p) => p.integrationTests);
+		let wasCancelled = false;
 
 		await vs.window.withProgress({
 			cancellable: true,
@@ -221,9 +231,12 @@ export class TestCommands implements IAmDisposable {
 				for (const projectWithTests of integrationTestProjects)
 					await runWithProgress(projectWithTests);
 			} finally {
+				wasCancelled = combinedTokenSource.token.isCancellationRequested;
 				combinedTokenSource.dispose();
 			}
 		});
+
+		return wasCancelled;
 	}
 
 	private async runTestsForNode(suiteData: SuiteData, nodes: TreeNode[], debug: boolean, suppressPrompts: boolean, runSkippedTests: boolean, includeCoverage: boolean, token?: vs.CancellationToken, testRun?: vs.TestRun) {
