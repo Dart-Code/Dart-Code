@@ -908,7 +908,9 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 		trackerFactories,
 		webClient,
 		webViewsForTest: {
+			createFlutterDtdSidebar: () => new FlutterDtdSidebar(devTools, dartCapabilities, logger),
 			createLegacyPostMessageSidebar: () => new FlutterPostMessageSidebar(devTools, deviceManager, dartCapabilities, logger),
+			createPropertyEditor: () => new PropertyEditor(devTools, dartCapabilities, logger),
 			createSidebarDevTools: (page) => new SidebarDevTools(page, devTools, dartCapabilities, logger),
 			createWidgetPreviewEmbeddedView: (previewUrls, pageTitle) => new WidgetPreviewEmbeddedView(logger, previewUrls, pageTitle),
 			createWidgetPreviewSidebarView: (previewUrls) => new WidgetPreviewSidebarView(() => { }, previewUrls),

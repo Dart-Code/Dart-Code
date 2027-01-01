@@ -205,6 +205,7 @@ export interface InternalExtensionApi {
 	devTools: {
 		start(silent?: boolean): Promise<string | undefined>;
 		devtoolsUrl: Thenable<string> | undefined;
+		readonly dtdUri: Promise<string | undefined> | undefined;
 		devToolsEmbeddedViews: Record<string, Array<{
 			session: DartDebugSessionInformation | undefined;
 			openedAutomatically: boolean;
@@ -362,7 +363,9 @@ export interface InternalExtensionApi {
 		): Promise<void>;
 	},
 	webViewsForTest?: {
+		createFlutterDtdSidebar(): IAmDisposable;
 		createLegacyPostMessageSidebar(): IAmDisposable;
+		createPropertyEditor(): IAmDisposable;
 		createSidebarDevTools(page: DevToolsPage): IAmDisposable & {
 			setUrls(urls: { viewUrl: string; authUrls: string[] | undefined }, forceShow: boolean): Promise<void>;
 			unload(): void;
