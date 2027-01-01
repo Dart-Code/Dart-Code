@@ -19,7 +19,7 @@ describe("pub add", () => {
 		return contents.includes(`\n  ${packageName}:`);
 	}
 
-	function stubQuickPick(result: string | { label: string; marker?: "PATH" | "GIT"; packageNames?: string } | undefined, userInput = "") {
+	function stubQuickPick(result: string | { label: string; marker?: "PATH" | "GIT"; packageNames?: string } | undefined, userInput = "", dismissed = false) {
 		const handlers: {
 			onDidAccept?: () => void;
 			onDidChangeValue?: (value: string) => void;
@@ -43,6 +43,10 @@ describe("pub add", () => {
 			placeholder: undefined as string | undefined,
 			selectedItems: typeof result === "string" || !result ? [] : [result],
 			show: sb.stub().callsFake(() => {
+				if (dismissed) {
+					handlers.onDidHide?.();
+					return;
+				}
 				quickPick.value = userInput;
 				handlers.onDidChangeValue?.(userInput);
 				handlers.onDidAccept?.();
@@ -127,6 +131,60 @@ describe("pub add", () => {
 		spawn.assertDartCalls([{ cwd: fsPath(helloWorldFolder), args: ["pub", "remove", "convert"] }]);
 	});
 
+	it("can remove a dependency using a string folder path", async () => {
+		const spawn = ChildProcessSpawnStub.dartPub();
+
+		await vs.commands.executeCommand("_dart.removeDependency", fsPath(helloWorldFolder), "convert");
+
+		spawn.assertDartCalls([{ cwd: fsPath(helloWorldFolder), args: ["pub", "remove", "convert"] }]);
+	});
+
+	it("can add a dependency by selecting a package dropdown item", async () => {
+		const spawn = ChildProcessSpawnStub.dartPub();
+		sb.stub(privateApi.addDependencyCommand, "promptForPackageInfo").resolves({ label: "collection", marker: undefined, packageNames: "collection" });
+		sb.stub(vs.window, "showQuickPick").resolves([{ path: fsPath(helloWorldFolder) }]);
+
+		await vs.commands.executeCommand("dart.addDependency");
+
+		spawn.assertDartCalls([{ cwd: fsPath(helloWorldFolder), args: ["pub", "add", "collection"] }]);
+	});
+
+	it("skips the project picker when dart.addDependency receives a Uri", async () => {
+		const spawn = ChildProcessSpawnStub.dartPub();
+		sb.stub(privateApi.addDependencyCommand, "promptForPackageInfo").resolves("collection");
+		const showQuickPick = sb.stub(vs.window, "showQuickPick");
+
+		await vs.commands.executeCommand("dart.addDependency", helloWorldFolder);
+
+		assert.equal(showQuickPick.called, false);
+		spawn.assertDartCalls([{ cwd: fsPath(helloWorldFolder), args: ["pub", "add", "collection"] }]);
+	});
+
+	it("can add a local path dependency by pasting a path", async () => {
+		const spawn = ChildProcessSpawnStub.dartPub();
+		const tempFolder = createTempPubPackage("local_pkg");
+		const localPkgPath = fsPath(vs.Uri.file(tempFolder));
+		sb.stub(privateApi.addDependencyCommand, "promptForPackageInfo").resolves(localPkgPath);
+		sb.stub(vs.window, "showQuickPick").resolves([{ path: fsPath(helloWorldFolder) }]);
+
+		await vs.commands.executeCommand("dart.addDependency");
+
+		spawn.assertDartCalls([{ cwd: fsPath(helloWorldFolder), args: ["pub", "add", "local_pkg", `--path=${localPkgPath}`] }]);
+	});
+
+	it("can add a local path dependency by selecting the PATH option", async () => {
+		const spawn = ChildProcessSpawnStub.dartPub();
+		const tempFolder = createTempPubPackage("selected_local_pkg");
+		const localPkgPath = fsPath(vs.Uri.file(tempFolder));
+		sb.stub(privateApi.addDependencyCommand, "promptForPackageInfo").resolves({ label: "Local Path Package", marker: "PATH" });
+		sb.stub(vs.window, "showOpenDialog").resolves([vs.Uri.file(tempFolder)]);
+		sb.stub(vs.window, "showQuickPick").resolves([{ path: fsPath(helloWorldFolder) }]);
+
+		await vs.commands.executeCommand("dart.addDependency");
+
+		spawn.assertDartCalls([{ cwd: fsPath(helloWorldFolder), args: ["pub", "add", "selected_local_pkg", `--path=${localPkgPath}`] }]);
+	});
+
 	it("can add a dependency by URL by pasting", async () => {
 		const spawn = ChildProcessSpawnStub.dartPub();
 		sb.stub(privateApi.addDependencyCommand, "promptForPackageInfo").resolves("https://github.com/dart-lang/timing");
@@ -138,6 +196,22 @@ describe("pub add", () => {
 		await vs.commands.executeCommand("dart.addDependency");
 
 		spawn.assertDartCalls([{ cwd: fsPath(helloWorldFolder), args: ["pub", "add", "timing", "--git-url=https://github.com/dart-lang/timing"] }]);
+	});
+
+	it("can add a dependency by URL with ref and path", async () => {
+		const spawn = ChildProcessSpawnStub.dartPub();
+		sb.stub(privateApi.addDependencyCommand, "promptForPackageInfo").resolves("https://github.com/dart-lang/timing");
+		sb.stub(privateApi.addDependencyCommand, "promptForPackageName").resolves("timing");
+		sb.stub(privateApi.addDependencyCommand, "promptForGitRef").resolves("main");
+		sb.stub(privateApi.addDependencyCommand, "promptForGitPath").resolves("packages/timing");
+		sb.stub(vs.window, "showQuickPick").resolves([{ path: fsPath(helloWorldFolder) }]);
+
+		await vs.commands.executeCommand("dart.addDependency");
+
+		spawn.assertDartCalls([{
+			args: ["pub", "add", "timing", "--git-url=https://github.com/dart-lang/timing", "--git-ref=main", "--git-path=packages/timing"],
+			cwd: fsPath(helloWorldFolder),
+		}]);
 	});
 
 	it("can add a dependency by URL by selecting the GIT option", async () => {
@@ -152,6 +226,47 @@ describe("pub add", () => {
 		await vs.commands.executeCommand("dart.addDependency");
 
 		spawn.assertDartCalls([{ cwd: fsPath(helloWorldFolder), args: ["pub", "add", "timing", "--git-url=https://github.com/dart-lang/timing"] }]);
+	});
+
+	it("does not run pub add when package selection is cancelled", async () => {
+		const spawn = ChildProcessSpawnStub.dartPub();
+		sb.stub(privateApi.addDependencyCommand, "promptForPackageInfo").resolves(undefined);
+		const showQuickPick = sb.stub(vs.window, "showQuickPick");
+
+		await vs.commands.executeCommand("dart.addDependency");
+
+		assert.equal(showQuickPick.called, false);
+		spawn.assertDartCalls([]);
+	});
+
+	it("does not run pub add when project selection is cancelled", async () => {
+		const spawn = ChildProcessSpawnStub.dartPub();
+		sb.stub(privateApi.addDependencyCommand, "promptForPackageInfo").resolves("collection");
+		sb.stub(vs.window, "showQuickPick").resolves(undefined);
+
+		await vs.commands.executeCommand("dart.addDependency");
+
+		spawn.assertDartCalls([]);
+	});
+
+	it("does not run pub add when Git URL prompt is cancelled", async () => {
+		const spawn = ChildProcessSpawnStub.dartPub();
+		sb.stub(privateApi.addDependencyCommand, "promptForPackageInfo").resolves({ label: "Git Repository URL", marker: "GIT" });
+		sb.stub(privateApi.addDependencyCommand, "promptForGitUrl").resolves(undefined);
+
+		await vs.commands.executeCommand("dart.addDependency");
+
+		spawn.assertDartCalls([]);
+	});
+
+	it("does not run pub add when Git package name prompt is cancelled", async () => {
+		const spawn = ChildProcessSpawnStub.dartPub();
+		sb.stub(privateApi.addDependencyCommand, "promptForPackageInfo").resolves("https://github.com/dart-lang/timing");
+		sb.stub(privateApi.addDependencyCommand, "promptForPackageName").resolves(undefined);
+
+		await vs.commands.executeCommand("dart.addDependency");
+
+		spawn.assertDartCalls([]);
 	});
 
 	it.skip("is available as a quick fix before the ignores", async () => {
@@ -413,6 +528,15 @@ describe("pub add", () => {
 			assert.ok(quickPick.dispose.calledOnce);
 		});
 
+		it("promptForPackageInfo returns undefined and disposes when dismissed", async () => {
+			const quickPick = stubQuickPick(undefined, "", true);
+
+			const result = await privateApi.addDependencyCommand.promptForPackageInfo();
+
+			assert.equal(result, undefined);
+			assert.ok(quickPick.dispose.calledOnce);
+		});
+
 		it("promptForPathPackageInfo uses supplied path and reads package name", async () => {
 			const tempFolder = createTempPubPackage("sample_package");
 
@@ -423,6 +547,37 @@ describe("pub add", () => {
 				packageName: "sample_package",
 				path: tempFolder,
 			});
+		});
+
+		it("promptForPathPackageInfo returns undefined when folder dialog is cancelled", async () => {
+			sb.stub(vs.window, "showOpenDialog").resolves(undefined);
+
+			const result = await privateApi.addDependencyCommand.promptForPathPackageInfo();
+
+			assert.equal(result, undefined);
+		});
+
+		it("promptForPathPackageInfo logs and shows an error when the folder has no pubspec.yaml", async () => {
+			const tempFolder = getRandomTempFolder();
+			const errorSpy = sb.spy(privateApi.logger, "error");
+			const showErrorMessage = sb.stub(vs.window, "showErrorMessage").resolves(undefined);
+
+			const result = await privateApi.addDependencyCommand.promptForPathPackageInfo(tempFolder);
+
+			assert.equal(result, undefined);
+			assert.ok(errorSpy.calledOnce);
+			assert.ok(showErrorMessage.calledOnceWithExactly("The selected folder does not appear to be a valid Pub package"));
+		});
+
+		it("promptForPathPackageInfo returns undefined without showing an error when pubspec.yaml lacks a valid name", async () => {
+			const tempFolder = getRandomTempFolder();
+			fs.writeFileSync(path.join(tempFolder, "pubspec.yaml"), "environment:\n  sdk: ^3.0.0\n");
+			const showErrorMessage = sb.stub(vs.window, "showErrorMessage").resolves(undefined);
+
+			const result = await privateApi.addDependencyCommand.promptForPathPackageInfo(tempFolder);
+
+			assert.equal(result, undefined);
+			assert.equal(showErrorMessage.called, false);
 		});
 
 		it("promptForPathPackageInfo prompts for a folder when no path is supplied", async () => {
@@ -622,25 +777,63 @@ describe("pub add", () => {
 			assert.equal(fetchStub.callCount, 1);
 		});
 
-		it("does not reschedule if disposed while saving package cache", async () => {
-			const fetchStub = sb.stub(privateApi.webClient, "fetch").resolves(JSON.stringify({ packages: ["fetched_pkg"] }));
-
+		function stubCacheWriteFile(getTargetCacheUri: () => string, onWrite: () => Promise<void>) {
 			const origFs = vs.workspace.fs;
-			const writeCompleter = new PromiseCompleter<void>();
-			let writeStarted = false;
-			let targetCacheUri = "";
 			const fsStub = {
 				...origFs,
 				readFile: (uri: vs.Uri) => origFs.readFile(uri),
 				writeFile: (uri: vs.Uri, content: Uint8Array) => {
-					if (targetCacheUri && uri.toString() === targetCacheUri) {
-						writeStarted = true;
-						return writeCompleter.promise;
-					}
+					const targetCacheUri = getTargetCacheUri();
+					if (targetCacheUri && uri.toString() === targetCacheUri)
+						return onWrite();
 					return origFs.writeFile(uri, content);
 				},
 			};
 			sb.stub(vs.workspace, "fs").get(() => fsStub);
+		}
+
+		it("logs an error and reschedules when Pub package name response is invalid", async () => {
+			sb.stub(privateApi.webClient, "fetch").resolves(JSON.stringify({}));
+			const errorSpy = sb.spy(privateApi.logger, "error");
+			const { clock, cmd } = createTestCommand();
+			await cmd.initialLoadPromise;
+
+			await clock.tickAsync(0);
+			await cmd.currentFetchPromise;
+
+			assert.equal(errorSpy.withArgs("Pub package name results were invalid").calledOnce, true);
+			assert.equal(cmd.cache, undefined);
+			assert.equal(cmd.hasPendingPackageNameFetchTimeout, true);
+		});
+
+		it("logs an error and reschedules when saving the package cache file fails", async () => {
+			sb.stub(privateApi.webClient, "fetch").resolves(JSON.stringify({ packages: ["fetched_pkg"] }));
+			const errorSpy = sb.spy(privateApi.logger, "error");
+			let targetCacheUri = "";
+			stubCacheWriteFile(() => targetCacheUri, () => Promise.reject(new Error("Simulated write failure")));
+
+			const { clock, cmd, storageUri } = createTestCommand();
+			targetCacheUri = vs.Uri.joinPath(storageUri, "package_cache.json").toString();
+			await cmd.initialLoadPromise;
+
+			await clock.tickAsync(0);
+			await cmd.currentFetchPromise;
+
+			assert.deepStrictEqual(cmd.cache?.packageNames, ["fetched_pkg"]);
+			assert.equal(errorSpy.withArgs(sinon.match("Failed to save package cache file")).calledOnce, true);
+			assert.equal(cmd.hasPendingPackageNameFetchTimeout, true);
+		});
+
+		it("does not reschedule if disposed while saving package cache", async () => {
+			const fetchStub = sb.stub(privateApi.webClient, "fetch").resolves(JSON.stringify({ packages: ["fetched_pkg"] }));
+
+			const writeCompleter = new PromiseCompleter<void>();
+			let writeStarted = false;
+			let targetCacheUri = "";
+			stubCacheWriteFile(() => targetCacheUri, () => {
+				writeStarted = true;
+				return writeCompleter.promise;
+			});
 
 			const { clock, cmd, storageUri } = createTestCommand();
 			targetCacheUri = vs.Uri.joinPath(storageUri, "package_cache.json").toString();

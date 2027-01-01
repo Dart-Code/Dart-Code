@@ -52,6 +52,22 @@ describe("pub add", () => {
 		spawn.assertFlutterCalls([{ cwd: fsPath(flutterHelloWorldFolder), args: ["pub", "add", "flutter_test", "--sdk", "flutter"] }]);
 	});
 
+	it("runs with --sdk for a Flutter SDK package with dev: prefix", async () => {
+		const spawn = ChildProcessSpawnStub.flutterPub();
+
+		await vs.commands.executeCommand("_dart.addDependency", [flutterHelloWorldFolder], { marker: undefined, packageNames: "dev:flutter_test" }, false);
+
+		spawn.assertFlutterCalls([{ cwd: fsPath(flutterHelloWorldFolder), args: ["pub", "add", "dev:flutter_test", "--sdk", "flutter"] }]);
+	});
+
+	it("can remove a dependency using flutter pub", async () => {
+		const spawn = ChildProcessSpawnStub.flutterPub();
+
+		await vs.commands.executeCommand("_dart.removeDependency", flutterHelloWorldFolder, "collection");
+
+		spawn.assertFlutterCalls([{ cwd: fsPath(flutterHelloWorldFolder), args: ["pub", "remove", "collection"] }]);
+	});
+
 	it("runs separate commands for multiple Flutter SDK packages", async () => {
 		const spawn = ChildProcessSpawnStub.flutterPub();
 
