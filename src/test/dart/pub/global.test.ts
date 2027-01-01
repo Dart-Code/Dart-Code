@@ -365,4 +365,105 @@ describe("pub global (stubbed)", () => {
 		assert.ok(String(errorSpy.firstCall.args[0]).includes("exited with code 65"));
 		assert.equal(showErrorMessage.called, false);
 	});
+
+	it("still prompts when updateSilently is true and package is not installed", async () => {
+		const spawn = stubDartPubGlobal({ installedVersion: undefined });
+		const showWarningMessage = sb.stub(vs.window, "showWarningMessage").resolves(undefined);
+
+		const installedVersion = await privateApi.pubGlobal.installIfRequired({
+			packageID: stubbedPackageID,
+			updateSilently: true,
+		});
+		assert.equal(installedVersion, undefined);
+		assert.equal(
+			showWarningMessage.calledOnceWithExactly(
+				`${stubbedPackageID} needs to be installed with 'pub global activate ${stubbedPackageID}' to use this feature.`,
+				`Activate ${stubbedPackageID}`,
+				moreInfoAction,
+			),
+			true,
+		);
+		spawn.assertDartCalls([{ cwd: undefined, args: ["pub", "global", "list"] }]);
+	});
+
+	it("updates a below-minimum package with progress and no prompt when updateSilently is true", async () => {
+		const spawn = stubDartPubGlobal({ afterActivateVersion: "2.0.0", installedVersion: "1.0.0" });
+		stubPubApiPackage("2.0.0");
+		const showWarningMessage = sb.stub(vs.window, "showWarningMessage");
+		const withProgressSpy = sb.spy(vs.window, "withProgress");
+
+		const installedVersion = await privateApi.pubGlobal.installIfRequired({
+			packageID: stubbedPackageID,
+			packageName: "Test Pkg",
+			requiredVersion: "2.0.0",
+			updateSilently: true,
+		});
+		assert.equal(installedVersion, "2.0.0");
+		assert.equal(showWarningMessage.called, false);
+		assert.equal(withProgressSpy.calledOnce, true);
+		assert.equal(withProgressSpy.firstCall.args[0].title, "Updating Test Pkg...");
+		spawn.assertDartCalls([
+			{ cwd: undefined, args: ["pub", "global", "list"] },
+			{ cwd: undefined, args: ["pub", "global", "activate", stubbedPackageID] },
+			{ cwd: undefined, args: ["pub", "global", "list"] },
+		]);
+	});
+
+	it("updates an out-of-date package with progress and no prompt when updateSilently is true", async () => {
+		stubDartPubGlobal({ afterActivateVersion: "2.0.0", installedVersion: "1.0.0" });
+		stubPubApiPackage("2.0.0");
+		const showWarningMessage = sb.stub(vs.window, "showWarningMessage");
+		const withProgressSpy = sb.spy(vs.window, "withProgress");
+
+		const installedVersion = await privateApi.pubGlobal.installIfRequired({
+			packageID: stubbedPackageID,
+			updateSilently: true,
+		});
+		assert.equal(installedVersion, "2.0.0");
+		assert.equal(showWarningMessage.called, false);
+		assert.equal(withProgressSpy.calledOnce, true);
+	});
+
+	it("prompts with the required-update message and updates when accepted", async () => {
+		stubDartPubGlobal({ afterActivateVersion: "2.0.0", installedVersion: "1.0.0" });
+		stubPubApiPackage("2.0.0");
+		const showWarningMessage = sb.stub(vs.window, "showWarningMessage").resolves("Update Test Pkg");
+		const withProgressSpy = sb.spy(vs.window, "withProgress");
+
+		const installedVersion = await privateApi.pubGlobal.installIfRequired({
+			packageID: stubbedPackageID,
+			packageName: "Test Pkg",
+			requiredVersion: "2.0.0",
+		});
+		assert.equal(installedVersion, "2.0.0");
+		assert.equal(
+			showWarningMessage.calledOnceWithExactly(
+				`Test Pkg needs to be updated with 'pub global activate ${stubbedPackageID}' to use this feature.`,
+				"Update Test Pkg",
+				moreInfoAction,
+			),
+			true,
+		);
+		assert.equal(withProgressSpy.calledOnce, true);
+		assert.equal(withProgressSpy.firstCall.args[0].title, "Updating Test Pkg...");
+	});
+
+	it("prompts with the optional-update message and updates when accepted", async () => {
+		stubDartPubGlobal({ afterActivateVersion: "2.0.0", installedVersion: "1.0.0" });
+		stubPubApiPackage("2.0.0");
+		const showWarningMessage = sb.stub(vs.window, "showWarningMessage").resolves(`Update ${stubbedPackageID}`);
+
+		const installedVersion = await privateApi.pubGlobal.installIfRequired({
+			packageID: stubbedPackageID,
+		});
+		assert.equal(installedVersion, "2.0.0");
+		assert.equal(
+			showWarningMessage.calledOnceWithExactly(
+				`A new version of ${stubbedPackageID} is available and can be installed with 'pub global activate ${stubbedPackageID}'.`,
+				`Update ${stubbedPackageID}`,
+				moreInfoAction,
+			),
+			true,
+		);
+	});
 });
