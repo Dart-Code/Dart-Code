@@ -749,7 +749,17 @@ declare module "sinon" {
 	}
 }
 
-export let sb: sinon.SinonSandbox;
+type FakeTimersConfig = Extract<Parameters<sinon.SinonSandbox["useFakeTimers"]>[0], { toFake?: unknown }>;
+type SafeFakeMethod = Exclude<NonNullable<FakeTimersConfig["toFake"]>[number], "nextTick" | "setImmediate" | "clearImmediate" | "queueMicrotask">;
+type TestSandbox = Omit<sinon.SinonSandbox, "useFakeTimers"> & {
+	/**
+	 * Installs fake timers with an explicit `toFake` list.
+	 * Faking `nextTick`, `setImmediate`, `clearImmediate`, or `queueMicrotask` breaks async Node streams such as `captureLogs()`.
+	 */
+	useFakeTimers(config: Omit<FakeTimersConfig, "toFake"> & { toFake: [SafeFakeMethod, ...SafeFakeMethod[]] }): sinon.SinonFakeTimers;
+};
+
+export let sb: TestSandbox;
 beforeEach("create sinon sandbox", () => {
 	if (logger)
 		logger.info(`Creating sinon sandbox`);

@@ -8,7 +8,7 @@ import { DartVsCodeLaunchArgs } from "../debugging/interfaces";
 import { DebuggerType, DebugOption, VersionStatus, VmService, VmServiceExtension } from "../enums";
 import { WebClient } from "../fetch";
 import { SdkTypeString } from "../constants";
-import { CustomScript, DartWorkspaceContext, DevToolsPage, FlutterCreateSettingsDraft, FlutterProjectNamePromptResult, FlutterProjectTemplate, GetSDKCommandConfig, GetSDKCommandResult, IAmDisposable, IFlutterDaemon, Logger, SdkSearchResults, SpawnedProcess } from "../interfaces";
+import { CustomScript, DartWorkspaceContext, DevToolsPage, FlutterCreateSettingsDraft, FlutterProjectNamePromptResult, FlutterProjectTemplate, GetSDKCommandConfig, GetSDKCommandResult, IAmDisposable, IFlutterDaemon, Logger, SdkSearchResults, Sdks, SpawnedProcess } from "../interfaces";
 import { EmittingLogger } from "../logging";
 import { ProcessExitCodes, RunProcessResult } from "../processes";
 import { PubDeps } from "../pub/deps";
@@ -19,6 +19,7 @@ import { TestSessionCoordinator } from "../test/coordinator";
 import { CoverageParser } from "../test/coverage";
 import { TestModel, TreeNode } from "../test/test_model";
 import { PromiseCompleter } from "../utils";
+import { TestFileMappings } from "../utils/test_file_mappings";
 import { FlutterDeviceManager } from "./device_manager";
 import { SettingsEditorItem } from "./input";
 import { InteractiveRefactors } from "./interactive_refactors";
@@ -159,6 +160,7 @@ export interface InternalExtensionApi {
 		customDartDapPath: string | undefined;
 		customFlutterDapPath: string | undefined;
 		daemonPort: number | undefined;
+		devToolsLocation: { default: "beside" | "active" | "external" | "sidebar" } & Record<string, "beside" | "active" | "external" | "sidebar" | undefined>;
 		dynamicTestTracking: boolean;
 		enablePub: boolean;
 		env: object;
@@ -171,6 +173,8 @@ export interface InternalExtensionApi {
 		for(uri?: Uri): {
 			analysisExcludedFolders: string[];
 			hotReloadPatterns: string[];
+			runPubGetOnPubspecChanges: "always" | "prompt" | "never";
+			testFileMappings: TestFileMappings;
 		};
 		hasExplicitShowTodosSetting: boolean;
 		hotReloadOnSave: "never" | "manual" | "manualIfDirty" | "all" | "allIfDirty";
@@ -179,6 +183,9 @@ export interface InternalExtensionApi {
 		runPubGetOnNestedProjects: "none" | "both" | "above" | "below";
 		sdkPath: string | undefined;
 		sdkPaths: string[];
+		workspaceFlutterSdkPath: string | undefined;
+		workspaceGetDartSdkCommand: GetSDKCommandConfig | undefined;
+		workspaceGetFlutterSdkCommand: GetSDKCommandConfig | undefined;
 		workspaceSdkPath: string | undefined;
 	};
 	context: Context;
@@ -227,6 +234,7 @@ export interface InternalExtensionApi {
 	};
 	fileTracker: {
 		getOutlineFor(uri: Uri): lsp.Outline | undefined;
+		waitForOutline(document: TextDocument, token?: CancellationToken): Promise<lsp.Outline | undefined>;
 		waitForOutlineWithLength(document: TextDocument, token?: CancellationToken): Promise<lsp.Outline | undefined>;
 		waitForFlutterOutlineWithLength?: (document: TextDocument, token?: CancellationToken) => Promise<lsp.FlutterOutline | undefined>;
 	};
@@ -313,6 +321,13 @@ export interface InternalExtensionApi {
 		showPreview(): Promise<void>;
 	};
 	ensureFlutterInitialized?: (flutterScript: string) => Promise<void>;
+	extensionApiModel?: {
+		readonly analyzer: unknown;
+		readonly projectFinder: unknown;
+		readonly sdkCommands: unknown;
+		readonly sdks: Sdks | undefined;
+		setSdks(sdks: Sdks | undefined): void;
+	};
 	getExperiments?: (logger: Logger, workspaceContext: WorkspaceContext, context: Context) => unknown;
 	hotReloadOnSaveHandler?: {
 		readonly hasFileSystemWatcher: boolean;

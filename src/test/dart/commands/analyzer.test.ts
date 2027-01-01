@@ -1258,7 +1258,7 @@ describe("analyzer", () => {
 		});
 
 		it("handleDisposeCleanup kills process if it does not exit within timeout", async () => {
-			const clock = sb.useFakeTimers();
+			const clock = sb.useFakeTimers({ shouldClearNativeTimers: true, toFake: ["setTimeout", "clearTimeout"] });
 			// Restore fake timers before other deferred cleanup hooks (such as log-capture delays) run.
 			defer("restore fake timers", () => clock.restore());
 			const hungProc = {

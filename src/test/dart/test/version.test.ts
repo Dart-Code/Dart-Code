@@ -211,7 +211,7 @@ describe("getPackageTestCapabilitiesForDartProject", () => {
 	});
 
 	it("caches by folder and shared package_config.json, expires after TTL, and clears on clear()", () => {
-		const clock = sb.useFakeTimers({ shouldClearNativeTimers: true });
+		const clock = sb.useFakeTimers({ toFake: ["Date"] });
 		defer("Restore fake timers", () => clock.restore());
 		const workspaceRoot = createTempProject({
 			packageGraphContent: JSON.stringify({
