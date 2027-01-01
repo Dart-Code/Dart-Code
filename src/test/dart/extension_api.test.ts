@@ -2,9 +2,11 @@ import { strict as assert } from "assert";
 import * as fs from "fs";
 import * as path from "path";
 import * as sinon from "sinon";
-import { ConfigurationTarget, DebugAdapterTrackerFactory, Disposable, TelemetryLogger, commands, debug, env, languages, workspace } from "vscode";
+import { CancellationTokenSource, ConfigurationTarget, DebugAdapterTrackerFactory, Disposable, Range, TelemetryLogger, commands, debug, env, languages, workspace } from "vscode";
 import * as ls from "vscode-languageclient";
+import { Outline } from "../../shared/analysis/lsp/custom_protocol";
 import { ExtensionRestartReason, isWin } from "../../shared/constants";
+import { PublicSdks } from "../../shared/vscode/extension_api";
 import { fsPath } from "../../shared/utils/fs";
 import { activate, activateWithoutAnalysis, defer, delay, extApi, getRandomTempFolder, helloWorldExampleSubFolder, helloWorldFolder, helloWorldMainFile, privateApi, sb, setConfigForTest, waitForResult } from "../helpers";
 
@@ -364,5 +366,137 @@ describe("extension api", () => {
 		});
 
 		assert.ok(stdout.includes("A command-line utility for Dart development"));
+	});
+
+	it("reports the API version and returns defensive copies of SDKs", async () => {
+		await activateWithoutAnalysis();
+
+		assert.equal(extApi.version, 3);
+		const model = privateApi.extensionApiModel;
+		assert.ok(model);
+
+		const originalSdks = model.sdks;
+		const sdksCopy = extApi.sdks;
+		Object.assign(sdksCopy, { dart: "mutated" });
+		assert.equal(extApi.sdks.dart, privateApi.workspaceContext.sdks.dart);
+
+		// Register restore before subscribing so LIFO disposes the listener first.
+		defer("Restore extensionApiModel SDKs", () => model.setSdks(originalSdks));
+
+		const receiver = { events: [] as PublicSdks[] };
+		const sub = extApi.onSdksChanged(function (this: { events: PublicSdks[] }, sdks) {
+			this.events.push(sdks);
+		}, receiver);
+		defer("Dispose subscription", () => sub.dispose());
+
+		model.setSdks(undefined);
+		assert.deepStrictEqual(extApi.sdks, {});
+		assert.deepStrictEqual(receiver.events, [{}]);
+
+		const fakeSdks = { dart: "/fake/dart-sdk", dartSdkIsFromFlutter: false, dartVersion: "3.9.0", isPreReleaseSdk: false };
+		model.setSdks(fakeSdks);
+		assert.deepStrictEqual(receiver.events[1], fakeSdks);
+		Object.assign(receiver.events[1], { dart: "mutated" });
+		assert.equal(extApi.sdks.dart, "/fake/dart-sdk");
+	});
+
+	it("workspace.getOutline handles missing analyzer, missing outline, and element conversion details", async () => {
+		await activateWithoutAnalysis();
+
+		const model = privateApi.extensionApiModel;
+		assert.ok(model);
+		const doc = await workspace.openTextDocument(helloWorldMainFile);
+
+		const analyzerStub = sb.stub(model, "analyzer").value(undefined);
+		assert.equal(await extApi.workspace.getOutline(doc), undefined);
+		analyzerStub.restore();
+
+		const tokenSource = new CancellationTokenSource();
+		defer("Dispose cancellation token source", () => tokenSource.dispose());
+		const waitForOutlineStub = sb.stub(privateApi.fileTracker, "waitForOutline");
+		waitForOutlineStub.resolves(undefined);
+		assert.equal(await extApi.workspace.getOutline(doc, tokenSource.token), undefined);
+		assert.ok(waitForOutlineStub.calledOnceWithExactly(doc, tokenSource.token));
+
+		const rootRange = { start: { line: 0, character: 0 }, end: { line: 5, character: 1 } };
+		const childRange = { start: { line: 1, character: 2 }, end: { line: 4, character: 3 } };
+		const childCodeRange = { start: { line: 2, character: 2 }, end: { line: 4, character: 3 } };
+		const childElementRange = { start: { line: 1, character: 4 }, end: { line: 1, character: 10 } };
+		const syntheticOutline: Outline = {
+			children: [
+				{
+					children: undefined,
+					codeRange: childCodeRange,
+					element: {
+						kind: "FUNCTION",
+						name: "helper",
+						parameters: "(int x)",
+						range: childElementRange,
+						returnType: "void",
+						typeParameters: "<T>",
+					},
+					range: childRange,
+				},
+			],
+			codeRange: rootRange,
+			element: {
+				kind: "COMPILATION_UNIT",
+				name: "<unit>",
+				range: undefined,
+			},
+			range: rootRange,
+		};
+		waitForOutlineStub.resolves(syntheticOutline);
+
+		const outline = await extApi.workspace.getOutline(doc);
+		assert.ok(outline);
+		assert.equal(outline.element.range, undefined);
+		assert.ok(outline.range instanceof Range);
+		assert.ok(outline.codeRange instanceof Range);
+		assert.equal(outline.range.start.line, 0);
+		assert.equal(outline.range.end.character, 1);
+
+		const child = outline.children?.[0];
+		assert.ok(child);
+		assert.equal(child.element.name, "helper");
+		assert.equal(child.element.kind, "FUNCTION");
+		assert.equal(child.element.parameters, "(int x)");
+		assert.equal(child.element.typeParameters, "<T>");
+		assert.equal(child.element.returnType, "void");
+		assert.ok(child.element.range instanceof Range);
+		assert.equal(child.element.range.start.line, 1);
+		assert.equal(child.element.range.start.character, 4);
+		assert.equal(child.element.range.end.character, 10);
+		assert.ok(child.range instanceof Range);
+		assert.ok(child.codeRange instanceof Range);
+		assert.equal(child.codeRange.start.line, 2);
+	});
+
+	it("workspace.findProjectFolders returns an empty array when projectFinder is unavailable", async () => {
+		await activateWithoutAnalysis();
+
+		const model = privateApi.extensionApiModel;
+		assert.ok(model);
+		sb.stub(model, "projectFinder").value(undefined);
+
+		assert.deepStrictEqual(await extApi.workspace.findProjectFolders(), []);
+	});
+
+	it("sdk.runDart, sdk.runPub, and sdk.startDart reject when Dart SDK or sdkCommands are unavailable", async () => {
+		await activateWithoutAnalysis();
+
+		const model = privateApi.extensionApiModel;
+		assert.ok(model);
+		const folder = fsPath(helloWorldFolder);
+
+		const sdkCommandsStub = sb.stub(model, "sdkCommands").value(undefined);
+		await assert.rejects(extApi.sdk.runDart(folder, ["--version"]), /Dart SDK not available/);
+		await assert.rejects(extApi.sdk.runPub(folder, ["--version"]), /Dart SDK not available/);
+		sdkCommandsStub.restore();
+
+		sb.stub(model, "sdks").value(undefined);
+		await assert.rejects(extApi.sdk.runDart(folder, ["--version"]), /Dart SDK not available/);
+		await assert.rejects(extApi.sdk.runPub(folder, ["--version"]), /Dart SDK not available/);
+		await assert.rejects(extApi.sdk.startDart(folder, ["--version"]), /Dart SDK not available/);
 	});
 });

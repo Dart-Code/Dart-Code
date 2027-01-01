@@ -8,7 +8,7 @@ import { DartVsCodeLaunchArgs } from "../debugging/interfaces";
 import { DebuggerType, DebugOption, VersionStatus, VmService, VmServiceExtension } from "../enums";
 import { WebClient } from "../fetch";
 import { SdkTypeString } from "../constants";
-import { CustomScript, DartWorkspaceContext, DevToolsPage, FlutterCreateSettingsDraft, FlutterProjectNamePromptResult, FlutterProjectTemplate, GetSDKCommandConfig, GetSDKCommandResult, IAmDisposable, IFlutterDaemon, Logger, SdkSearchResults, SpawnedProcess } from "../interfaces";
+import { CustomScript, DartWorkspaceContext, DevToolsPage, FlutterCreateSettingsDraft, FlutterProjectNamePromptResult, FlutterProjectTemplate, GetSDKCommandConfig, GetSDKCommandResult, IAmDisposable, IFlutterDaemon, Logger, SdkSearchResults, Sdks, SpawnedProcess } from "../interfaces";
 import { EmittingLogger } from "../logging";
 import { ProcessExitCodes, RunProcessResult } from "../processes";
 import { PubDeps } from "../pub/deps";
@@ -232,6 +232,7 @@ export interface InternalExtensionApi {
 	};
 	fileTracker: {
 		getOutlineFor(uri: Uri): lsp.Outline | undefined;
+		waitForOutline(document: TextDocument, token?: CancellationToken): Promise<lsp.Outline | undefined>;
 		waitForOutlineWithLength(document: TextDocument, token?: CancellationToken): Promise<lsp.Outline | undefined>;
 		waitForFlutterOutlineWithLength?: (document: TextDocument, token?: CancellationToken) => Promise<lsp.FlutterOutline | undefined>;
 	};
@@ -318,6 +319,13 @@ export interface InternalExtensionApi {
 		showPreview(): Promise<void>;
 	};
 	ensureFlutterInitialized?: (flutterScript: string) => Promise<void>;
+	extensionApiModel?: {
+		readonly analyzer: unknown;
+		readonly projectFinder: unknown;
+		readonly sdkCommands: unknown;
+		readonly sdks: Sdks | undefined;
+		setSdks(sdks: Sdks | undefined): void;
+	};
 	getExperiments?: (logger: Logger, workspaceContext: WorkspaceContext, context: Context) => unknown;
 	hotReloadOnSaveHandler?: {
 		readonly hasFileSystemWatcher: boolean;
