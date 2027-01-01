@@ -7,9 +7,15 @@ export function getOutputChannelNames(): string[] {
 	return Object.keys(channels).sort();
 }
 
-export function getOutputChannel(name: string, insertDivider = false): vs.OutputChannel {
+export function getLogOutputChannel(name: string, insertDivider = false): vs.LogOutputChannel {
+	return getOutputChannel(name, insertDivider, true) as vs.LogOutputChannel;
+}
+
+export function getOutputChannel(name: string, insertDivider = false, useLog = false): vs.OutputChannel {
 	if (!channels[name]) {
-		channels[name] = vs.window.createOutputChannel(name);
+		channels[name] = useLog
+			? vs.window.createOutputChannel(name, { log: true })
+			: vs.window.createOutputChannel(name);
 	} else if (insertDivider) {
 		const ch = channels[name];
 		ch.appendLine("");
