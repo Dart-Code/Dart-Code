@@ -825,6 +825,23 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 			}
 			: undefined,
 		createFlutterProjectWatcher: () => new FlutterProjectWatcher(logger, workspaceContext),
+		createToolingDaemonForTest: dartCapabilities.supportsToolingDaemon
+			? (options?: { withDeviceManager?: boolean }) => {
+				const daemon = new VsCodeDartToolingDaemon(
+					{ subscriptions: [] },
+					logger,
+					sdks,
+					dartCapabilities,
+					dtdWorkingDirectory,
+					options?.withDeviceManager ? deviceManager : undefined,
+					false,
+				);
+				return {
+					daemon,
+					dispose: () => daemon.dispose(),
+				};
+			}
+			: undefined,
 		createWidgetPreviewManagerForTest: sdks.flutter
 			? (options) => {
 				const flutterSdkPath = sdks.flutter;

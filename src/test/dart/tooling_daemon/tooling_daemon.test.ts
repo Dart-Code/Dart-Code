@@ -14,8 +14,9 @@ import { fsPath } from "../../../shared/utils/fs";
 import { waitFor } from "../../../shared/utils/promises";
 import { getActiveRealFileEditor } from "../../../shared/vscode/editors";
 import { startFakeDebugSession } from "../../debug_helpers";
-import { activate, closeAllOpenFiles, defer, delay, flutterHelloWorldMainFile, getRandomTempFolder, helloWorldFolder, helloWorldMainFile, openFile, privateApi, sb, setConfigForTest, waitForResult } from "../../helpers";
+import { activate, captureLogMessages, captureUnhandledRejections, closeAllOpenFiles, defer, delay, flutterHelloWorldMainFile, getRandomTempFolder, helloWorldFolder, helloWorldMainFile, openFile, privateApi, sb, setConfigForTest, waitForResult } from "../../helpers";
 import { ChildProcessSpawnStub } from "../../mocks/child_process_spawn_stub";
+import { getNonLocationEventKinds, sendDtdSuccess, startClosingTcpServer, startFakeDtdProcess, startMockDtdWebSocketServer } from "../../tooling_daemon_helpers";
 
 // These are basic tests for DTD. There are also some tests in `../dart_debug`.
 describe("dart tooling daemon", () => {
@@ -861,6 +862,125 @@ describe("dart tooling daemon", () => {
 		daemon.dispose();
 		assert.equal(await daemon.getVmServices(true), undefined);
 		assert.equal(callMethod.called, false);
+	});
+
+	function triggerDebugSessionEvents(id = "dtd-listener-test-session") {
+		const session = startFakeDebugSession({ debuggerType: DebuggerType.Dart, id });
+		privateApi.debugCommands.handleDebugSessionCustomEvent({ body: {}, event: "flutter.appStarted", session });
+		privateApi.debugCommands.handleDebugSessionEnd(session);
+	}
+
+	it("skips registerServices and leaves no debug listeners when WebSocket fails before opening", async () => {
+		const { wsUri } = await startClosingTcpServer();
+		const logMessages = captureLogMessages();
+		const unhandledRejections = captureUnhandledRejections();
+
+		const testDaemon = await startFakeDtdProcess(wsUri);
+		const registerServiceSpy = sb.spy(testDaemon.daemon, "registerService");
+		const sendEventSpy = sb.spy(testDaemon.daemon, "sendEvent");
+
+		assert.equal(await testDaemon.daemon.connected, undefined);
+		// Allow constructor `.connected.then(...)` continuation and catch handler to settle.
+		await Promise.resolve();
+
+		assert.equal(registerServiceSpy.called, false);
+		assert.ok(
+			!logMessages.some((m) => m.includes("Unable to call registerService")),
+			`registerService error was logged: ${logMessages.join(" | ")}`,
+		);
+
+		triggerDebugSessionEvents();
+		await delay(1);
+
+		assert.equal(sendEventSpy.called, false);
+		assert.deepStrictEqual(unhandledRejections, []);
+		assert.ok(
+			!logMessages.some((m) => m.includes("Unable to send event")),
+			`sendEvent error was logged: ${logMessages.join(" | ")}`,
+		);
+	});
+
+	it("disposes debug listeners when WebSocket closes after opening", async () => {
+		const { closeAllSockets, wsUri } = await startMockDtdWebSocketServer();
+		const logMessages = captureLogMessages();
+		const unhandledRejections = captureUnhandledRejections();
+
+		const testDaemon = await startFakeDtdProcess(wsUri);
+		const registerServiceSpy = sb.spy(testDaemon.daemon, "registerService");
+		const sendEventSpy = sb.spy(testDaemon.daemon, "sendEvent");
+
+		assert.ok(await testDaemon.daemon.connected);
+		await waitForResult(() => registerServiceSpy.callCount >= 6, "Editor services were not registered");
+		await Promise.all(registerServiceSpy.returnValues);
+
+		// Verify listeners are active while connected (ignoring any debounced activeLocationChanged).
+		triggerDebugSessionEvents("dtd-listener-test-session-before-close");
+		assert.deepStrictEqual(getNonLocationEventKinds(sendEventSpy), [
+			EventKind.debugSessionStarted,
+			EventKind.debugSessionChanged,
+			EventKind.debugSessionStopped,
+		]);
+		sendEventSpy.resetHistory();
+
+		closeAllSockets();
+		await waitForResult(() => logMessages.some((m) => m.includes("DTD WebSocket connection closed")), "WebSocket close was not handled");
+
+		triggerDebugSessionEvents("dtd-listener-test-session-after-close");
+		await delay(1);
+		assert.deepStrictEqual(getNonLocationEventKinds(sendEventSpy), []);
+		assert.deepStrictEqual(unhandledRejections, []);
+	});
+
+	it("does not leak debug listeners when WebSocket closes mid-registration", async () => {
+		const { wsUri } = await startMockDtdWebSocketServer((socket, msg) => {
+			if (msg.method === ServiceMethod.registerService)
+				socket.terminate();
+			else
+				sendDtdSuccess(socket, msg.id);
+		});
+		const logMessages = captureLogMessages();
+		const unhandledRejections = captureUnhandledRejections();
+
+		const testDaemon = await startFakeDtdProcess(wsUri);
+		const registerServiceSpy = sb.spy(testDaemon.daemon, "registerService");
+		const sendEventSpy = sb.spy(testDaemon.daemon, "sendEvent");
+
+		assert.ok(await testDaemon.daemon.connected);
+		await waitForResult(() => registerServiceSpy.callCount >= 6, "registerService calls were not started");
+		const results = await Promise.allSettled(registerServiceSpy.returnValues);
+		assert.ok(results.some((r) => r.status === "rejected"), "Expected at least one registerService call to reject");
+		await waitForResult(() => logMessages.some((m) => m.includes("DTD WebSocket connection closed")), "WebSocket close was not handled");
+
+		triggerDebugSessionEvents();
+		await delay(1);
+		assert.deepStrictEqual(getNonLocationEventKinds(sendEventSpy), []);
+		assert.deepStrictEqual(unhandledRejections, []);
+	});
+
+	it("does not leak debug listeners when EditorServices.register fails", async () => {
+		const { wsUri } = await startMockDtdWebSocketServer((socket, msg) => {
+			if (msg.method === ServiceMethod.registerService && msg.params?.method === "hotReload")
+				socket.send(JSON.stringify({ id: msg.id, jsonrpc: "2.0", error: { code: -32000, message: "Registration failed" } }));
+			else
+				sendDtdSuccess(socket, msg.id);
+		});
+		const logMessages = captureLogMessages();
+		const unhandledRejections = captureUnhandledRejections();
+
+		const testDaemon = await startFakeDtdProcess(wsUri);
+		const registerServiceSpy = sb.spy(testDaemon.daemon, "registerService");
+		const sendEventSpy = sb.spy(testDaemon.daemon, "sendEvent");
+
+		assert.ok(await testDaemon.daemon.connected);
+		await waitForResult(() => registerServiceSpy.callCount >= 6, "registerService calls were not started");
+		const results = await Promise.allSettled(registerServiceSpy.returnValues);
+		assert.ok(results.some((r) => r.status === "rejected"), "Expected registerService call to reject");
+		await waitForResult(() => logMessages.some((m) => m.includes("Registration failed")), "Registration failure was not logged");
+
+		triggerDebugSessionEvents();
+		await delay(1);
+		assert.deepStrictEqual(getNonLocationEventKinds(sendEventSpy), []);
+		assert.deepStrictEqual(unhandledRejections, []);
 	});
 });
 

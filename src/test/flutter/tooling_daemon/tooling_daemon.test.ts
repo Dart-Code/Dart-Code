@@ -4,7 +4,8 @@ import { ExtensionRestartReason } from "../../../shared/constants";
 import * as f from "../../../shared/flutter/daemon_interfaces";
 import { DtdErrorCode, EventKind, ServiceMethod, Stream } from "../../../shared/services/tooling_daemon_services";
 import { PromiseCompleter } from "../../../shared/utils";
-import { activateWithoutAnalysis, defer, delay, privateApi, sb, waitForResult } from "../../helpers";
+import { activateWithoutAnalysis, captureLogMessages, captureUnhandledRejections, defer, delay, privateApi, sb, waitForResult } from "../../helpers";
+import { getNonLocationEventKinds, sendDtdSuccess, startClosingTcpServer, startFakeDtdProcess, startMockDtdWebSocketServer } from "../../tooling_daemon_helpers";
 import { physicalAndroidMobile } from "../flutter_test_devices";
 
 // Tests for the events that `EditorServices` sends to the Dart Tooling Daemon,
@@ -105,6 +106,164 @@ describe("dart tooling daemon editor events", () => {
 
 		assert.equal(getSupportedPlatforms.called, false);
 		assert.equal(sendEvent.called, false);
+	});
+
+	async function stubDeviceEmitters(deviceManager: NonNullable<typeof privateApi.deviceManager>) {
+		// Wait for the live extension daemon to finish attaching its listeners before
+		// stubbing deviceManager emitters so only the test daemon subscribes to them.
+		await privateApi.toolingDaemon?.connected;
+		await Promise.resolve();
+
+		let activeListeners = 0;
+		let listenerInvocations = 0;
+		const trackEvent = <T>(emitter: vs.EventEmitter<T>): vs.Event<T> => (listener, thisArgs, disposables) => {
+			activeListeners++;
+			const sub = emitter.event((e: T) => {
+				listenerInvocations++;
+				listener.call(thisArgs, e);
+			}, undefined, disposables);
+			let disposed = false;
+			return {
+				dispose: () => {
+					if (disposed)
+						return;
+					disposed = true;
+					activeListeners--;
+					sub.dispose();
+				},
+			};
+		};
+
+		const onDeviceAdded = new vs.EventEmitter<f.Device>();
+		const onDeviceRemoved = new vs.EventEmitter<string>();
+		const onDeviceChanged = new vs.EventEmitter<f.Device>();
+		const onCurrentDeviceChanged = new vs.EventEmitter<f.Device | undefined>();
+		defer("Dispose device emitters", () => {
+			onDeviceAdded.dispose();
+			onDeviceRemoved.dispose();
+			onDeviceChanged.dispose();
+			onCurrentDeviceChanged.dispose();
+		});
+		sb.stub(deviceManager, "onDeviceAdded").value(trackEvent(onDeviceAdded));
+		sb.stub(deviceManager, "onDeviceRemoved").value(trackEvent(onDeviceRemoved));
+		sb.stub(deviceManager, "onDeviceChanged").value(trackEvent(onDeviceChanged));
+		sb.stub(deviceManager, "onCurrentDeviceChanged").value(trackEvent(onCurrentDeviceChanged));
+
+		return {
+			get activeListeners() { return activeListeners; },
+			get listenerInvocations() { return listenerInvocations; },
+			resetInvocations: () => { listenerInvocations = 0; },
+			fireAll: () => {
+				onDeviceAdded.fire(physicalAndroidMobile);
+				onDeviceRemoved.fire(physicalAndroidMobile.id);
+				onDeviceChanged.fire(physicalAndroidMobile);
+				onCurrentDeviceChanged.fire(physicalAndroidMobile);
+			},
+			onDeviceAdded,
+			onDeviceChanged,
+		};
+	}
+
+	it("skips registerServices and leaves no device listeners when WebSocket fails before opening", async () => {
+		const deviceManager = privateApi.deviceManager;
+		assert.ok(deviceManager);
+		const emitters = await stubDeviceEmitters(deviceManager);
+		sb.stub(deviceManager, "getSupportedPlatformsForWorkspace").resolves(["android"]);
+
+		const { wsUri } = await startClosingTcpServer();
+		const logMessages = captureLogMessages();
+		const unhandledRejections = captureUnhandledRejections();
+
+		const testDaemon = await startFakeDtdProcess(wsUri, { withDeviceManager: true });
+		const registerServiceSpy = sb.spy(testDaemon.daemon, "registerService");
+		const sendEventSpy = sb.spy(testDaemon.daemon, "sendEvent");
+
+		assert.equal(await testDaemon.daemon.connected, undefined);
+		await Promise.resolve();
+
+		assert.equal(registerServiceSpy.called, false);
+		assert.ok(!logMessages.some((m) => m.includes("Unable to call registerService")));
+
+		assert.equal(emitters.activeListeners, 0);
+		emitters.fireAll();
+		await delay(1);
+
+		assert.equal(emitters.listenerInvocations, 0);
+		assert.equal(sendEventSpy.called, false);
+		assert.deepStrictEqual(unhandledRejections, []);
+		assert.ok(!logMessages.some((m) => m.includes("Unable to send event")));
+	});
+
+	it("disposes device listeners and cancels in-flight handlers when WebSocket closes after opening", async () => {
+		const deviceManager = privateApi.deviceManager;
+		assert.ok(deviceManager);
+		const emitters = await stubDeviceEmitters(deviceManager);
+		const { closeAllSockets, wsUri } = await startMockDtdWebSocketServer();
+		const logMessages = captureLogMessages();
+		const unhandledRejections = captureUnhandledRejections();
+
+		const testDaemon = await startFakeDtdProcess(wsUri, { withDeviceManager: true });
+		const registerServiceSpy = sb.spy(testDaemon.daemon, "registerService");
+		const sendEventSpy = sb.spy(testDaemon.daemon, "sendEvent");
+
+		assert.ok(await testDaemon.daemon.connected);
+		await waitForResult(() => registerServiceSpy.callCount >= 9, "Editor services were not registered");
+		await Promise.all(registerServiceSpy.returnValues);
+		assert.equal(emitters.activeListeners, 4);
+
+		const listenerGate = new PromiseCompleter<f.PlatformType[]>();
+		sb.stub(deviceManager, "getSupportedPlatformsForWorkspace").returns(listenerGate.promise);
+		emitters.onDeviceAdded.fire(physicalAndroidMobile);
+		emitters.onDeviceChanged.fire(physicalAndroidMobile);
+		await waitForResult(() => emitters.listenerInvocations >= 2, "device event listeners did not start");
+
+		closeAllSockets();
+		await waitForResult(() => logMessages.some((m) => m.includes("DTD WebSocket connection closed")), "WebSocket close was not handled");
+		assert.equal(emitters.activeListeners, 0);
+
+		listenerGate.resolve(["android"]);
+		await delay(1);
+		assert.deepStrictEqual(getNonLocationEventKinds(sendEventSpy), []);
+
+		emitters.resetInvocations();
+		emitters.fireAll();
+		await delay(1);
+		assert.equal(emitters.listenerInvocations, 0);
+		assert.deepStrictEqual(getNonLocationEventKinds(sendEventSpy), []);
+		assert.deepStrictEqual(unhandledRejections, []);
+	});
+
+	it("does not leak device listeners when EditorServices.register fails", async () => {
+		const deviceManager = privateApi.deviceManager;
+		assert.ok(deviceManager);
+		const emitters = await stubDeviceEmitters(deviceManager);
+		sb.stub(deviceManager, "getSupportedPlatformsForWorkspace").resolves(["android"]);
+		const { wsUri } = await startMockDtdWebSocketServer((socket, msg) => {
+			if (msg.method === ServiceMethod.registerService && msg.params?.method === "enablePlatformType")
+				socket.send(JSON.stringify({ id: msg.id, jsonrpc: "2.0", error: { code: -32000, message: "Registration failed" } }));
+			else
+				sendDtdSuccess(socket, msg.id);
+		});
+		const logMessages = captureLogMessages();
+		const unhandledRejections = captureUnhandledRejections();
+
+		const testDaemon = await startFakeDtdProcess(wsUri, { withDeviceManager: true });
+		const registerServiceSpy = sb.spy(testDaemon.daemon, "registerService");
+		const sendEventSpy = sb.spy(testDaemon.daemon, "sendEvent");
+
+		assert.ok(await testDaemon.daemon.connected);
+		await waitForResult(() => registerServiceSpy.callCount >= 9, "registerService calls were not started");
+		const results = await Promise.allSettled(registerServiceSpy.returnValues);
+		assert.ok(results.some((r) => r.status === "rejected"), "Expected registerService call to reject");
+		await waitForResult(() => logMessages.some((m) => m.includes("Registration failed")), "Registration failure was not logged");
+
+		assert.equal(emitters.activeListeners, 0);
+		emitters.fireAll();
+		await delay(1);
+
+		assert.equal(emitters.listenerInvocations, 0);
+		assert.deepStrictEqual(getNonLocationEventKinds(sendEventSpy), []);
+		assert.deepStrictEqual(unhandledRejections, []);
 	});
 });
 
