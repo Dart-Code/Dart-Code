@@ -12,15 +12,18 @@ interface DoNotAskOption {
 }
 
 export type PickableSetting = vs.QuickPickItem & DoNotAskOption & ({
-	settingKind: "STRING" | "ENUM",
+	settingKind: "STRING",
 	currentValue: string | undefined,
 	setValue(newValue: string | undefined): PromiseOr<void>,
-	enumValues?: string[],
+} | {
+	settingKind: "ENUM",
+	currentValue: string | undefined,
+	setValue(newValue: string | undefined): PromiseOr<void>,
+	enumValues: string[],
 } | {
 	settingKind: "BOOL",
 	currentValue: string | undefined,
 	setValue(newValue: boolean | undefined): PromiseOr<void>,
-	enumValues?: string[],
 } | {
 	settingKind: "TOGGLE",
 	currentValue: string,
