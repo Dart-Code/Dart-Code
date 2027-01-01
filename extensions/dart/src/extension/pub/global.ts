@@ -13,72 +13,62 @@ export class PubGlobal {
 	constructor(private readonly logger: Logger, private context: Context, private sdks: DartSdks, private pubApi: PubApi) { }
 
 	public async installIfRequired(options: { packageName?: string; packageID: string; moreInfoLink?: string; requiredVersion?: string; updateSilently?: boolean; skipOptionalUpdates?: boolean; silent?: boolean; }): Promise<string | undefined> {
-		const packageID = options.packageID;
+		const { packageID, requiredVersion } = options;
 		const packageName = options.packageName ?? packageID;
-		const moreInfoLink = options.moreInfoLink ?? pubGlobalDocsUrl;
-		const requiredVersion = options.requiredVersion;
 		const silent = !!options.silent;
-		const skipOptionalUpdates = !!options.skipOptionalUpdates;
-		let updateSilently = !!options.updateSilently;
 
 		let installedVersion = await this.getInstalledVersion(packageName, packageID);
 		const versionStatus = await this.checkVersionStatus(packageID, installedVersion, requiredVersion);
 
-		// If we have the latest version, or the update is not mandatory (UpdateRequired) and we were told to skip optional updates
+		// If we have the latest version, or the update is not mandatory (UpdateRequired) and we were told to skip optional updates,
 		// just bail and use the current version.
-		if (versionStatus === VersionStatus.Valid || (skipOptionalUpdates && versionStatus === VersionStatus.UpdateAvailable))
-			return installedVersion!;
+		if (versionStatus === VersionStatus.Valid || (options.skipOptionalUpdates && versionStatus === VersionStatus.UpdateAvailable))
+			return installedVersion;
 
-		if (silent)
-			updateSilently = true;
-
-		const activateForMe = versionStatus === VersionStatus.NotInstalled ? `Activate ${packageName}` : `Update ${packageName}`;
-		const message = versionStatus === VersionStatus.NotInstalled
-			? `${packageName} needs to be installed with 'pub global activate ${packageID}' to use this feature.`
-			: (
-				versionStatus === VersionStatus.UpdateRequired
-					? `${packageName} needs to be updated with 'pub global activate ${packageID}' to use this feature.`
-					: `A new version of ${packageName} is available and can be installed with 'pub global activate ${packageID}'.`
-			);
-
-		let action =
-			// If we need an update and we're allowed to auto-update, to the same as if the user
-			// clicked the activate button, otherwise prompt them.
-			updateSilently && ((versionStatus === VersionStatus.UpdateRequired || versionStatus === VersionStatus.UpdateAvailable) || silent)
-				? activateForMe
-				: await vs.window.showWarningMessage(message, activateForMe, moreInfoAction);
-
-		if (action === moreInfoAction) {
-			await envUtils.openInBrowser(moreInfoLink);
+		const isNotInstalled = versionStatus === VersionStatus.NotInstalled;
+		const shouldPrompt = !silent && (isNotInstalled || !options.updateSilently);
+		if (shouldPrompt && !await this.promptToActivate(packageName, packageID, versionStatus, options.moreInfoLink))
 			return undefined;
-		} else if (action === activateForMe) {
-			const actionName = versionStatus === VersionStatus.NotInstalled ? `Activating ${packageName}` : `Updating ${packageName}`;
 
-			const args = ["global", "activate", packageID];
-			try {
-				if (silent)
-					await this.runCommand(packageName, args);
-				else
-					await this.runCommandWithProgress(packageName, `${actionName}...`, args);
-				installedVersion = await this.getInstalledVersion(packageName, packageID);
-				const newVersionStatus = await this.checkVersionStatus(packageID, installedVersion);
-				if (newVersionStatus !== VersionStatus.Valid) {
-					this.logger.warn(`After installing ${packageID}, version status was ${VersionStatus[newVersionStatus]} and not Valid!`);
-				}
-				return installedVersion;
-			} catch (e) {
-				this.logger.error(e);
-				if (!silent) {
-					action = await vs.window.showErrorMessage(`${actionName} failed. Please try running 'pub global activate ${packageID}' manually.`, moreInfoAction);
-					if (action === moreInfoAction) {
-						await envUtils.openInBrowser(moreInfoLink);
-					}
-				}
-				return undefined;
+		const actionName = isNotInstalled ? `Activating ${packageName}` : `Updating ${packageName}`;
+		const args = ["global", "activate", packageID];
+		try {
+			await (silent
+				? this.runCommand(packageName, args)
+				: this.runCommandWithProgress(packageName, `${actionName}...`, args));
+			installedVersion = await this.getInstalledVersion(packageName, packageID);
+			const newVersionStatus = await this.checkVersionStatus(packageID, installedVersion);
+			if (newVersionStatus !== VersionStatus.Valid)
+				this.logger.warn(`After installing ${packageID}, version status was ${VersionStatus[newVersionStatus]} and not Valid!`);
+			return installedVersion;
+		} catch (e) {
+			this.logger.error(e);
+			if (!silent) {
+				const action = await vs.window.showErrorMessage(`${actionName} failed. Please try running 'pub global activate ${packageID}' manually.`, moreInfoAction);
+				await this.openMoreInfoIfSelected(action, options.moreInfoLink);
 			}
+			return undefined;
 		}
+	}
 
-		return undefined;
+	/** Prompts the user to install or update a package and returns whether they accepted. */
+	private async promptToActivate(packageName: string, packageID: string, versionStatus: VersionStatus, moreInfoLink?: string): Promise<boolean> {
+		const isNotInstalled = versionStatus === VersionStatus.NotInstalled;
+		const activateForMe = isNotInstalled ? `Activate ${packageName}` : `Update ${packageName}`;
+		const message = isNotInstalled
+			? `${packageName} needs to be installed with 'pub global activate ${packageID}' to use this feature.`
+			: versionStatus === VersionStatus.UpdateRequired
+				? `${packageName} needs to be updated with 'pub global activate ${packageID}' to use this feature.`
+				: `A new version of ${packageName} is available and can be installed with 'pub global activate ${packageID}'.`;
+
+		const action = await vs.window.showWarningMessage(message, activateForMe, moreInfoAction);
+		await this.openMoreInfoIfSelected(action, moreInfoLink);
+		return action === activateForMe;
+	}
+
+	private async openMoreInfoIfSelected(action: string | undefined, moreInfoLink = pubGlobalDocsUrl): Promise<void> {
+		if (action === moreInfoAction)
+			await envUtils.openInBrowser(moreInfoLink);
 	}
 
 	public async uninstall(packageID: string): Promise<void> {
