@@ -5,7 +5,7 @@ import * as f from "../../../shared/flutter/daemon_interfaces";
 import { DtdErrorCode, EventKind, ServiceMethod, Stream } from "../../../shared/services/tooling_daemon_services";
 import { PromiseCompleter } from "../../../shared/utils";
 import { activateWithoutAnalysis, captureLogMessages, captureUnhandledRejections, defer, delay, privateApi, sb, waitForResult } from "../../helpers";
-import { sendDtdSuccess, startClosingTcpServer, startFakeDtdProcess, startMockDtdWebSocketServer } from "../../tooling_daemon_helpers";
+import { getNonLocationEventKinds, sendDtdSuccess, startClosingTcpServer, startFakeDtdProcess, startMockDtdWebSocketServer } from "../../tooling_daemon_helpers";
 import { physicalAndroidMobile } from "../flutter_test_devices";
 
 // Tests for the events that `EditorServices` sends to the Dart Tooling Daemon,
@@ -223,13 +223,13 @@ describe("dart tooling daemon editor events", () => {
 
 		listenerGate.resolve(["android"]);
 		await delay(1);
-		assert.equal(sendEventSpy.called, false);
+		assert.deepStrictEqual(getNonLocationEventKinds(sendEventSpy), []);
 
 		emitters.resetInvocations();
 		emitters.fireAll();
 		await delay(1);
 		assert.equal(emitters.listenerInvocations, 0);
-		assert.equal(sendEventSpy.called, false);
+		assert.deepStrictEqual(getNonLocationEventKinds(sendEventSpy), []);
 		assert.deepStrictEqual(unhandledRejections, []);
 	});
 
@@ -262,7 +262,7 @@ describe("dart tooling daemon editor events", () => {
 		await delay(1);
 
 		assert.equal(emitters.listenerInvocations, 0);
-		assert.equal(sendEventSpy.called, false);
+		assert.deepStrictEqual(getNonLocationEventKinds(sendEventSpy), []);
 		assert.deepStrictEqual(unhandledRejections, []);
 	});
 });

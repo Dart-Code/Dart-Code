@@ -1,6 +1,7 @@
 import { strict as assert } from "assert";
 import * as net from "net";
 import * as ws from "ws";
+import { EventKind } from "../shared/services/tooling_daemon_services";
 import { defer, privateApi, waitForResult } from "./helpers";
 import { ChildProcessSpawnStub } from "./mocks/child_process_spawn_stub";
 
@@ -16,6 +17,16 @@ export interface MockDtdRequest {
 export function sendDtdSuccess(socket: ws.WebSocket, id: string | undefined): void {
 	if (id)
 		socket.send(JSON.stringify({ id, jsonrpc: "2.0", result: { type: "Success" } }));
+}
+
+/**
+ * Returns the `EventKind` values recorded by a `sendEvent` spy, excluding
+ * `activeLocationChanged` events from the daemon constructor's debounce timer.
+ */
+export function getNonLocationEventKinds(sendEventSpy: { getCalls(): ReadonlyArray<{ args: readonly unknown[] }> }): EventKind[] {
+	return sendEventSpy.getCalls()
+		.map((call) => (call.args[1] as { kind?: EventKind } | undefined)?.kind)
+		.filter((kind): kind is EventKind => kind !== undefined && kind !== EventKind.activeLocationChanged);
 }
 
 /**

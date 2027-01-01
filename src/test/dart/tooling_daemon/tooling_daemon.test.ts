@@ -16,7 +16,7 @@ import { getActiveRealFileEditor } from "../../../shared/vscode/editors";
 import { startFakeDebugSession } from "../../debug_helpers";
 import { activate, captureLogMessages, captureUnhandledRejections, closeAllOpenFiles, defer, delay, flutterHelloWorldMainFile, getRandomTempFolder, helloWorldFolder, helloWorldMainFile, openFile, privateApi, sb, setConfigForTest, waitForResult } from "../../helpers";
 import { ChildProcessSpawnStub } from "../../mocks/child_process_spawn_stub";
-import { sendDtdSuccess, startClosingTcpServer, startFakeDtdProcess, startMockDtdWebSocketServer } from "../../tooling_daemon_helpers";
+import { getNonLocationEventKinds, sendDtdSuccess, startClosingTcpServer, startFakeDtdProcess, startMockDtdWebSocketServer } from "../../tooling_daemon_helpers";
 
 // These are basic tests for DTD. There are also some tests in `../dart_debug`.
 describe("dart tooling daemon", () => {
@@ -913,10 +913,9 @@ describe("dart tooling daemon", () => {
 		await waitForResult(() => registerServiceSpy.callCount >= 6, "Editor services were not registered");
 		await Promise.all(registerServiceSpy.returnValues);
 
-		// Verify listeners are active while connected.
+		// Verify listeners are active while connected (ignoring any debounced activeLocationChanged).
 		triggerDebugSessionEvents("dtd-listener-test-session-before-close");
-		const sentKinds = sendEventSpy.getCalls().map((call) => (call.args[1] as { kind?: EventKind } | undefined)?.kind);
-		assert.deepStrictEqual(sentKinds, [
+		assert.deepStrictEqual(getNonLocationEventKinds(sendEventSpy), [
 			EventKind.debugSessionStarted,
 			EventKind.debugSessionChanged,
 			EventKind.debugSessionStopped,
@@ -928,7 +927,7 @@ describe("dart tooling daemon", () => {
 
 		triggerDebugSessionEvents("dtd-listener-test-session-after-close");
 		await delay(1);
-		assert.equal(sendEventSpy.called, false);
+		assert.deepStrictEqual(getNonLocationEventKinds(sendEventSpy), []);
 		assert.deepStrictEqual(unhandledRejections, []);
 	});
 
@@ -954,7 +953,7 @@ describe("dart tooling daemon", () => {
 
 		triggerDebugSessionEvents();
 		await delay(1);
-		assert.equal(sendEventSpy.called, false);
+		assert.deepStrictEqual(getNonLocationEventKinds(sendEventSpy), []);
 		assert.deepStrictEqual(unhandledRejections, []);
 	});
 
@@ -980,7 +979,7 @@ describe("dart tooling daemon", () => {
 
 		triggerDebugSessionEvents();
 		await delay(1);
-		assert.equal(sendEventSpy.called, false);
+		assert.deepStrictEqual(getNonLocationEventKinds(sendEventSpy), []);
 		assert.deepStrictEqual(unhandledRejections, []);
 	});
 });
