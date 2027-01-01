@@ -1,8 +1,8 @@
 import { strict as assert } from "assert";
 import { fsPath } from "../../../shared/utils/fs";
 import { TestOutlineVisitor } from "../../../shared/utils/outline";
-import { parseTestNameFromOutline, makeRegexForTests } from "../../../shared/utils/test";
-import { activate, getExpectedOutline, getPackages, helloWorldTestDiscoveryFile, helloWorldTestDynamicFile, helloWorldTestMainFile, logger, openFile } from "../../helpers";
+import { getTestSelectionForOutline, makeRegexForTests, parseTestNameFromOutline } from "../../../shared/utils/test";
+import { activate, getExpectedOutline, getPackages, helloWorldRenameTestFile, helloWorldTestDiscoveryFile, helloWorldTestDynamicFile, helloWorldTestMainFile, logger, openFile, setTestContent } from "../../helpers";
 
 describe("test_outline_visitor", () => {
 
@@ -218,5 +218,48 @@ describe("test_outline_visitor", () => {
 			makeRegexForTests([{ name: "price ${\"unterminated", isDynamic: true, isGroup: true, position: undefined }]),
 			"^price \\$\\{\"unterminated",
 		);
+	});
+
+	it("skips unnamed group('') wrappers while preserving empty segments for child tests and subgroups", async () => {
+		await openFile(helloWorldRenameTestFile);
+		await setTestContent(`
+import "package:test/test.dart";
+
+void main() {
+  group("", () {
+    test("top unnamed", () {});
+    group("nested", () {
+      test("leaf", () {});
+    });
+  });
+  group("named outer", () {
+    group("", () {
+      test("inner", () {});
+    });
+  });
+}
+		`.trim());
+		const outline = await getExpectedOutline();
+
+		const visitor = new TestOutlineVisitor(logger, fsPath(helloWorldRenameTestFile));
+		visitor.visit(outline);
+
+		assert.deepStrictEqual(
+			visitor.tests.map((test) => ({ fullName: test.fullName, isGroup: test.isGroup })),
+			[
+				{ fullName: " top unnamed", isGroup: false },
+				{ fullName: " nested", isGroup: true },
+				{ fullName: " nested leaf", isGroup: false },
+				{ fullName: "named outer", isGroup: true },
+				{ fullName: "named outer  inner", isGroup: false },
+			],
+		);
+
+		const topUnnamedRegex = new RegExp(makeRegexForTests([getTestSelectionForOutline(visitor.tests[0])]));
+		assert.equal(topUnnamedRegex.test(" top unnamed"), true);
+		assert.equal(topUnnamedRegex.test("top unnamed"), false);
+
+		const innerRegex = new RegExp(makeRegexForTests([getTestSelectionForOutline(visitor.tests[4])]));
+		assert.equal(innerRegex.test("named outer  inner"), true);
 	});
 });
