@@ -1,8 +1,10 @@
 import { strict as assert } from "assert";
+import * as path from "path";
 import * as vs from "vscode";
+import { Outline } from "../../../shared/analysis/lsp/custom_protocol";
 import { disposeAll } from "../../../shared/utils";
 import { fsPath } from "../../../shared/utils/fs";
-import { activate, addLaunchConfigsForTest, defer, extApi, getCodeLens, getPackages, helloWorldFolder, helloWorldMainFile, helloWorldTestFolder, helloWorldTestMainFile, openFile, positionOf, privateApi, waitForResult } from "../../helpers";
+import { activate, addLaunchConfigsForTest, defer, extApi, getCodeLens, getExpectedOutline, getPackages, helloWorldFolder, helloWorldMainFile, helloWorldTestFolder, helloWorldTestMainFile, openFile, positionOf, privateApi, sb, waitForResult } from "../../helpers";
 
 describe("main_code_lens", () => {
 	before("get packages", () => getPackages());
@@ -318,5 +320,37 @@ describe("main_code_lens", () => {
 			const codeLensForTarget = fileCodeLens.filter((cl) => cl.range.start.line === targetPos.line);
 			assert.equal(codeLensForTarget.length, 0);
 		});
+	});
+
+	it("logs staleness when outline end position is past EOF", async () => {
+		const editor = await openFile(helloWorldMainFile);
+		const freshOutline = await getExpectedOutline(editor.document);
+		const expectedEnd = editor.document.positionAt(editor.document.getText().length);
+		const filename = path.basename(fsPath(helloWorldMainFile));
+
+		const staleOutline = JSON.parse(JSON.stringify(freshOutline)) as Outline;
+		staleOutline.range.end.line = editor.document.lineCount + 2;
+		staleOutline.range.end.character = 1;
+
+		const getOutlineStub = sb.stub(privateApi.fileTracker, "getOutlineFor").returns(staleOutline);
+		const loggerSpy = sb.spy(privateApi.logger, "info");
+
+		await getCodeLens(editor.document);
+		assert.ok(loggerSpy.calledWithMatch(`Outline for ${filename} ends at ${staleOutline.range.end.line}:${staleOutline.range.end.character} but expected ${expectedEnd.line}:${expectedEnd.character}, so main CodeLens may be stale`));
+
+		// Also verify out-of-bounds character offset on the last line is detected.
+		staleOutline.range.end.line = expectedEnd.line;
+		staleOutline.range.end.character = expectedEnd.character + 5;
+		loggerSpy.resetHistory();
+
+		await getCodeLens(editor.document);
+		assert.ok(loggerSpy.calledWithMatch(`Outline for ${filename} ends at ${staleOutline.range.end.line}:${staleOutline.range.end.character} but expected ${expectedEnd.line}:${expectedEnd.character}, so main CodeLens may be stale`));
+
+		// Matching outline does not log staleness.
+		getOutlineStub.returns(freshOutline);
+		loggerSpy.resetHistory();
+
+		await getCodeLens(editor.document);
+		assert.equal(loggerSpy.calledWithMatch("so main CodeLens may be stale"), false);
 	});
 });
