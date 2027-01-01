@@ -68,6 +68,7 @@ describe("extension", () => {
 		await flutterExt.activate();
 		await waitForResult(() => /^Flutter extension: .+ \(activated\)$/m.test(privateApi.getLogHeader()), "Expected log header to show Flutter extension as activated");
 	});
+
 	it("clears flutterDaemon, deviceManager, and FLUTTER_ROOT when reloading into a Dart-only workspace", async () => {
 		await activateWithoutAnalysis();
 		await waitForResult(() => !!privateApi.deviceManager?.currentDevice, "Expected a Flutter device to be selected");
@@ -124,6 +125,7 @@ describe("extension", () => {
 			await assert.rejects(() => reloadedDtd.callMethod(ServiceMethod.editorGetDevices));
 		}
 	});
+
 	it("clears maybeAnalyzer, flutterDaemon, deviceManager, and FLUTTER_ROOT when reloading with missing SDKs", async () => {
 		await activateWithoutAnalysis();
 		const initialAnalyzer = privateApi.analyzer;

@@ -1088,6 +1088,9 @@ export async function deactivate(isRestart = false, reason: ExtensionRestartReas
 	const analyzer = maybeAnalyzer;
 	const daemon = flutterDaemon;
 	clearSessionState();
+	// Clear session-scoped privateApi properties only on permanent deactivation. During a restart,
+	// activate() replaces them once ready (or clears them on a missing-SDK early exit); clearing
+	// them here would transiently expose undefined (e.g. analyzer) to tests polling for a reload.
 	if (!isRestart)
 		setPrivateApi();
 
