@@ -88,11 +88,11 @@ function stubWebviewApis() {
 		};
 		return panel;
 	});
-	sb.stub(vs.window, "registerWebviewViewProvider").callsFake((id: string, provider: vs.WebviewViewProvider) => {
+	const registerWebviewViewProvider = sb.stub(vs.window, "registerWebviewViewProvider").callsFake((id: string, provider: vs.WebviewViewProvider) => {
 		providers.set(id, provider);
 		return { dispose: () => providers.delete(id) };
 	});
-	return { panels, providers };
+	return { panels, providers, registerWebviewViewProvider };
 }
 
 function fakeView(rec: ReturnType<typeof createRecorder>, onDidDispose?: vs.Event<void>): vs.WebviewView {
@@ -925,5 +925,131 @@ describe("DevTools and Widget Preview webviews", () => {
 		disposeEmitter.fire();
 		await disposedResolvePromise;
 		assert.equal(disposedRec.latestHtml, "");
+	});
+
+	it("resolves FlutterDtdSidebar and PropertyEditor webviews with DevTools URLs, DTD auth URLs, and embed flags", async () => {
+		const { providers, registerWebviewViewProvider } = stubWebviewApis();
+		assert.ok(privateApi.webViewsForTest);
+		setFirebaseEnv(true);
+
+		const getPostedUrls = (message: unknown): { viewUrl: string; authUrls: string[] | undefined } => {
+			assert.ok(message && typeof message === "object" && "command" in message && "urls" in message);
+			assert.equal(message.command, "_dart-code.setUrls");
+			assert.ok(message.urls && typeof message.urls === "object" && "viewUrl" in message.urls && typeof message.urls.viewUrl === "string");
+			const authUrls = "authUrls" in message.urls ? message.urls.authUrls : undefined;
+			assert.ok(authUrls === undefined || (Array.isArray(authUrls) && authUrls.every((u): u is string => typeof u === "string")));
+			return { authUrls, viewUrl: message.urls.viewUrl };
+		};
+
+		// FlutterDtdSidebar with DTD URI and legacy embed=true flag.
+		const sidebar = privateApi.webViewsForTest.createFlutterDtdSidebar();
+		defer("Dispose FlutterDtdSidebar", () => sidebar.dispose());
+		const sidebarProvider = providers.get("dartFlutterSidebar");
+		assert.ok(sidebarProvider);
+		assert.ok(registerWebviewViewProvider.calledWithExactly(
+			"dartFlutterSidebar",
+			sidebarProvider,
+			{ webviewOptions: { retainContextWhenHidden: true } },
+		));
+
+		const dtdUriStub = sb.stub(privateApi.devTools, "dtdUri").get(() => Promise.resolve("ws://127.0.0.1:54321/ws"));
+		const embedFlagStub = sb.stub(privateApi.dartCapabilities, "requiresDevToolsEmbedFlag").get(() => true);
+
+		const sidebarRec = createRecorder();
+		await sidebarProvider.resolveWebviewView(fakeView(sidebarRec), { state: undefined }, fakeCancellationToken);
+		assert.deepStrictEqual(sidebarRec.webview.options, { enableScripts: true, localResourceRoots: [] });
+		parseAndAssertStrictHtml(sidebarRec.latestHtml);
+		assert.equal(sidebarRec.postedMessages.length, 1);
+		const sidebarUrls = getPostedUrls(sidebarRec.postedMessages[0]);
+		assert.ok(sidebarUrls.viewUrl.startsWith("http://127.0.0.1:9100/editorSidebar?"));
+		assert.deepStrictEqual(sidebarUrls.authUrls, ["http://127.0.0.1:54321/"]);
+
+		const sidebarHarness = createHarness(sidebarRec.latestHtml, "devToolsFrame", { onPost: (m) => sidebarRec.fireReceiveMessage(m) });
+		await sidebarHarness.dispatchMessage({ data: sidebarRec.postedMessages[0], origin: "vscode-webview://host", source: null });
+		assert.ok(sidebarHarness.frame.src.startsWith(sidebarUrls.viewUrl));
+		assert.ok(sidebarHarness.frame.src.includes("&embed=true&embedMode=one&"));
+		assert.deepStrictEqual(sidebarHarness.authFrames.map((f) => f.src), ["http://127.0.0.1:54321/"]);
+
+		// Without a DTD URI, authUrls is omitted.
+		dtdUriStub.restore();
+		sb.stub(privateApi.devTools, "dtdUri").get(() => undefined);
+		const sidebarNoDtdRec = createRecorder();
+		await sidebarProvider.resolveWebviewView(fakeView(sidebarNoDtdRec), { state: undefined }, fakeCancellationToken);
+		assert.equal(sidebarNoDtdRec.postedMessages.length, 1);
+		const sidebarNoDtdUrls = getPostedUrls(sidebarNoDtdRec.postedMessages[0]);
+		assert.ok(sidebarNoDtdUrls.viewUrl.startsWith("http://127.0.0.1:9100/editorSidebar?"));
+		assert.equal(sidebarNoDtdUrls.authUrls, undefined);
+
+		sidebar.dispose();
+		assert.equal(providers.has("dartFlutterSidebar"), false);
+
+		// PropertyEditor without legacy embed=true flag.
+		embedFlagStub.restore();
+		sb.stub(privateApi.dartCapabilities, "requiresDevToolsEmbedFlag").get(() => false);
+		const propertyEditor = privateApi.webViewsForTest.createPropertyEditor();
+		defer("Dispose PropertyEditor", () => propertyEditor.dispose());
+		const propProvider = providers.get("flutterPropertyEditor");
+		assert.ok(propProvider);
+		assert.ok(registerWebviewViewProvider.calledWithExactly(
+			"flutterPropertyEditor",
+			propProvider,
+			{ webviewOptions: { retainContextWhenHidden: true } },
+		));
+
+		const propRec = createRecorder();
+		await propProvider.resolveWebviewView(fakeView(propRec), { state: undefined }, fakeCancellationToken);
+		parseAndAssertStrictHtml(propRec.latestHtml);
+		assert.equal(propRec.postedMessages.length, 1);
+		const propUrls = getPostedUrls(propRec.postedMessages[0]);
+		assert.ok(propUrls.viewUrl.startsWith("http://127.0.0.1:9100/propertyEditor?"));
+
+		const propHarness = createHarness(propRec.latestHtml, "devToolsFrame");
+		await propHarness.dispatchMessage({ data: propRec.postedMessages[0], origin: "vscode-webview://host", source: null });
+		assert.ok(propHarness.frame.src.includes("&embedMode=one&"));
+		assert.equal(propHarness.frame.src.includes("embed=true"), false);
+
+		propertyEditor.dispose();
+		assert.equal(providers.has("flutterPropertyEditor"), false);
+	});
+
+	it("shows an unavailable fallback when DevTools fails to start for FlutterDtdSidebar and PropertyEditor", async () => {
+		const { providers } = stubWebviewApis();
+		const webViewsForTest = privateApi.webViewsForTest;
+		assert.ok(webViewsForTest);
+		sb.stub(privateApi.devTools, "start").resolves(undefined);
+		const urlForStub = sb.stub(privateApi.devTools, "urlFor").resolves(undefined);
+
+		const cases = [
+			{
+				create: () => webViewsForTest.createFlutterDtdSidebar(),
+				pageName: "Flutter Sidebar",
+				route: "editorSidebar",
+				viewId: "dartFlutterSidebar",
+			},
+			{
+				create: () => webViewsForTest.createPropertyEditor(),
+				pageName: "Flutter Property Editor",
+				route: "propertyEditor",
+				viewId: "flutterPropertyEditor",
+			},
+		];
+
+		for (const { create, pageName, route, viewId } of cases) {
+			const view = create();
+			defer(`Dispose ${pageName}`, () => view.dispose());
+			const provider = providers.get(viewId);
+			assert.ok(provider);
+			const rec = createRecorder();
+			await provider.resolveWebviewView(fakeView(rec), { state: undefined }, fakeCancellationToken);
+
+			assert.ok(urlForStub.calledWithExactly(route));
+			assert.ok(rec.latestHtml.includes(`<h1>${pageName} Unavailable</h1>`));
+			assert.ok(rec.latestHtml.includes(`The ${pageName} requires DevTools but DevTools failed to start.`));
+			assert.equal(rec.postedMessages.length, 0);
+			assert.equal(rec.webview.options.enableScripts, undefined);
+
+			view.dispose();
+			assert.equal(providers.has(viewId), false);
+		}
 	});
 });
