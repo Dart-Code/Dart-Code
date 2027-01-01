@@ -829,10 +829,13 @@ export class InteractiveFormsFeature implements StaticFeature {
 
 			let debounceTimeout: NodeJS.Timeout | undefined;
 			let isResolved = false;
+			let latestRequestId = 0;
+			const isStale = (requestId: number) => isResolved || requestId !== latestRequestId;
 
 			// Call "interactive/listEnum" and render result as entries as quick
 			// pick items.
 			const search = async (query: string) => {
+				const requestId = ++latestRequestId;
 				quickPick.busy = true;
 				try {
 					const params: InteractiveListEnumParams = {
@@ -841,6 +844,7 @@ export class InteractiveFormsFeature implements StaticFeature {
 						query: query
 					};
 					const response = await this.interactiveListEnum(params);
+					if (isStale(requestId)) return;
 
 					if (!response) {
 						quickPick.items = [];
@@ -853,10 +857,11 @@ export class InteractiveFormsFeature implements StaticFeature {
 						value: entry.value
 					}));
 				} catch (e) {
+					if (isStale(requestId)) return;
 					console.error('Error fetching enum options:', e);
 					quickPick.items = [];
 				} finally {
-					quickPick.busy = false;
+					if (!isStale(requestId)) quickPick.busy = false;
 				}
 			};
 
@@ -866,6 +871,7 @@ export class InteractiveFormsFeature implements StaticFeature {
 			});
 
 			quickPick.onDidAccept(() => {
+				clearTimeout(debounceTimeout);
 				const selection = quickPick.selectedItems[0];
 				isResolved = true;
 				resolve(selection ? selection.value : undefined);
@@ -873,7 +879,11 @@ export class InteractiveFormsFeature implements StaticFeature {
 			});
 
 			quickPick.onDidHide(() => {
-				if (!isResolved) resolve(undefined);
+				clearTimeout(debounceTimeout);
+				if (!isResolved) {
+					isResolved = true;
+					resolve(undefined);
+				}
 				quickPick.dispose();
 			});
 
