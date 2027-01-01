@@ -14,8 +14,9 @@ import { fsPath } from "../../../shared/utils/fs";
 import { waitFor } from "../../../shared/utils/promises";
 import { getActiveRealFileEditor } from "../../../shared/vscode/editors";
 import { startFakeDebugSession } from "../../debug_helpers";
-import { activate, closeAllOpenFiles, defer, delay, flutterHelloWorldMainFile, getRandomTempFolder, helloWorldFolder, helloWorldMainFile, openFile, privateApi, sb, setConfigForTest, waitForResult } from "../../helpers";
+import { activate, captureLogMessages, captureUnhandledRejections, closeAllOpenFiles, defer, delay, flutterHelloWorldMainFile, getRandomTempFolder, helloWorldFolder, helloWorldMainFile, openFile, privateApi, sb, setConfigForTest, waitForResult } from "../../helpers";
 import { ChildProcessSpawnStub } from "../../mocks/child_process_spawn_stub";
+import { sendDtdSuccess, startClosingTcpServer, startFakeDtdProcess, startMockDtdWebSocketServer } from "../../tooling_daemon_helpers";
 
 // These are basic tests for DTD. There are also some tests in `../dart_debug`.
 describe("dart tooling daemon", () => {
@@ -863,50 +864,18 @@ describe("dart tooling daemon", () => {
 		assert.equal(callMethod.called, false);
 	});
 
-	async function startFakeDtdProcess(wsUri: string) {
-		assert.ok(privateApi.createToolingDaemonForTest);
-		const spawn = ChildProcessSpawnStub.dartToolingDaemon({ manual: true });
-		const testDaemon = privateApi.createToolingDaemonForTest();
-		defer("Dispose test daemon", () => testDaemon.dispose());
-
-		await waitForResult(() => spawn.processes.length === 1, "DTD process did not spawn");
-		spawn.processes[0].stdout.emit("data", Buffer.from(`{"tooling_daemon_details":{"trusted_client_secret":"test-secret","uri":${JSON.stringify(wsUri)}}}\n`));
-		return testDaemon;
-	}
-
-	function triggerDebugSessionEvents() {
-		const session = startFakeDebugSession({ debuggerType: DebuggerType.Dart, id: "dtd-listener-test-session" });
+	function triggerDebugSessionEvents(id = "dtd-listener-test-session") {
+		const session = startFakeDebugSession({ debuggerType: DebuggerType.Dart, id });
 		privateApi.debugCommands.handleDebugSessionCustomEvent({ body: {}, event: "flutter.appStarted", session });
 		privateApi.debugCommands.handleDebugSessionEnd(session);
 	}
 
 	it("skips registerServices and leaves no debug listeners when WebSocket fails before opening", async () => {
-		// Accept and immediately destroy TCP connections so the WebSocket fails
-		// before opening while the fake DTD process stays alive.
-		const serverConnections = new Set<net.Socket>();
-		const server = net.createServer((conn) => {
-			serverConnections.add(conn);
-			conn.on("close", () => serverConnections.delete(conn));
-			conn.destroy();
-		}).listen(0, "127.0.0.1");
-		await new Promise<void>((resolve) => server.once("listening", resolve));
-		defer("Close TCP server", () => {
-			for (const conn of serverConnections)
-				conn.destroy();
-			return new Promise<void>((resolve) => server.close(() => resolve()));
-		});
+		const { wsUri } = await startClosingTcpServer();
+		const logMessages = captureLogMessages();
+		const unhandledRejections = captureUnhandledRejections();
 
-		const logMessages: string[] = [];
-		const logListener = privateApi.logger.onLog((msg: LogMessage) => logMessages.push(msg.message));
-		defer("Dispose log listener", () => logListener.dispose());
-
-		const unhandledRejections: unknown[] = [];
-		const rejectionHandler = (reason: unknown) => unhandledRejections.push(reason);
-		process.on("unhandledRejection", rejectionHandler);
-		defer("Remove unhandledRejection listener", () => process.off("unhandledRejection", rejectionHandler));
-
-		const port = (server.address() as net.AddressInfo).port;
-		const testDaemon = await startFakeDtdProcess(`ws://127.0.0.1:${port}/ws`);
+		const testDaemon = await startFakeDtdProcess(wsUri);
 		const registerServiceSpy = sb.spy(testDaemon.daemon, "registerService");
 		const sendEventSpy = sb.spy(testDaemon.daemon, "sendEvent");
 
@@ -931,83 +900,88 @@ describe("dart tooling daemon", () => {
 		);
 	});
 
-	it("does not leak debug listeners when EditorServices.register fails or WebSocket closes after opening", async () => {
-		const server = new ws.WebSocketServer({ host: "127.0.0.1", port: 0 });
-		await new Promise<void>((resolve) => server.once("listening", resolve));
-		const activeSockets = new Set<ws.WebSocket>();
-		server.on("connection", (socket) => {
-			activeSockets.add(socket);
-			socket.on("close", () => activeSockets.delete(socket));
-			socket.on("message", (data) => {
-				if (!Buffer.isBuffer(data))
-					return;
-				const msg = JSON.parse(data.toString("utf8")) as { id?: string };
-				if (msg.id)
-					socket.send(JSON.stringify({ id: msg.id, jsonrpc: "2.0", result: { type: "Success" } }));
-			});
-		});
-		defer("Close WebSocket server", () => {
-			for (const socket of activeSockets)
-				socket.terminate();
-			return new Promise<void>((resolve) => server.close(() => resolve()));
-		});
+	it("disposes debug listeners when WebSocket closes after opening", async () => {
+		const { closeAllSockets, wsUri } = await startMockDtdWebSocketServer();
+		const logMessages = captureLogMessages();
+		const unhandledRejections = captureUnhandledRejections();
 
-		const logMessages: string[] = [];
-		const logListener = privateApi.logger.onLog((msg: LogMessage) => logMessages.push(msg.message));
-		defer("Dispose log listener", () => logListener.dispose());
+		const testDaemon = await startFakeDtdProcess(wsUri);
+		const registerServiceSpy = sb.spy(testDaemon.daemon, "registerService");
+		const sendEventSpy = sb.spy(testDaemon.daemon, "sendEvent");
 
-		// Case 1: WebSocket opens and services register, then WebSocket closes while DTD process stays alive.
-		const port = (server.address() as net.AddressInfo).port;
-		const connectedDaemon = await startFakeDtdProcess(`ws://127.0.0.1:${port}/ws`);
-		const registerServiceSpy = sb.spy(connectedDaemon.daemon, "registerService");
-		const connectedSendEventSpy = sb.spy(connectedDaemon.daemon, "sendEvent");
-
-		assert.ok(await connectedDaemon.daemon.connected);
+		assert.ok(await testDaemon.daemon.connected);
 		await waitForResult(() => registerServiceSpy.callCount >= 6, "Editor services were not registered");
 		await Promise.all(registerServiceSpy.returnValues);
-		await Promise.resolve();
 
-		for (const socket of activeSockets)
-			socket.close();
+		// Verify listeners are active while connected.
+		triggerDebugSessionEvents("dtd-listener-test-session-before-close");
+		const sentKinds = sendEventSpy.getCalls().map((call) => (call.args[1] as { kind?: EventKind } | undefined)?.kind);
+		assert.deepStrictEqual(sentKinds, [
+			EventKind.debugSessionStarted,
+			EventKind.debugSessionChanged,
+			EventKind.debugSessionStopped,
+		]);
+		sendEventSpy.resetHistory();
+
+		closeAllSockets();
+		await waitForResult(() => logMessages.some((m) => m.includes("DTD WebSocket connection closed")), "WebSocket close was not handled");
+
+		triggerDebugSessionEvents("dtd-listener-test-session-after-close");
+		await delay(1);
+		assert.equal(sendEventSpy.called, false);
+		assert.deepStrictEqual(unhandledRejections, []);
+	});
+
+	it("does not leak debug listeners when WebSocket closes mid-registration", async () => {
+		const { wsUri } = await startMockDtdWebSocketServer((socket, msg) => {
+			if (msg.method === ServiceMethod.registerService)
+				socket.terminate();
+			else
+				sendDtdSuccess(socket, msg.id);
+		});
+		const logMessages = captureLogMessages();
+		const unhandledRejections = captureUnhandledRejections();
+
+		const testDaemon = await startFakeDtdProcess(wsUri);
+		const registerServiceSpy = sb.spy(testDaemon.daemon, "registerService");
+		const sendEventSpy = sb.spy(testDaemon.daemon, "sendEvent");
+
+		assert.ok(await testDaemon.daemon.connected);
+		await waitForResult(() => registerServiceSpy.callCount >= 6, "registerService calls were not started");
+		const results = await Promise.allSettled(registerServiceSpy.returnValues);
+		assert.ok(results.some((r) => r.status === "rejected"), "Expected at least one registerService call to reject");
 		await waitForResult(() => logMessages.some((m) => m.includes("DTD WebSocket connection closed")), "WebSocket close was not handled");
 
 		triggerDebugSessionEvents();
-		assert.equal(connectedSendEventSpy.called, false);
+		await delay(1);
+		assert.equal(sendEventSpy.called, false);
+		assert.deepStrictEqual(unhandledRejections, []);
+	});
 
-		// Case 2: WebSocket opens and closes while EditorServices.register() requests are in flight.
-		let closeOnRegisterService = false;
-		server.on("connection", (socket) => {
-			socket.on("message", (data) => {
-				if (!closeOnRegisterService || !Buffer.isBuffer(data))
-					return;
-				const msg = JSON.parse(data.toString("utf8")) as { method?: string };
-				if (msg.method === ServiceMethod.registerService)
-					socket.close();
-			});
+	it("does not leak debug listeners when EditorServices.register fails", async () => {
+		const { wsUri } = await startMockDtdWebSocketServer((socket, msg) => {
+			if (msg.method === ServiceMethod.registerService && msg.params?.method === "hotReload")
+				socket.send(JSON.stringify({ id: msg.id, jsonrpc: "2.0", error: { code: -32000, message: "Registration failed" } }));
+			else
+				sendDtdSuccess(socket, msg.id);
 		});
-		closeOnRegisterService = true;
-		const midRegDaemon = await startFakeDtdProcess(`ws://127.0.0.1:${port}/ws`);
-		const midRegRegisterSpy = sb.spy(midRegDaemon.daemon, "registerService");
-		const midRegSendEventSpy = sb.spy(midRegDaemon.daemon, "sendEvent");
+		const logMessages = captureLogMessages();
+		const unhandledRejections = captureUnhandledRejections();
 
-		assert.ok(await midRegDaemon.daemon.connected);
-		await waitForResult(() => midRegRegisterSpy.callCount >= 1, "registerService was not called");
-		await Promise.allSettled(midRegRegisterSpy.returnValues);
-		await Promise.resolve();
+		const testDaemon = await startFakeDtdProcess(wsUri);
+		const registerServiceSpy = sb.spy(testDaemon.daemon, "registerService");
+		const sendEventSpy = sb.spy(testDaemon.daemon, "sendEvent");
+
+		assert.ok(await testDaemon.daemon.connected);
+		await waitForResult(() => registerServiceSpy.callCount >= 6, "registerService calls were not started");
+		const results = await Promise.allSettled(registerServiceSpy.returnValues);
+		assert.ok(results.some((r) => r.status === "rejected"), "Expected registerService call to reject");
+		await waitForResult(() => logMessages.some((m) => m.includes("Registration failed")), "Registration failure was not logged");
+
 		triggerDebugSessionEvents();
-		assert.equal(midRegSendEventSpy.called, false);
-
-		// Case 3: EditorServices.register() fails directly (e.g. registerService rejects while open/undisposed).
-		assert.ok(privateApi.createToolingDaemonForTest);
-		ChildProcessSpawnStub.dartToolingDaemon({ manual: true });
-		const failingDaemon = privateApi.createToolingDaemonForTest();
-		defer("Dispose failing test daemon", () => failingDaemon.dispose());
-		sb.stub(failingDaemon.daemon, "registerService").rejects(new Error("Registration failed"));
-		const failingSendEventSpy = sb.spy(failingDaemon.daemon, "sendEvent");
-
-		await assert.rejects(failingDaemon.registerEditorServices(), /Registration failed/);
-		triggerDebugSessionEvents();
-		assert.equal(failingSendEventSpy.called, false);
+		await delay(1);
+		assert.equal(sendEventSpy.called, false);
+		assert.deepStrictEqual(unhandledRejections, []);
 	});
 });
 

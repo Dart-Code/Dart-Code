@@ -839,7 +839,6 @@ export async function activate(context: vs.ExtensionContext, isRestart = false) 
 				return {
 					daemon,
 					dispose: () => daemon.dispose(),
-					registerEditorServices: () => daemon.registerEditorServicesForTest(),
 				};
 			}
 			: undefined,

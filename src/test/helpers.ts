@@ -9,7 +9,7 @@ import { FlutterOutline, Outline } from "../shared/analysis/lsp/custom_protocol"
 import { dartCodeExtensionIdentifier, isDartCodeTestRun, isWin } from "../shared/constants";
 import { BasicDebugConfiguration, DartLaunchArgs } from "../shared/debugging/interfaces";
 import { DebuggerType, LogCategory, TestStatus } from "../shared/enums";
-import { IAmDisposable, Logger } from "../shared/interfaces";
+import { IAmDisposable, Logger, LogMessage } from "../shared/interfaces";
 import { captureLogs } from "../shared/logging";
 import { internalApiSymbol } from "../shared/symbols";
 import { TestDoneNotification } from "../shared/test_protocol";
@@ -1853,6 +1853,29 @@ export function validateExpectedEnv(e: Record<string, string | number | null>) {
  */
 export function fixPath(p: string) {
 	return isWin ? `Z:${p.replaceAll("/", "\\")}` : p;
+}
+
+/**
+ * Captures messages logged through `privateApi.logger` for the duration of the current test
+ * and automatically disposes the listener during test teardown.
+ */
+export function captureLogMessages(): string[] {
+	const logMessages: string[] = [];
+	const logListener = privateApi.logger.onLog((msg: LogMessage) => logMessages.push(msg.message));
+	defer("Dispose log listener", () => logListener.dispose());
+	return logMessages;
+}
+
+/**
+ * Captures `unhandledRejection` reasons for the duration of the current test
+ * and automatically removes the listener during test teardown.
+ */
+export function captureUnhandledRejections(): unknown[] {
+	const unhandledRejections: unknown[] = [];
+	const handler = (reason: unknown) => unhandledRejections.push(reason);
+	process.on("unhandledRejection", handler);
+	defer("Remove unhandledRejection listener", () => process.off("unhandledRejection", handler));
+	return unhandledRejections;
 }
 
 /**

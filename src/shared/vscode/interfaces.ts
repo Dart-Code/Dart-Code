@@ -322,7 +322,6 @@ export interface InternalExtensionApi {
 	};
 	createToolingDaemonForTest?: (options?: { withDeviceManager?: boolean }) => {
 		daemon: DartToolingDaemon;
-		registerEditorServices(): Promise<void>;
 		dispose(): void;
 	};
 	ensureFlutterInitialized?: (flutterScript: string) => Promise<void>;

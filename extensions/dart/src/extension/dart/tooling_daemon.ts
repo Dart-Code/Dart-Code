@@ -34,6 +34,8 @@ export class VsCodeDartToolingDaemon extends DartToolingDaemon {
 		dartCapabilities: DartCapabilities,
 		workingDirectory: string | undefined,
 		deviceManager: FlutterDeviceManager | undefined,
+		// Optional flag to skip global UI registration (command, status bar item,
+		// context key, and reload prompts) for isolated test daemons.
 		private readonly registerGlobalUi = true,
 	) {
 		const additionalArgs = config.toolingDaemonAdditionalArgs;
@@ -45,10 +47,12 @@ export class VsCodeDartToolingDaemon extends DartToolingDaemon {
 			additionalArgs,
 			config.maxLogLineLength,
 			getToolEnv,
-			(log, options) => promptToReloadExtension(log, {
-				...options,
-				additionalArgsSettings: additionalArgs?.length ? ["dart.toolingDaemonAdditionalArgs"] : undefined,
-			}),
+			registerGlobalUi
+				? (log, options) => promptToReloadExtension(log, {
+					...options,
+					additionalArgsSettings: additionalArgs?.length ? ["dart.toolingDaemonAdditionalArgs"] : undefined,
+				})
+				: () => Promise.resolve(),
 		);
 		context.subscriptions.push(this);
 
@@ -119,14 +123,6 @@ export class VsCodeDartToolingDaemon extends DartToolingDaemon {
 		await Promise.all([
 			this.editorServices.register(),
 		]);
-	}
-
-	/**
-	 * Registers `Editor` services with DTD. Exposed for test harnesses so tests
-	 * do not need to access private fields.
-	 */
-	public registerEditorServicesForTest(): Promise<void> {
-		return this.editorServices.register();
 	}
 
 	protected async handleOpen() {
@@ -351,49 +347,6 @@ class EditorServices implements IAmDisposable {
 		if (this.disposed)
 			return;
 
-		await Promise.all([
-			this.deviceManager
-				? this.daemon.registerService(Service.Editor, "getDevices", undefined, async () => {
-					const supportedTypes = await this.deviceManager?.getSupportedPlatformsForWorkspace();
-					const isSupported = (d: Device) => this.deviceManager?.isSupported(supportedTypes, d) ?? true;
-					return {
-						devices: this.deviceManager?.getDevicesSortedByName().map((d) => this.asDtdEditorDevice(d, isSupported(d))) ?? [],
-						selectedDeviceId: this.deviceManager?.currentDevice?.id,
-						type: "GetDevicesResult",
-					};
-				})
-				: undefined,
-			this.daemon.registerService(Service.Editor, "getActiveLocation", undefined, () => ({
-				...this.activeLocation,
-				type: "ActiveLocation",
-			})),
-			this.daemon.registerService(Service.Editor, "navigateToCode", undefined, (params: unknown) => this.navigateToCode(params)),
-			this.daemon.registerService(Service.Editor, "getDebugSessions", undefined, () => ({
-				debugSessions: debugSessions.map((d) => this.asDtdEditorDebugSession(d)),
-				type: "GetDebugSessionsResult",
-			})),
-			this.deviceManager
-				? this.daemon.registerService(Service.Editor, "selectDevice", undefined, (params: unknown) => this.selectDevice(params))
-				: undefined,
-			this.deviceManager
-				? this.daemon.registerService(Service.Editor, "enablePlatformType", undefined, (params: unknown) => this.enablePlatformType(params))
-				: undefined,
-			this.daemon.registerService(Service.Editor, "hotReload", undefined, (params: unknown) => this.hotReloadOrRestart("hotReload", params)),
-			this.daemon.registerService(Service.Editor, "hotRestart", undefined, (params: unknown) => this.hotReloadOrRestart("hotRestart", params)),
-			this.daemon.registerService(
-				Service.Editor, "openDevToolsPage",
-				{
-					supportsForceExternal: true,
-				},
-				(params: unknown) => this.openDevToolsPage(params),
-			),
-		]);
-
-		// Re-check after awaiting registration because the daemon or services may have
-		// been disposed (or the WebSocket closed) while requests were in flight.
-		if (this.disposed)
-			return;
-
 		if (this.deviceManager) {
 			this.disposables.push(this.deviceManager.onDeviceAdded(async (device) => {
 				const supportedTypes = await this.deviceManager?.getSupportedPlatformsForWorkspace();
@@ -426,6 +379,51 @@ class EditorServices implements IAmDisposable {
 		this.disposables.push(debugSessionChanged((session) => {
 			this.daemon.sendEvent(Stream.Editor, { kind: EventKind.debugSessionChanged, debugSession: this.asDtdEditorDebugSession(session) });
 		}, this));
+
+		try {
+			await Promise.all([
+				this.deviceManager
+					? this.daemon.registerService(Service.Editor, "getDevices", undefined, async () => {
+						const supportedTypes = await this.deviceManager?.getSupportedPlatformsForWorkspace();
+						const isSupported = (d: Device) => this.deviceManager?.isSupported(supportedTypes, d) ?? true;
+						return {
+							devices: this.deviceManager?.getDevicesSortedByName().map((d) => this.asDtdEditorDevice(d, isSupported(d))) ?? [],
+							selectedDeviceId: this.deviceManager?.currentDevice?.id,
+							type: "GetDevicesResult",
+						};
+					})
+					: undefined,
+				this.daemon.registerService(Service.Editor, "getActiveLocation", undefined, () => ({
+					...this.activeLocation,
+					type: "ActiveLocation",
+				})),
+				this.daemon.registerService(Service.Editor, "navigateToCode", undefined, (params: unknown) => this.navigateToCode(params)),
+				this.daemon.registerService(Service.Editor, "getDebugSessions", undefined, () => ({
+					debugSessions: debugSessions.map((d) => this.asDtdEditorDebugSession(d)),
+					type: "GetDebugSessionsResult",
+				})),
+				this.deviceManager
+					? this.daemon.registerService(Service.Editor, "selectDevice", undefined, (params: unknown) => this.selectDevice(params))
+					: undefined,
+				this.deviceManager
+					? this.daemon.registerService(Service.Editor, "enablePlatformType", undefined, (params: unknown) => this.enablePlatformType(params))
+					: undefined,
+				this.daemon.registerService(Service.Editor, "hotReload", undefined, (params: unknown) => this.hotReloadOrRestart("hotReload", params)),
+				this.daemon.registerService(Service.Editor, "hotRestart", undefined, (params: unknown) => this.hotReloadOrRestart("hotRestart", params)),
+				this.daemon.registerService(
+					Service.Editor, "openDevToolsPage",
+					{
+						supportsForceExternal: true,
+					},
+					(params: unknown) => this.openDevToolsPage(params),
+				),
+			]);
+		} catch (e) {
+			// Clean up listeners registered above so a failed registration cannot leave
+			// active handlers behind that later call sendEvent() on a closed socket.
+			this.dispose();
+			throw e;
+		}
 	}
 
 	public dispose(): void {
