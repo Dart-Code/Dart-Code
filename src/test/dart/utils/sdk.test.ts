@@ -1855,45 +1855,77 @@ describe("SdkUtils", () => {
 				assert.equal(wc.sdks.flutterVersion, "3.24.0");
 			});
 
-			async function expectInitFailureWithoutFallback(result: FakeSpawnResult, expectedErrorMessage: string): Promise<void> {
-				const flutterSdk = await setupFlutterWorkspace({ versionFile: "json" });
+			async function expectFallbackOnDartInitFailure(result: FakeSpawnResult, expectedWarningFragment: string): Promise<void> {
+				const flutterSdk = await setupFlutterWorkspace({ versionFile: "json", version: "3.24.0" });
 				const versionJsonPath = path.join(flutterSdk, "bin", "cache", "flutter.version.json");
 				const showErrorMessage = sb.stub(vs.window, "showErrorMessage").resolves(undefined);
+				const channelShowStub = sb.stub(privateApi.getOutputChannel("flutter initialization"), "show");
+				const loggerErrorSpy = sb.spy(privateApi.logger, "error");
+				const loggerWarnSpy = sb.spy(privateApi.logger, "warn");
 				const dartSpawn = ChildProcessSpawnStub.flutterDartVersion(() => {
 					fs.rmSync(versionJsonPath, { force: true });
 					return result;
 				});
-				const flutterSpawn = ChildProcessSpawnStub.flutterHelp();
+				const flutterSpawn = ChildProcessSpawnStub.flutterHelp(() => touchFile(versionJsonPath, JSON.stringify({ flutterVersion: "3.50.1" })));
 
 				const wc = await privateApi.sdkUtils!.scanWorkspace();
 
 				dartSpawn.assertCalls([
 					{ cwd: undefined, bin: path.join(flutterSdk, flutterDartPath), args: ["--version"] },
 				]);
-				flutterSpawn.assertCalls([]);
-				assert.equal(wc.sdks.flutter, flutterSdk);
-				assert.ok(showErrorMessage.calledWithExactly(expectedErrorMessage, showLogAction));
+				flutterSpawn.assertCalls([
+					{ cwd: undefined, bin: path.join(flutterSdk, flutterPath), args: ["--suppress-analytics", "--help"] },
+				]);
+				assert.equal(wc.sdks.flutterVersion, "3.50.1");
+				assert.equal(showErrorMessage.called, false);
+				assert.equal(channelShowStub.called, false);
+				assert.equal(loggerErrorSpy.called, false);
+				assert.ok(loggerWarnSpy.getCalls().some((call) =>
+					typeof call.args[0] === "string"
+					&& call.args[0].includes(expectedWarningFragment)
+					&& call.args[0].includes("falling back to 'flutter --help'"),
+				));
 			}
 
-			it("does not run fallback when bin/dart --version exits non-zero", async () => {
-				await expectInitFailureWithoutFallback(
+			it("falls back silently to flutter --help when bin/dart --version exits non-zero", async () => {
+				await expectFallbackOnDartInitFailure(
 					{ exitCode: 1, stderr: "init failed" },
-					"Failed to initialize Flutter: Process exited with code 1.",
+					"Process exited with code 1.",
 				);
 			});
 
-			it("does not hang or run fallback when bin/dart --version emits a spawn error", async () => {
-				await expectInitFailureWithoutFallback(
+			it("falls back silently to flutter --help without hanging when bin/dart --version emits a spawn error", async () => {
+				await expectFallbackOnDartInitFailure(
 					{ error: new Error("spawn EACCES") },
-					"Failed to initialize Flutter: Error: spawn EACCES.",
+					"Error: spawn EACCES.",
 				);
 			});
 
-			it("treats signal termination without cancellation as failure without fallback", async () => {
-				await expectInitFailureWithoutFallback(
+			it("falls back silently to flutter --help when bin/dart --version is terminated by a signal without cancellation", async () => {
+				await expectFallbackOnDartInitFailure(
 					{ signal: "SIGKILL" },
-					"Failed to initialize Flutter: Process terminated by signal SIGKILL.",
+					"Process terminated by signal SIGKILL.",
 				);
+			});
+
+			it("shows error and continues when both bin/dart --version and fallback flutter --help fail", async () => {
+				const flutterSdk = await setupFlutterWorkspace({ versionFile: "json", version: "3.24.0" });
+				const showErrorMessage = sb.stub(vs.window, "showErrorMessage").resolves(undefined);
+				const channelShowStub = sb.stub(privateApi.getOutputChannel("flutter initialization"), "show");
+				const dartSpawn = ChildProcessSpawnStub.flutterDartVersion({ exitCode: 1, stderr: "dart init failed" });
+				const flutterSpawn = ChildProcessSpawnStub.flutterHelp({ exitCode: 2, stderr: "flutter init failed" });
+
+				const wc = await privateApi.sdkUtils!.scanWorkspace();
+
+				dartSpawn.assertCalls([
+					{ cwd: undefined, bin: path.join(flutterSdk, flutterDartPath), args: ["--version"] },
+				]);
+				flutterSpawn.assertCalls([
+					{ cwd: undefined, bin: path.join(flutterSdk, flutterPath), args: ["--suppress-analytics", "--help"] },
+				]);
+				assert.equal(wc.sdks.flutter, flutterSdk);
+				assert.equal(channelShowStub.calledOnce, true);
+				assert.ok(showErrorMessage.calledOnceWithExactly("Failed to initialize Flutter: Process exited with code 2.", showLogAction));
 			});
 
 			function setupCancellableProgress() {
@@ -1905,6 +1937,33 @@ describe("SdkUtils", () => {
 				sb.stub(vs.window, "withProgress").callsFake((_options, task) => task({ report: () => undefined }, progressTokenSource.token));
 				return { clock, progressTokenSource };
 			}
+
+			it("does not run fallback when cancelled during bin/dart --version", async () => {
+				const flutterSdk = await setupFlutterWorkspace({ versionFile: "json", version: "3.24.0" });
+				const { clock, progressTokenSource } = setupCancellableProgress();
+				const dartStarted = new PromiseCompleter<void>();
+				const dartSpawn = ChildProcessSpawnStub.flutterDartVersion(() => {
+					process.nextTick(() => dartStarted.resolve());
+					return { manual: true };
+				});
+				const flutterSpawn = ChildProcessSpawnStub.flutterHelp();
+				const showErrorMessage = sb.stub(vs.window, "showErrorMessage").resolves(undefined);
+				const channelShowStub = sb.stub(privateApi.getOutputChannel("flutter initialization"), "show");
+
+				const scanPromise = privateApi.sdkUtils!.scanWorkspace();
+				await dartStarted.promise;
+				await clock.tickAsync(fiveSecondsInMs);
+				progressTokenSource.cancel();
+				dartSpawn.processes[0].emit("exit", null, "SIGTERM");
+				await scanPromise;
+
+				dartSpawn.assertCalls([
+					{ cwd: undefined, bin: path.join(flutterSdk, flutterDartPath), args: ["--version"] },
+				]);
+				flutterSpawn.assertCalls([]);
+				assert.equal(channelShowStub.calledOnce, true);
+				assert.ok(showErrorMessage.calledOnceWithExactly("Flutter initialization was cancelled.", showLogAction));
+			});
 
 			it("disposes the first command's cancellation listener before running fallback flutter --help", async () => {
 				const flutterSdk = await setupFlutterWorkspace({ versionFile: "json", version: "3.24.0" });

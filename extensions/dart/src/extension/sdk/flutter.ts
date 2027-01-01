@@ -26,9 +26,10 @@ function hasFlutterVersion(flutterSdkPath: string): boolean {
  *
  * For standard Flutter SDKs that include `bin/dart` / `bin/dart.bat` and already have a valid Flutter
  * version file (`bin/cache/flutter.version.json` or `version`), runs `dart --version` first to avoid
- * loading the `flutter_tools` snapshot on every startup. If `dart --version` triggers a cache update
- * that deletes the version file (or no valid version file exists upfront), falls back to
- * `flutter --suppress-analytics --help` so `flutter.version.json` is generated before reading SDK capabilities.
+ * loading the `flutter_tools` snapshot on every startup. If `dart --version` fails without cancellation
+ * or triggers a cache update that deletes the version file (or no valid version file exists upfront),
+ * falls back to `flutter --suppress-analytics --help` so Flutter initializes and generates
+ * `flutter.version.json` before reading SDK capabilities.
  *
  * If we don't always initialize Flutter first, we might start spawning tools from a Dart SDK that
  * Flutter then starts to update/replace, causing a crash.
@@ -59,11 +60,19 @@ async function initializeFlutter(logger: Logger, target: FlutterInitializationTa
 	const dartScript = path.join(target.flutterSdkPath, flutterDartPath);
 	const flutterScript = path.join(target.flutterSdkPath, flutterPath);
 	if (existsAndIsFileSync(dartScript) && hasFlutterVersion(target.flutterSdkPath)) {
-		await runFlutterInitCommand(logger, dartScript, ["--version"], cancellationToken);
-		if (hasFlutterVersion(target.flutterSdkPath))
-			return;
-		if (!cancellationToken.isCancellationRequested)
-			logger.info("Flutter version file is missing after running 'dart --version'; running 'flutter --help' to regenerate it");
+		try {
+			await runFlutterInitCommand(logger, dartScript, ["--version"], cancellationToken, { showErrors: false });
+			if (hasFlutterVersion(target.flutterSdkPath))
+				return;
+			if (!cancellationToken.isCancellationRequested)
+				logger.info("Flutter version file is missing after running 'dart --version'; running 'flutter --help' to regenerate it");
+		} catch (e) {
+			if (cancellationToken.isCancellationRequested)
+				throw e;
+			// Fall back to `flutter --help` if `bin/dart` fails (for example, older Windows Flutter
+			// archives whose `bin/dart.bat` omits bundled `mingit` from `PATH`).
+			logger.warn(`Running 'dart --version' failed (${String(e)}); falling back to 'flutter --help'`);
+		}
 	}
 
 	await runFlutterInitCommand(logger, flutterScript, ["--suppress-analytics", "--help"], cancellationToken);
@@ -71,12 +80,14 @@ async function initializeFlutter(logger: Logger, target: FlutterInitializationTa
 
 /**
  * Runs the Flutter initialization command and returns a promise that resolves if there are no errors
- * and rejects (and shows the user an error) if there are errors.
+ * and rejects if there are errors, revealing the output channel and showing an error notification
+ * unless `showErrors` is `false` (and not cancelled).
  */
-function runFlutterInitCommand(logger: Logger, script: string, args: string[], cancellationToken: CancellationToken): Promise<void> {
+function runFlutterInitCommand(logger: Logger, script: string, args: string[], cancellationToken: CancellationToken, options?: { showErrors?: boolean }): Promise<void> {
 	if (cancellationToken.isCancellationRequested)
 		return Promise.reject(new Error(`Flutter initialization was cancelled.`));
 
+	const showErrors = options?.showErrors ?? true;
 	logger.info(`Running '${script} ${args.join(" ")}' to ensure the Flutter SDK is initialized`);
 	const proc = safeToolSpawn(undefined, script, args);
 
@@ -99,13 +110,15 @@ function runFlutterInitCommand(logger: Logger, script: string, args: string[], c
 			settled = true;
 			cancellationSubscription.dispose();
 			outputLog.flushTo(logger);
-			channel.show();
-			const ringLogContents = ringLog.toString();
-			logger.error(message);
-			void window.showErrorMessage(message, showLogAction).then((chosenAction) => {
-				if (chosenAction === showLogAction)
-					void openLogContents(undefined, ringLogContents);
-			});
+			if (showErrors || cancellationToken.isCancellationRequested) {
+				channel.show();
+				const ringLogContents = ringLog.toString();
+				logger.error(message);
+				void window.showErrorMessage(message, showLogAction).then((chosenAction) => {
+					if (chosenAction === showLogAction)
+						void openLogContents(undefined, ringLogContents);
+				});
+			}
 			reject(new Error(message));
 		};
 
