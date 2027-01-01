@@ -2,11 +2,11 @@ import * as path from "path";
 import { URI } from "vscode-uri";
 import { TestStatus } from "../enums";
 import { Event, EventEmitter } from "../events";
-import { IAmDisposable, Logger, Range } from "../interfaces";
+import { IAmDisposable, Logger, Position, Range } from "../interfaces";
 import { ErrorNotification, PrintNotification } from "../test_protocol";
 import { uniq } from "../utils";
 import { DocumentCache } from "../utils/document_cache";
-import { isFlutterProjectFolder, isWithinPath } from "../utils/fs";
+import { isFlutterProjectFolder, isWithinPath, uriComparisonString } from "../utils/fs";
 import { rangesEqual } from "../utils/positions";
 import { dartInterpolationPattern, isSetupOrTeardownTestName, makeRegexForTests, suiteLoadTestName, TestNameSegment } from "../utils/test";
 import { locateBestProjectRoot } from "../vscode/project";
@@ -650,6 +650,50 @@ export class TestModel {
 	}
 
 	/**
+	 * If a runtime group whose local name evaluated to `""` (for example `group('$suffix', ...)`
+	 * when `suffix` is empty) matches a dynamically-named Outline `GroupNode` under `parentID`
+	 * at the same file and start position, binds `groupID` to that Outline node without adding a
+	 * blank runtime child group so descendants attach directly under the dynamic group.
+	 */
+	public bindDynamicOutlineGroupByLocation(
+		dartCodeDebugSessionID: string,
+		suitePath: string,
+		groupID: number,
+		groupName: string,
+		parentID: number | undefined,
+		groupPath: string,
+		start: Position,
+	): GroupNode | undefined {
+		const suite = this.suites.getForPath(suitePath);
+		if (!suite)
+			return undefined;
+
+		const parent = this.getParentNode(suite, dartCodeDebugSessionID, parentID);
+		const targetUri = uriComparisonString(URI.file(groupPath));
+		const matchedGroup = parent.children.find((child): child is GroupNode =>
+			child instanceof GroupNode
+			&& child.range?.start.line === start.line
+			&& child.range.start.character === start.character
+			&& uriComparisonString(URI.file(child.path)) === targetUri
+			&& this.matchesDynamicOutlineNode(child, groupName),
+		);
+		if (!matchedGroup)
+			return undefined;
+
+		suite.storeGroup(dartCodeDebugSessionID, groupID, matchedGroup);
+		this.markAsNotDeleted(matchedGroup);
+		return matchedGroup;
+	}
+
+	/** Returns whether `node` is a dynamically-named Outline node whose pattern matches `name`. */
+	private matchesDynamicOutlineNode(node: GroupNode | TestNode, name: string): boolean {
+		if (node.testSource !== TestSource.Outline || !node.hasDynamicName || !node.name)
+			return false;
+		const regex = new RegExp(makeRegexForTests([{ isDynamic: node.hasDynamicName, segments: node.nameSegments, name: node.name, isGroup: false, position: undefined }]));
+		return regex.test(name);
+	}
+
+	/**
 	 * Find a matching node in 'parent' that might be a node for a dynamic test/group that name is
 	 * an instance of.
 	 */
@@ -663,13 +707,7 @@ export class TestModel {
 			return;
 
 		for (const child of children) {
-			if (!(child instanceof nodeClass)
-				|| child.testSource !== TestSource.Outline
-				|| !child.hasDynamicName
-				|| !child.name)
-				continue;
-			const regex = new RegExp(makeRegexForTests([{ isDynamic: child.hasDynamicName, segments: child.nameSegments, name: child.name, isGroup: false, position: undefined }]));
-			if (regex.test(name))
+			if (child instanceof nodeClass && this.matchesDynamicOutlineNode(child, name))
 				return child;
 		}
 	}

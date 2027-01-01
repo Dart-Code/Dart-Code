@@ -53,7 +53,7 @@ Test Explorer for both Dart and Flutter lives in `extensions/dart/` and `src/sha
 ### Dynamic Results (`package:test` via DAP)
 
 - Handles `suite`, `group`, `testStart`, `testDone`, `print`, and `error` notifications via `dart.testNotification`, resolving relative suite paths against `cwd` and normalizing Windows slashes/drive casing.
-- Omits phantom unnamed wrapper groups (both root and nested `group('', ...)`) emitted by `package:test`, walking the phantom parent chain to remap IDs to the nearest enclosing named group or suite root.
+- Omits phantom unnamed wrapper groups (both root and nested `group('', ...)`) emitted by `package:test`, walking the phantom parent chain to remap IDs to the nearest enclosing named group or suite root. Empty-evaluating dynamic groups (for example `group('$suffix', ...)` when `suffix` is `""`) are matched by declaration location and bound directly to their dynamic Outline group so descendants roll up under that group without adding a blank row.
 - Snapshots the suite's latest LSP Outline at suite start so runtime nodes inherit full source ranges for "Run Test at Cursor" (falling back to single-line ranges), and filters solo-skip prints (`Skip: does not have "solo"`) plus Flutter's boilerplate wrapper error (`Test failed. See exception logs above...`) so Test Error Peek shows the underlying failure.
 
 ### Merging, Re-Parenting, and Live Range Tracking

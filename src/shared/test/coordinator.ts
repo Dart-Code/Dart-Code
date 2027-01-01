@@ -222,8 +222,12 @@ export class TestSessionCoordinator implements IAmDisposable {
 
 		const rawGroupID = evt.test.groupIDs?.length ? evt.test.groupIDs[evt.test.groupIDs.length - 1] : undefined;
 		const groupID = this.getRealGroupId(dartCodeDebugSessionID, rawGroupID);
-		const groupName = groupID !== undefined ? suite.getMyGroup(dartCodeDebugSessionID, groupID)?.name : undefined;
-		const localTestName = groupName && testName?.startsWith(`${groupName} `)
+		// Prefer the raw runtime group name so tests inside a dynamic group bound by location
+		// (where the model node name still contains `$...`) still strip the real runtime prefix.
+		// Check `!== undefined` because a top-level dynamic group evaluating to `""` is falsy.
+		const rawGroupName = rawGroupID !== undefined ? this.groupRawNames[dartCodeDebugSessionID]?.get(rawGroupID) : undefined;
+		const groupName = rawGroupName ?? (groupID !== undefined ? suite.getMyGroup(dartCodeDebugSessionID, groupID)?.name : undefined);
+		const localTestName = groupName !== undefined && testName?.startsWith(`${groupName} `)
 			? testName.slice(groupName.length + 1)
 			: testName;
 
@@ -306,6 +310,26 @@ export class TestSessionCoordinator implements IAmDisposable {
 
 		// Skip phantom groups.
 		if (isPhantomGroup) {
+			// If a non-root dynamic group (for example `group('$suffix', ...)`) evaluates to `""` at
+			// runtime, bind its ID directly to the matching dynamic Outline group by declaration location
+			// instead of eliding it so descendants still roll up under that group without a blank row.
+			if (dartCodeDebugSessionID && parentID !== undefined && groupName !== undefined) {
+				const suite = this.debugSessionLookups[dartCodeDebugSessionID]?.suiteForID[evt.group.suiteID];
+				if (suite) {
+					const { path: groupPath, line, character } = this.getLocation(evt.group);
+					if (groupPath && line && character && this.data.bindDynamicOutlineGroupByLocation(
+						dartCodeDebugSessionID,
+						suite.path,
+						groupID,
+						groupName,
+						this.getRealGroupId(dartCodeDebugSessionID, parentID),
+						groupPath,
+						{ line: line - 1, character: character - 1 },
+					))
+						return;
+				}
+			}
+
 			if (dartCodeDebugSessionID) {
 				const mapping = this.phantomGroupParents[dartCodeDebugSessionID] ??= new Map<number, number | null>();
 				mapping.set(groupID, evt.group.parentID ?? null); // Null signifies top-level.

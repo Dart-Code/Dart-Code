@@ -1029,6 +1029,15 @@ void main() {
       test('inner test', () {});
     });
   });
+  group('dynamic outer', () {
+    for (final suffix in ['', 'alternate']) {
+      group('$suffix', () {
+        test('works', () {
+          expect(suffix, equals('alternate'));
+        });
+      });
+    }
+  });
 }
 		`.trim());
 		await getExpectedOutline();
@@ -1044,6 +1053,8 @@ hello_world
             nested test Unknown
         named outer [0/1 passed] Unknown
             inner test Unknown
+        dynamic outer Unknown
+            $suffix
 		`);
 
 		const controller = privateApi.testController!;
@@ -1052,7 +1063,7 @@ hello_world
 
 		checkTreeNodeResults(makeTestTextTree({ uriFilter: helloWorldTestEmptyFile }).join("\n"), `
 hello_world
-    test/empty_test.dart [4/5 passed] Failed
+    test/empty_test.dart [5/7 passed] Failed
         top level test Passed
         failing test in unnamed group Failed
         nested unnamed test Passed
@@ -1060,6 +1071,11 @@ hello_world
             nested test Passed
         named outer [1/1 passed] Passed
             inner test Passed
+        dynamic outer [1/2 passed] Failed
+            $suffix [1/2 passed] Failed
+                alternate [1/1 passed] Passed
+                    works Passed
+                works Failed
 		`);
 
 		const ranges = getTestRanges(helloWorldTestEmptyFile);
