@@ -329,7 +329,7 @@ export interface InternalExtensionApi {
 		daemon: DartToolingDaemon;
 		dispose(): void;
 	};
-	ensureFlutterInitialized?: (flutterScript: string) => Promise<void>;
+	ensureFlutterInitialized?: (target: { flutterSdkPath: string } | { initScript: string }) => Promise<void>;
 	extensionApiModel?: {
 		readonly analyzer: unknown;
 		readonly projectFinder: unknown;

@@ -90,7 +90,7 @@ import { SnippetCompletionItemProvider } from "./providers/snippet_completion_it
 import { PubGlobal } from "./pub/global";
 import { ExtensionRecommentations } from "./recommendations/recommendations";
 import { DevToolsManager } from "./sdk/dev_tools/manager";
-import { ensureFlutterInitialized } from "./sdk/flutter";
+import { ensureFlutterInitialized, FlutterInitializationTarget } from "./sdk/flutter";
 import { StatusBarVersionTracker } from "./sdk/status_bar_version_tracker";
 import { SdkUtils } from "./sdk/utils";
 import { VsCodeTestController } from "./test/vs_test_controller";
@@ -139,7 +139,7 @@ const basePrivateApi = {
 	createHotReloadOnSaveHandler: () => new HotReloadOnSaveHandler(),
 	dartCapabilities,
 	debugSessions,
-	ensureFlutterInitialized: (flutterScript: string) => ensureFlutterInitialized(logger, flutterScript),
+	ensureFlutterInitialized: (target: FlutterInitializationTarget) => ensureFlutterInitialized(logger, target),
 	envUtils,
 	extensionApiModel,
 	flutterCapabilities,
