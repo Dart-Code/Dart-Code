@@ -209,6 +209,12 @@ export class TestDiscoverer implements IAmDisposable {
 }
 
 class TestDiscoveryVisitor extends OutlineVisitor {
+	/**
+	 * Stack of enclosing groups during traversal.
+	 *
+	 * `id` is `undefined` when inside unnamed `group('', ...)` wrappers with no enclosing named
+	 * group, so descendants attach to the suite root while still inheriting the empty name segments.
+	 */
 	private readonly stack: Array<{ id: number | undefined, segments: TestNameSegment[] }> = [];
 	private id = 1;
 
