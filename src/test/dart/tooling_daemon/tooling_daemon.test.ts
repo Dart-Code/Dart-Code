@@ -8,7 +8,7 @@ import { CommandSource, ExtensionRestartReason, isWin, restartReasonManual } fro
 import { DebuggerType } from "../../../shared/enums";
 import { LogMessage } from "../../../shared/interfaces";
 import { DartToolingDaemon } from "../../../shared/services/tooling_daemon";
-import { ActiveLocation, ActiveLocationChangedEvent, DtdErrorCode, DtdResult, EventKind, Service, ServiceMethod, Stream, VmServiceInfo } from "../../../shared/services/tooling_daemon_services";
+import { ActiveLocation, ActiveLocationChangedEvent, DebugSessionChangedEvent, DebugSessionStartedEvent, DebugSessionStoppedEvent, DtdErrorCode, DtdResult, EventKind, GetDebugSessionsResult, RegisterVmServiceParams, Service, ServiceMethod, Stream, UnregisterVmServiceParams, VmServiceInfo } from "../../../shared/services/tooling_daemon_services";
 import { PromiseCompleter } from "../../../shared/utils";
 import { fsPath } from "../../../shared/utils/fs";
 import { waitFor } from "../../../shared/utils/promises";
@@ -16,7 +16,7 @@ import { getActiveRealFileEditor } from "../../../shared/vscode/editors";
 import { startFakeDebugSession } from "../../debug_helpers";
 import { activate, captureLogMessages, captureUnhandledRejections, closeAllOpenFiles, defer, delay, flutterHelloWorldMainFile, getRandomTempFolder, helloWorldFolder, helloWorldMainFile, openFile, privateApi, sb, setConfigForTest, waitForResult } from "../../helpers";
 import { ChildProcessSpawnStub } from "../../mocks/child_process_spawn_stub";
-import { getNonLocationEventKinds, sendDtdSuccess, startClosingTcpServer, startFakeDtdProcess, startMockDtdWebSocketServer } from "../../tooling_daemon_helpers";
+import { getNonLocationEventKinds, listenToEditorStream, sendDtdSuccess, startClosingTcpServer, startFakeDtdProcess, startMockDtdWebSocketServer } from "../../tooling_daemon_helpers";
 
 // These are basic tests for DTD. There are also some tests in `../dart_debug`.
 describe("dart tooling daemon", () => {
@@ -981,6 +981,206 @@ describe("dart tooling daemon", () => {
 		await delay(1);
 		assert.deepStrictEqual(getNonLocationEventKinds(sendEventSpy), []);
 		assert.deepStrictEqual(unhandledRejections, []);
+	});
+
+	it("copies the DTD URI via dart.copyDtdUri and falls back when unavailable", async () => {
+		const originalClipboard = await vs.env.clipboard.readText();
+		defer("Restore clipboard", () => vs.env.clipboard.writeText(originalClipboard));
+		await vs.env.clipboard.writeText("");
+
+		const daemon = privateApi.toolingDaemon;
+		assert.ok(daemon);
+		await daemon.connected;
+
+		const expectedUri = await daemon.dtdUri;
+		assert.ok(expectedUri);
+
+		await vs.commands.executeCommand("dart.copyDtdUri");
+		assert.equal(await vs.env.clipboard.readText(), expectedUri);
+
+		sb.stub(daemon, "dtdUri").get(() => Promise.resolve(undefined));
+		await vs.env.clipboard.writeText("");
+		await vs.commands.executeCommand("dart.copyDtdUri");
+		assert.equal(await vs.env.clipboard.readText(), "<dtd not available>");
+	});
+
+	it("serves Editor.getDebugSessions and emits debug session lifecycle events", async () => {
+		const daemon = privateApi.toolingDaemon;
+		assert.ok(daemon);
+		await daemon.connected;
+		await waitForResult(
+			() => daemon.registeredServiceMethods.has(ServiceMethod.editorGetDebugSessions),
+			"Editor.getDebugSessions was not registered",
+		);
+
+		const editorStream = await listenToEditorStream(daemon);
+		const startedEvents = editorStream.collect<DebugSessionStartedEvent>(EventKind.debugSessionStarted);
+		const changedEvents = editorStream.collect<DebugSessionChangedEvent>(EventKind.debugSessionChanged);
+		const stoppedEvents = editorStream.collect<DebugSessionStoppedEvent>(EventKind.debugSessionStopped);
+
+		const sessionId = "dtd-debug-session-lifecycle";
+		const session = startFakeDebugSession({
+			debuggerType: DebuggerType.Flutter,
+			id: sessionId,
+			name: "DTD Lifecycle Session",
+		});
+
+		await waitForResult(
+			() => startedEvents.some((event) => event.debugSession.id === sessionId),
+			"debugSessionStarted event was not sent to the daemon",
+		);
+		const startedEvent = startedEvents.find((event) => event.debugSession.id === sessionId);
+		assert.ok(startedEvent);
+		assert.equal(startedEvent.debugSession.debuggerType, "Flutter");
+		assert.equal(startedEvent.debugSession.id, sessionId);
+		assert.equal(startedEvent.debugSession.name, "DTD Lifecycle Session");
+
+		const initialSessions = await daemon.callMethod(ServiceMethod.editorGetDebugSessions) as GetDebugSessionsResult;
+		assert.equal(initialSessions.type, "GetDebugSessionsResult");
+		const initialEntry = initialSessions.debugSessions.find((s) => s.id === sessionId);
+		assert.ok(initialEntry);
+		assert.equal(initialEntry.debuggerType, "Flutter");
+		assert.equal(initialEntry.name, "DTD Lifecycle Session");
+		assert.equal(initialEntry.flutterMode, undefined);
+		assert.equal(initialEntry.flutterDeviceId, undefined);
+
+		privateApi.debugCommands.handleDebugSessionCustomEvent({
+			body: { deviceId: "chrome", mode: "debug", supportsRestart: true },
+			event: "flutter.appStart",
+			session,
+		});
+
+		await waitForResult(
+			() => changedEvents.some((event) => event.debugSession.id === sessionId && event.debugSession.flutterMode === "debug" && event.debugSession.flutterDeviceId === "chrome"),
+			"debugSessionChanged event was not sent to the daemon",
+		);
+		const updatedSessions = await daemon.callMethod(ServiceMethod.editorGetDebugSessions) as GetDebugSessionsResult;
+		const updatedEntry = updatedSessions.debugSessions.find((s) => s.id === sessionId);
+		assert.ok(updatedEntry);
+		assert.equal(updatedEntry.flutterMode, "debug");
+		assert.equal(updatedEntry.flutterDeviceId, "chrome");
+
+		privateApi.debugCommands.handleDebugSessionEnd(session);
+		await waitForResult(
+			() => stoppedEvents.some((event) => event.debugSessionId === sessionId),
+			"debugSessionStopped event was not sent to the daemon",
+		);
+		const finalSessions = await daemon.callMethod(ServiceMethod.editorGetDebugSessions) as GetDebugSessionsResult;
+		assert.equal(finalSessions.debugSessions.some((s) => s.id === sessionId), false);
+	});
+
+	it("forwards exposed VM Service URIs and logs exposeUrl failures without registering", async function () {
+		if (!privateApi.dartCapabilities.supportsDtdRegisterVmService)
+			this.skip();
+
+		const daemon = privateApi.toolingDaemon;
+		assert.ok(daemon);
+		await daemon.connected;
+		await waitForResult(
+			() => daemon.registeredServiceMethods.has(ServiceMethod.registerVmService),
+			"ConnectedApp.registerVmService was not registered",
+		);
+		// Flush setUpVmServiceRegistrations()'s await on debugCommandsCompleter.promise so listeners are attached.
+		await Promise.resolve();
+
+		const errorSpy = sb.spy(privateApi.logger, "error");
+		const callMethodStub = sb.stub(daemon, "callMethod").callThrough();
+		const registerStub = callMethodStub.withArgs(ServiceMethod.registerVmService, sinon.match.any).resolves({ type: "Success" });
+		const unregisterStub = callMethodStub.withArgs(ServiceMethod.unregisterVmService, sinon.match.any).resolves({ type: "Success" });
+
+		// Sub-case A: exposeUrl rejects, so registerVmService must not be called.
+		const exposeUrlStub = sb.stub(privateApi.envUtils, "exposeUrl").rejects(new Error("port forwarding unavailable"));
+		const failSession = startFakeDebugSession({
+			debuggerType: DebuggerType.DartTest,
+			id: "dtd-vm-expose-fail",
+			name: "Expose Fail Session",
+		});
+		const failUri = "ws://127.0.0.1:41001/fail=/ws";
+		privateApi.debugCommands.handleDebugSessionCustomEvent({
+			body: { vmServiceUri: failUri },
+			event: "dart.debuggerUris",
+			session: failSession,
+		});
+
+		await waitForResult(
+			() => errorSpy.getCalls().some((call) => String(call.args[0]).includes(`Failed to expose VM Service URI ${failUri}`)),
+			"exposeUrl failure was not logged",
+		);
+		assert.equal(registerStub.called, false);
+
+		// End failSession while callMethod is still stubbed so deferred cleanup does not hit the real DTD.
+		privateApi.debugCommands.handleDebugSessionEnd(failSession);
+		await waitForResult(() => unregisterStub.called, "unregisterVmService was not called on session end");
+		unregisterStub.resetHistory();
+
+		// Sub-case B: exposeUrl rewrites the VM Service URI, so registerVmService includes exposedUri.
+		exposeUrlStub.resolves("https://remote.example/vm-service");
+		const rewriteSession = startFakeDebugSession({
+			debuggerType: DebuggerType.DartTest,
+			id: "dtd-vm-expose-rewrite",
+			name: "Expose Rewrite Session",
+		});
+		const rewriteUri = "ws://127.0.0.1:41002/ok=/ws";
+		privateApi.debugCommands.handleDebugSessionCustomEvent({
+			body: { vmServiceUri: rewriteUri },
+			event: "dart.debuggerUris",
+			session: rewriteSession,
+		});
+
+		await waitForResult(() => registerStub.calledOnce, "registerVmService was not called with exposed URI");
+		const registerParams = registerStub.firstCall.args[1] as RegisterVmServiceParams;
+		assert.equal(registerParams.exposedUri, "https://remote.example/vm-service");
+		assert.equal(registerParams.name, "Expose Rewrite Session");
+		assert.equal(registerParams.uri, rewriteUri);
+		assert.equal(typeof registerParams.secret, "string");
+		assert.ok(registerParams.secret.length > 0);
+
+		privateApi.debugCommands.handleDebugSessionEnd(rewriteSession);
+		await waitForResult(() => unregisterStub.calledOnce, "unregisterVmService was not called for rewritten URI session");
+		const unregisterParams = unregisterStub.firstCall.args[1] as UnregisterVmServiceParams;
+		assert.equal(unregisterParams.uri, rewriteUri);
+		assert.equal(typeof unregisterParams.secret, "string");
+	});
+
+	it("clears active location textDocument when a non-file editor becomes active", async function () {
+		if (!privateApi.dartCapabilities.supportsLspOverDtd)
+			this.skip();
+
+		await setConfigForTest("dart", "dtdEditorActiveLocationDelay", 1);
+
+		const daemon = privateApi.toolingDaemon;
+		assert.ok(daemon);
+		await daemon.connected;
+		await waitForResult(
+			() => daemon.registeredServiceMethods.has(ServiceMethod.editorGetActiveLocation),
+			"Editor.getActiveLocation was not registered",
+		);
+
+		// Use closeAllEditors directly because closeAllOpenFiles() returns early when no file: editor is visible.
+		defer("Close open editors", () => vs.commands.executeCommand("workbench.action.closeAllEditors"));
+
+		await openFile(helloWorldMainFile);
+		await waitForResult(
+			async () => {
+				const loc = await daemon.callMethod(ServiceMethod.editorGetActiveLocation);
+				return loc.textDocument !== undefined && fsPath(vs.Uri.parse(loc.textDocument.uri)) === fsPath(helloWorldMainFile);
+			},
+			"Active location did not update to helloWorldMainFile",
+		);
+
+		const untitledDoc = await vs.workspace.openTextDocument({ language: "dart" });
+		await vs.window.showTextDocument(untitledDoc);
+
+		let location: ActiveLocation | undefined;
+		await waitForResult(
+			async () => {
+				location = await daemon.callMethod(ServiceMethod.editorGetActiveLocation);
+				return location.textDocument === undefined;
+			},
+			"Active location textDocument was not cleared for untitled editor",
+		);
+		assert.equal(location?.textDocument, undefined);
+		assert.ok((location?.selections.length ?? 0) >= 1);
 	});
 });
 

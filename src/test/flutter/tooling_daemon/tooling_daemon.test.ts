@@ -1,12 +1,36 @@
 import { strict as assert } from "assert";
+import * as sinon from "sinon";
 import * as vs from "vscode";
 import { ExtensionRestartReason } from "../../../shared/constants";
 import * as f from "../../../shared/flutter/daemon_interfaces";
-import { DtdErrorCode, EventKind, ServiceMethod, Stream } from "../../../shared/services/tooling_daemon_services";
+import { DeviceChangedEvent, DeviceRemovedEvent, DeviceSelectedEvent, DtdErrorCode, EventKind, GetDevicesResult, ServiceMethod, Stream } from "../../../shared/services/tooling_daemon_services";
 import { PromiseCompleter } from "../../../shared/utils";
 import { activateWithoutAnalysis, captureLogMessages, captureUnhandledRejections, defer, delay, privateApi, sb, waitForResult } from "../../helpers";
-import { getNonLocationEventKinds, sendDtdSuccess, startClosingTcpServer, startFakeDtdProcess, startMockDtdWebSocketServer } from "../../tooling_daemon_helpers";
-import { physicalAndroidMobile } from "../flutter_test_devices";
+import { getNonLocationEventKinds, listenToEditorStream, sendDtdSuccess, startClosingTcpServer, startFakeDtdProcess, startMockDtdWebSocketServer } from "../../tooling_daemon_helpers";
+import { emulatediOSMobile, physicalAndroidMobile } from "../flutter_test_devices";
+
+async function addTestDevices(
+	deviceManager: NonNullable<typeof privateApi.deviceManager>,
+	devices: f.Device[],
+	supportedPlatforms: f.PlatformType[],
+) {
+	const getSupportedPlatforms = sb.stub(deviceManager, "getSupportedPlatformsForWorkspace").resolves(supportedPlatforms);
+	const previousDeviceId = deviceManager.currentDevice?.id;
+	const originalLastFlutterDeviceId = privateApi.context.workspaceState.lastFlutterDeviceId;
+	defer("Restore devices and selection", async () => {
+		for (const device of devices) {
+			if (deviceManager.getDevice(device.id))
+				await deviceManager.deviceRemoved(device);
+		}
+		await deviceManager.selectDeviceById(previousDeviceId);
+		privateApi.context.workspaceState.lastFlutterDeviceId = originalLastFlutterDeviceId;
+	});
+
+	for (const device of devices)
+		await deviceManager.deviceAdded(device);
+
+	return getSupportedPlatforms;
+}
 
 // Tests for the events that `EditorServices` sends to the Dart Tooling Daemon,
 // including https://github.com/Dart-Code/Dart-Code/issues/6347.
@@ -265,6 +289,58 @@ describe("dart tooling daemon editor events", () => {
 		assert.deepStrictEqual(getNonLocationEventKinds(sendEventSpy), []);
 		assert.deepStrictEqual(unhandledRejections, []);
 	});
+
+	it("sends deviceSelected, deviceChanged, and deviceRemoved events to the daemon", async () => {
+		const daemon = privateApi.toolingDaemon;
+		const deviceManager = privateApi.deviceManager;
+		const flutterDaemon = privateApi.flutterDaemon;
+		assert.ok(daemon);
+		assert.ok(deviceManager);
+		assert.ok(flutterDaemon);
+		await daemon.connected;
+		await waitForResult(
+			() => daemon.registeredServiceMethods.has(ServiceMethod.editorGetDevices),
+			"Editor.getDevices was not registered",
+		);
+
+		const editorStream = await listenToEditorStream(daemon);
+		const selectedEvents = editorStream.collect<DeviceSelectedEvent>(EventKind.deviceSelected);
+		const changedEvents = editorStream.collect<DeviceChangedEvent>(EventKind.deviceChanged);
+		const removedEvents = editorStream.collect<DeviceRemovedEvent>(EventKind.deviceRemoved);
+
+		sb.stub(flutterDaemon, "checkIfPlatformGloballyDisabled").resolves(false);
+		const executeCommandStub = sb.stub(vs.commands, "executeCommand").callThrough();
+		executeCommandStub.withArgs("_flutter.create", sinon.match.any).resolves();
+
+		const getSupportedPlatforms = await addTestDevices(deviceManager, [physicalAndroidMobile, emulatediOSMobile], ["android"]);
+
+		// Select iOS first and wait for it before clearing, so selecting Android always proves a fresh deviceSelected event.
+		await deviceManager.selectDeviceById(emulatediOSMobile.id);
+		await waitForResult(
+			() => selectedEvents.some((event) => event.deviceId === emulatediOSMobile.id),
+			"deviceSelected event for iOS simulator was not sent to the daemon",
+		);
+		selectedEvents.length = 0;
+
+		await deviceManager.selectDeviceById(physicalAndroidMobile.id);
+		await waitForResult(
+			() => selectedEvents.some((event) => event.deviceId === physicalAndroidMobile.id),
+			"deviceSelected event was not sent to the daemon",
+		);
+
+		getSupportedPlatforms.resolves(["android", "ios"]);
+		await deviceManager.enablePlatformType("ios", undefined);
+		await waitForResult(
+			() => changedEvents.some((event) => event.device.id === emulatediOSMobile.id && event.device.supported),
+			"deviceChanged event was not sent to the daemon",
+		);
+
+		await deviceManager.deviceRemoved(physicalAndroidMobile);
+		await waitForResult(
+			() => removedEvents.some((event) => event.deviceId === physicalAndroidMobile.id),
+			"deviceRemoved event was not sent to the daemon",
+		);
+	});
 });
 
 describe("dart tooling daemon flutter editor services", () => {
@@ -347,5 +423,52 @@ describe("dart tooling daemon flutter editor services", () => {
 			await assertDtdInvalidParams(daemon.callMethod(ServiceMethod.editorSelectDevice, invalidParams));
 
 		assert.equal(selectDeviceStub.called, false);
+	});
+
+	it("returns sorted devices with workspace support flags from Editor.getDevices", async () => {
+		const daemon = privateApi.toolingDaemon;
+		const deviceManager = privateApi.deviceManager;
+		assert.ok(daemon);
+		assert.ok(deviceManager);
+		await daemon.connected;
+		await waitForResult(
+			() => daemon.registeredServiceMethods.has(ServiceMethod.editorGetDevices),
+			"Editor.getDevices was not registered",
+		);
+
+		await addTestDevices(deviceManager, [physicalAndroidMobile, emulatediOSMobile], ["android"]);
+		await deviceManager.selectDeviceById(physicalAndroidMobile.id);
+
+		const result = await daemon.callMethod(ServiceMethod.editorGetDevices) as GetDevicesResult;
+		assert.equal(result.type, "GetDevicesResult");
+		assert.equal(result.selectedDeviceId, physicalAndroidMobile.id);
+
+		const androidDevice = result.devices.find((device) => device.id === physicalAndroidMobile.id);
+		const iosDevice = result.devices.find((device) => device.id === emulatediOSMobile.id);
+		assert.ok(androidDevice);
+		assert.ok(iosDevice);
+
+		assert.equal(androidDevice.name, physicalAndroidMobile.name);
+		assert.equal(androidDevice.platform, physicalAndroidMobile.platform);
+		assert.equal(androidDevice.supported, true);
+		assert.equal(androidDevice.emulator, false);
+		assert.equal(androidDevice.emulatorId, undefined);
+		assert.equal(androidDevice.ephemeral, true);
+		assert.equal(androidDevice.platformType, "android");
+		assert.equal(androidDevice.category, "mobile");
+		assert.equal(androidDevice.rawDeviceName, physicalAndroidMobile.name);
+
+		assert.equal(iosDevice.name, emulatediOSMobile.name);
+		assert.equal(iosDevice.platform, emulatediOSMobile.platform);
+		assert.equal(iosDevice.supported, false);
+		assert.equal(iosDevice.emulator, true);
+		assert.equal(iosDevice.emulatorId, emulatediOSMobile.emulatorId);
+		assert.equal(iosDevice.ephemeral, true);
+		assert.equal(iosDevice.platformType, "ios");
+		assert.equal(iosDevice.category, "mobile");
+		assert.equal(iosDevice.rawDeviceName, emulatediOSMobile.name);
+
+		// Devices are sorted by name ("iOS Simulator" before "My eyePhone").
+		assert.ok(result.devices.indexOf(iosDevice) < result.devices.indexOf(androidDevice));
 	});
 });

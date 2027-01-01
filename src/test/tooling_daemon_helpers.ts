@@ -1,7 +1,8 @@
 import { strict as assert } from "assert";
 import * as net from "net";
 import * as ws from "ws";
-import { EventKind } from "../shared/services/tooling_daemon_services";
+import { DartToolingDaemon } from "../shared/services/tooling_daemon";
+import { EventKind, Stream } from "../shared/services/tooling_daemon_services";
 import { defer, privateApi, waitForResult } from "./helpers";
 import { ChildProcessSpawnStub } from "./mocks/child_process_spawn_stub";
 
@@ -17,6 +18,24 @@ export interface MockDtdRequest {
 export function sendDtdSuccess(socket: ws.WebSocket, id: string | undefined): void {
 	if (id)
 		socket.send(JSON.stringify({ id, jsonrpc: "2.0", result: { type: "Success" } }));
+}
+
+/**
+ * Subscribes to the DTD `Editor` stream and returns a collector that records
+ * notifications for each requested event kind, automatically disposing all
+ * listeners and cancelling the stream on teardown.
+ */
+export async function listenToEditorStream(daemon: DartToolingDaemon) {
+	await daemon.streamListen(Stream.Editor);
+	defer("Cancel Editor stream", () => daemon.streamCancel(Stream.Editor));
+	return {
+		collect<T>(kind: EventKind): T[] {
+			const events: T[] = [];
+			const listener = daemon.onNotification<T>(Stream.Editor, EventKind[kind], (event) => events.push(event));
+			defer(`Dispose ${EventKind[kind]} listener`, () => listener.dispose());
+			return events;
+		},
+	};
 }
 
 /**
