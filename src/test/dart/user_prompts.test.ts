@@ -1,14 +1,17 @@
 import { strict as assert } from "assert";
+import * as fs from "fs";
+import * as path from "path";
 import * as sinon from "sinon";
 import * as vs from "vscode";
 import { DartCapabilities } from "../../shared/capabilities/dart";
-import { CommandSource, ExtensionRestartReason, alwaysOpenAction, cursorInstallMcpServer, doNotAskAgainAction, flutterExtensionIdentifier, flutterSurveyDataUrl, iUnderstandAction, installFlutterExtensionPromptKey, longRepeatPromptThreshold, moreInfoAction, noAction, noRepeatPromptThreshold, notTodayAction, openAction, sdkDeprecationInformationUrl, skipThisSurveyAction, takeSurveyAction, twoHoursInMs, useRecommendedSettingsPromptKey, wantToTryDevToolsPrompt } from "../../shared/constants";
+import { CommandSource, DART_CREATE_PROJECT_TRIGGER_FILE, ExtensionRestartReason, FLUTTER_CREATE_PROJECT_TRIGGER_FILE, alwaysOpenAction, cursorInstallMcpServer, doNotAskAgainAction, fiveSecondsInMs, flutterExtensionIdentifier, flutterSurveyDataUrl, iUnderstandAction, installFlutterExtensionPromptKey, longRepeatPromptThreshold, moreInfoAction, noAction, noRepeatPromptThreshold, notTodayAction, onlyAnalyzeProjectsWithOpenFilesDeprecationUrl, onlyAnalyzeProjectsWithOpenFilesPromptKey, openAction, recommendedSettingsUrl, sdkDeprecationInformationUrl, showRecommendedSettingsAction, skipThisSurveyAction, takeSurveyAction, twoHoursInMs, useRecommendedSettingsPromptKey, wantToTryDevToolsPrompt, yesAction } from "../../shared/constants";
 import { Analytics, Logger } from "../../shared/interfaces";
 import { nullLogger } from "../../shared/logging";
+import { fsPath } from "../../shared/utils/fs";
 import { waitFor } from "../../shared/utils/promises";
 import { showDevToolsNotificationIfAppropriate, showFlutterSurveyNotificationIfAppropriate, showSdkDeprecationNoticeIfAppropriate } from "../../shared/vscode/user_prompts";
 import * as vsUtils from "../../shared/vscode/utils";
-import { activateWithoutAnalysis, clearAllContext, defer, flutterTestSurveyID, logger, privateApi, sb, waitForResult } from "../helpers";
+import { activateWithoutAnalysis, clearAllContext, createTempTestFile, defer, flutterTestSurveyID, getRandomTempFolder, logger, privateApi, sb, setConfigForTest, waitForResult } from "../helpers";
 
 /**
  * Clears all stored extension context state before a test and schedules an awaited reset via `defer()`.
@@ -659,13 +662,14 @@ describe("SDK deprecation notice", () => {
 
 describe("Startup user prompts", () => {
 	let showInformationMessage: sinon.SinonStub;
+	let fetchStub: sinon.SinonStub;
 
 	beforeEach("activate", () => activateWithoutAnalysis());
 	beforeEach("clearExtensionContext", clearAndDeferContextReset);
 	beforeEach("set up stubs", () => {
 		showInformationMessage = sb.stub(vs.window, "showInformationMessage").resolves(noAction);
 		privateApi.context.profileState.setHasPrompted(installFlutterExtensionPromptKey, true);
-		sb.stub(privateApi.webClient, "fetch").resolves(JSON.stringify({
+		fetchStub = sb.stub(privateApi.webClient, "fetch").resolves(JSON.stringify({
 			endDate: "2001-01-20T09:00:00-08:00",
 			startDate: "2001-01-01T09:00:00-08:00",
 			title: "Test Survey",
@@ -784,6 +788,351 @@ describe("Startup user prompts", () => {
 		assert.equal(installExtension.called, false);
 		assert.equal(reloadExtension.called, false);
 		assert.equal(privateApi.context.profileState.getHasPrompted(installFlutterExtensionPromptKey), false);
+	});
+
+	it("skips all startup prompts when disableStartupPrompts is true", async () => {
+		sb.stub(privateApi.workspaceContext, "config").value({
+			...privateApi.workspaceContext.config,
+			disableStartupPrompts: true,
+		});
+		const showWarningMessage = sb.stub(vs.window, "showWarningMessage").resolves(undefined);
+
+		await privateApi.showUserPrompts();
+
+		assert.equal(showInformationMessage.called, false);
+		assert.equal(showWarningMessage.called, false);
+		assert.equal(privateApi.context.globalState.lastSeenVersion, undefined);
+	});
+
+	function stubInspectConfig(inspect: (key: string) => unknown): void {
+		const getConfiguration = sb.stub(vs.workspace, "getConfiguration").callThrough();
+		getConfiguration.withArgs("", null).returns({ inspect } as unknown as vs.WorkspaceConfiguration);
+	}
+
+	it("stops after showing the SDK deprecation notice", async () => {
+		sb.stub(privateApi.dartCapabilities, "isUnsupportedNow").get(() => true);
+		const showWarningMessage = sb.stub(vs.window, "showWarningMessage").resolves(undefined);
+
+		await privateApi.showUserPrompts();
+
+		assert.equal(showWarningMessage.calledOnce, true);
+		assert.equal(showInformationMessage.called, false);
+		assert.equal(privateApi.context.globalState.lastSeenVersion, undefined);
+	});
+
+	it("stops after showing a Flutter survey", async () => {
+		sb.stub(privateApi.workspaceContext, "hasAnyFlutterProjects").value(true);
+		// Ensure a downstream prompt (recommended settings) would fire if showUserPrompts did not return.
+		stubInspectConfig(() => undefined);
+		const now = Date.now();
+		fetchStub.resolves(JSON.stringify({
+			endDate: new Date(now + 86_400_000).toISOString(),
+			startDate: new Date(now - 86_400_000).toISOString(),
+			title: "Active Test Survey",
+			uniqueId: flutterTestSurveyID,
+			url: "https://example.org/",
+		}));
+		showInformationMessage.resolves(undefined);
+
+		await privateApi.showUserPrompts();
+
+		assert.equal(showInformationMessage.calledOnce, true);
+		assert.ok(String(showInformationMessage.firstCall.args[0]).startsWith("Active Test Survey"));
+	});
+
+	it("prompts about onlyAnalyzeProjectsWithOpenFiles deprecation and opens the GitHub issue when clicked", async () => {
+		await setConfigForTest("dart", "onlyAnalyzeProjectsWithOpenFiles", true);
+		// Enable a downstream prompt (Cursor MCP) so we verify showUserPrompts stops after the deprecation prompt.
+		sb.stub(vs.env, "appName").value("Cursor");
+		const showWarningMessage = sb.stub(vs.window, "showWarningMessage").resolves("Go to GitHub Issue");
+		const openInBrowser = sb.stub(privateApi.envUtils, "openInBrowser").resolves(true);
+		const setHasPromptedSpy = sb.spy(privateApi.context.globalState, "setHasPrompted");
+
+		await privateApi.showUserPrompts();
+
+		await waitForResult(
+			() => setHasPromptedSpy.calledWithExactly(onlyAnalyzeProjectsWithOpenFilesPromptKey, true),
+			"Expected onlyAnalyzeProjectsWithOpenFiles deprecation prompt to settle",
+		);
+
+		assert.equal(showWarningMessage.calledOnce, true);
+		assert.equal(showWarningMessage.firstCall.args[1], "Go to GitHub Issue");
+		assert.ok(openInBrowser.calledOnceWithExactly(onlyAnalyzeProjectsWithOpenFilesDeprecationUrl));
+		assert.equal(showInformationMessage.called, false);
+	});
+
+	it("does not open the GitHub issue when onlyAnalyzeProjectsWithOpenFiles deprecation prompt is dismissed", async () => {
+		await setConfigForTest("dart", "onlyAnalyzeProjectsWithOpenFiles", true);
+		sb.stub(vs.env, "appName").value("Cursor");
+		const showWarningMessage = sb.stub(vs.window, "showWarningMessage").resolves(undefined);
+		const openInBrowser = sb.stub(privateApi.envUtils, "openInBrowser").resolves(true);
+		const setHasPromptedSpy = sb.spy(privateApi.context.globalState, "setHasPrompted");
+
+		await privateApi.showUserPrompts();
+
+		await waitForResult(
+			() => setHasPromptedSpy.calledWithExactly(onlyAnalyzeProjectsWithOpenFilesPromptKey, true),
+			"Expected onlyAnalyzeProjectsWithOpenFiles deprecation prompt to settle",
+		);
+
+		assert.equal(showWarningMessage.calledOnce, true);
+		assert.equal(openInBrowser.called, false);
+		assert.equal(showInformationMessage.called, false);
+	});
+
+	it("skips the recommended settings prompt when existing Dart settings are present", async () => {
+		stubInspectConfig((key) => key === "dart" ? { globalValue: { sdkPath: "/some/sdk" } } : undefined);
+		sb.stub(vs.env, "appName").value("Cursor");
+		const setHasPromptedSpy = sb.spy(privateApi.context.globalState, "setHasPrompted");
+
+		await privateApi.showUserPrompts();
+
+		await waitForResult(
+			() => setHasPromptedSpy.calledWithExactly(cursorInstallMcpServer, true),
+			"Expected Cursor MCP prompt to settle",
+		);
+
+		assert.equal(showInformationMessage.calledOnce, true);
+		assert.equal(showInformationMessage.firstCall.args[0], "Would you like to install the Dart MCP server?");
+		assert.equal(privateApi.context.profileState.getHasPrompted(useRecommendedSettingsPromptKey), false);
+	});
+
+	it("writes recommended settings when accepted", async () => {
+		stubInspectConfig(() => undefined);
+		showInformationMessage.resolves(yesAction);
+		const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
+		const writeRecommended = executeCommand.withArgs("dart.writeRecommendedSettings").resolves();
+		const setHasPromptedSpy = sb.spy(privateApi.context.profileState, "setHasPrompted");
+
+		await privateApi.showUserPrompts();
+
+		await waitForResult(
+			() => setHasPromptedSpy.calledWithExactly(useRecommendedSettingsPromptKey, true),
+			"Expected recommended settings prompt to settle",
+		);
+
+		assert.equal(showInformationMessage.calledOnce, true);
+		assert.equal(writeRecommended.calledOnce, true);
+	});
+
+	it("opens recommended settings documentation when requested", async () => {
+		stubInspectConfig(() => undefined);
+		showInformationMessage.resolves(showRecommendedSettingsAction);
+		const openInBrowser = sb.stub(privateApi.envUtils, "openInBrowser").resolves(true);
+		const setHasPromptedSpy = sb.spy(privateApi.context.profileState, "setHasPrompted");
+
+		await privateApi.showUserPrompts();
+
+		await waitForResult(
+			() => setHasPromptedSpy.calledWithExactly(useRecommendedSettingsPromptKey, true),
+			"Expected recommended settings prompt to settle",
+		);
+
+		assert.equal(showInformationMessage.calledOnce, true);
+		assert.ok(openInBrowser.calledOnceWithExactly(recommendedSettingsUrl));
+	});
+
+	it("opens Cursor MCP install deeplink when accepted", async () => {
+		privateApi.context.profileState.setHasPrompted(useRecommendedSettingsPromptKey, true);
+		sb.stub(vs.env, "appName").value("Cursor");
+		showInformationMessage.resolves(yesAction);
+		const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
+		const vscodeOpen = executeCommand.withArgs("vscode.open", sinon.match.any).resolves();
+		const setHasPromptedSpy = sb.spy(privateApi.context.globalState, "setHasPrompted");
+
+		await privateApi.showUserPrompts();
+
+		await waitForResult(
+			() => setHasPromptedSpy.calledWithExactly(cursorInstallMcpServer, true),
+			"Expected Cursor MCP prompt to settle",
+		);
+
+		const expectedUri = "cursor://anysphere.cursor-deeplink/mcp/install?name=dart&config=eyJ0eXBlIjoic3RkaW8iLCJjb21tYW5kIjoiZGFydCBtY3Atc2VydmVyIC0tZXhwZXJpbWVudGFsLW1jcC1zZXJ2ZXIgLS1mb3JjZS1yb290cy1mYWxsYmFjayJ9";
+		assert.equal(vscodeOpen.calledOnce, true);
+		assert.equal((vscodeOpen.firstCall.args[1] as vs.Uri).toString(true), expectedUri);
+	});
+
+	it("displays an error message when a startup prompt rejects", async () => {
+		stubInspectConfig(() => undefined);
+		showInformationMessage.rejects(new Error("Prompt failed"));
+		const showErrorMessage = sb.stub(vs.window, "showErrorMessage").resolves(undefined);
+
+		await privateApi.showUserPrompts();
+
+		await waitForResult(() => showErrorMessage.calledOnce, "Expected prompt rejection error message");
+
+		assert.ok(showErrorMessage.calledOnceWithExactly("Prompt failed"));
+		assert.equal(privateApi.context.profileState.getHasPrompted(useRecommendedSettingsPromptKey), false);
+	});
+});
+
+describe("New project trigger handling", () => {
+	beforeEach("activate", () => activateWithoutAnalysis());
+	beforeEach("defer cache reset", () => {
+		defer("clear caches", () => privateApi.clearCaches());
+	});
+	beforeEach("fast-forward project creation end timer", () => {
+		const origSetTimeout = global.setTimeout;
+		// markProjectCreationEnded() delays decrementing numProjectCreationsInProgress by fiveSecondsInMs
+		// so late watcher events are ignored; shorten only that timer so tests don't leak counter state.
+		sb.stub(global, "setTimeout").callsFake(((fn: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) =>
+			origSetTimeout(fn, ms === fiveSecondsInMs ? 0 : ms, ...args)
+		) as typeof global.setTimeout);
+	});
+
+	function createWorkspaceFolder(): string {
+		const tempDir = getRandomTempFolder();
+		sb.stub(vs.workspace, "workspaceFolders").get(() => [
+			{ uri: vs.Uri.file(tempDir), name: path.basename(tempDir), index: 0 },
+		]);
+		return tempDir;
+	}
+
+	it("creates a Dart project from trigger file, fetches packages, and opens entrypoint", async () => {
+		const tempDir = createWorkspaceFolder();
+		const folderName = path.basename(tempDir);
+		const triggerFile = path.join(tempDir, DART_CREATE_PROJECT_TRIGGER_FILE);
+		const entrypoint = path.join(tempDir, "bin", `${folderName}.dart`);
+		createTempTestFile(triggerFile, JSON.stringify({
+			description: "A command-line application.",
+			entrypoint: "bin/__projectName__.dart",
+			label: "Console Application",
+			name: "console",
+		}));
+
+		let inProgressDuringCreate: number | undefined;
+		const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
+		const dartCreate = executeCommand.withArgs("_dart.create", sinon.match.any, sinon.match.any).callsFake(() => {
+			inProgressDuringCreate = privateApi.commandState.numProjectCreationsInProgress;
+			createTempTestFile(entrypoint, "void main() {}\n");
+			return Promise.resolve(0);
+		});
+		const getPackages = executeCommand.withArgs("dart.getPackages", sinon.match.any).resolves();
+		const openCommand = executeCommand.withArgs("vscode.open", sinon.match.any).resolves();
+		const showInformationMessage = sb.stub(vs.window, "showInformationMessage").resolves(undefined);
+
+		await privateApi.handleNewProjects();
+		await waitForResult(() => openCommand.calledOnce, "Expected Dart entrypoint to open");
+		await waitForResult(() => privateApi.commandState.numProjectCreationsInProgress === 0, "Expected project creation count to reset");
+
+		assert.equal(fs.existsSync(triggerFile), false);
+		assert.equal(inProgressDuringCreate, 1);
+		assert.ok(dartCreate.calledOnceWithExactly("_dart.create", tempDir, "console"));
+		assert.equal(getPackages.calledOnce, true);
+		assert.equal(fsPath(getPackages.firstCall.args[1] as vs.Uri), tempDir);
+		assert.ok(showInformationMessage.calledOnceWithExactly("Console Application project ready!"));
+		assert.equal(fsPath(openCommand.firstCall.args[1] as vs.Uri), entrypoint);
+	});
+
+	it("deletes the trigger file and skips welcome steps when Dart project creation fails", async () => {
+		const tempDir = createWorkspaceFolder();
+		const triggerFile = path.join(tempDir, DART_CREATE_PROJECT_TRIGGER_FILE);
+		createTempTestFile(triggerFile, JSON.stringify({
+			description: "A command-line application.",
+			entrypoint: "bin/__projectName__.dart",
+			label: "Console Application",
+			name: "console",
+		}));
+
+		const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
+		const dartCreate = executeCommand.withArgs("_dart.create", sinon.match.any, sinon.match.any).resolves(1);
+		const getPackages = executeCommand.withArgs("dart.getPackages", sinon.match.any).resolves();
+		const openCommand = executeCommand.withArgs("vscode.open", sinon.match.any).resolves();
+		const showInformationMessage = sb.stub(vs.window, "showInformationMessage").resolves(undefined);
+
+		await privateApi.handleNewProjects();
+		await waitForResult(() => privateApi.commandState.numProjectCreationsInProgress === 0, "Expected project creation count to reset");
+
+		assert.equal(fs.existsSync(triggerFile), false);
+		assert.ok(dartCreate.calledOnceWithExactly("_dart.create", tempDir, "console"));
+		assert.equal(getPackages.called, false);
+		assert.equal(openCommand.called, false);
+		assert.equal(showInformationMessage.called, false);
+	});
+
+	it("shows an error and keeps the trigger file when Dart trigger JSON is invalid", async () => {
+		const tempDir = createWorkspaceFolder();
+		const triggerFile = path.join(tempDir, DART_CREATE_PROJECT_TRIGGER_FILE);
+		createTempTestFile(triggerFile, "{invalid");
+
+		const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
+		const dartCreate = executeCommand.withArgs("_dart.create", sinon.match.any, sinon.match.any).resolves(0);
+		const showErrorMessage = sb.stub(vs.window, "showErrorMessage").resolves(undefined);
+
+		await privateApi.handleNewProjects();
+
+		assert.ok(showErrorMessage.calledOnceWithExactly("Failed to get project templates to create project"));
+		assert.equal(dartCreate.called, false);
+		assert.equal(fs.existsSync(triggerFile), true);
+	});
+
+	it("creates a standard Flutter project from an empty trigger file and opens lib/main.dart", async () => {
+		const tempDir = createWorkspaceFolder();
+		const triggerFile = path.join(tempDir, FLUTTER_CREATE_PROJECT_TRIGGER_FILE);
+		const entrypoint = path.join(tempDir, "lib", "main.dart");
+		createTempTestFile(triggerFile, "");
+
+		const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
+		const flutterCreate = executeCommand.withArgs("_flutter.create", sinon.match.any).callsFake(() => {
+			createTempTestFile(entrypoint, "void main() {}\n");
+			return Promise.resolve(0);
+		});
+		const openCommand = executeCommand.withArgs("vscode.open", sinon.match.any).resolves();
+		const showInformationMessage = sb.stub(vs.window, "showInformationMessage").resolves(undefined);
+
+		await privateApi.handleNewProjects();
+		await waitForResult(() => openCommand.calledOnce, "Expected Flutter entrypoint to open");
+		await waitForResult(() => privateApi.commandState.numProjectCreationsInProgress === 0, "Expected project creation count to reset");
+
+		assert.equal(fs.existsSync(triggerFile), false);
+		assert.ok(flutterCreate.calledOnceWithExactly("_flutter.create", {
+			packageName: path.basename(tempDir),
+			packagePath: tempDir,
+			triggerData: undefined,
+		}));
+		assert.ok(showInformationMessage.calledOnceWithExactly("Your Flutter project is ready! Press F5 to start running."));
+		assert.equal(fsPath(openCommand.firstCall.args[1] as vs.Uri), entrypoint);
+	});
+
+	it("creates a Flutter sample project and skips opening a missing entrypoint", async () => {
+		const tempDir = createWorkspaceFolder();
+		const triggerFile = path.join(tempDir, FLUTTER_CREATE_PROJECT_TRIGGER_FILE);
+		const triggerData = { sample: "material.AppBar.1" };
+		createTempTestFile(triggerFile, JSON.stringify(triggerData));
+
+		const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
+		const flutterCreate = executeCommand.withArgs("_flutter.create", sinon.match.any).resolves(0);
+		const openCommand = executeCommand.withArgs("vscode.open", sinon.match.any).resolves();
+		const showInformationMessage = sb.stub(vs.window, "showInformationMessage").resolves(undefined);
+
+		await privateApi.handleNewProjects();
+		await waitForResult(() => privateApi.commandState.numProjectCreationsInProgress === 0, "Expected project creation count to reset");
+
+		assert.equal(fs.existsSync(triggerFile), false);
+		assert.ok(flutterCreate.calledOnceWithExactly("_flutter.create", {
+			packageName: "sample",
+			packagePath: tempDir,
+			triggerData,
+		}));
+		assert.ok(showInformationMessage.calledOnceWithExactly("material.AppBar.1 sample ready! Press F5 to start running."));
+		assert.equal(openCommand.called, false);
+	});
+
+	it("logs and shows an error when project creation throws", async () => {
+		const tempDir = createWorkspaceFolder();
+		const triggerFile = path.join(tempDir, FLUTTER_CREATE_PROJECT_TRIGGER_FILE);
+		createTempTestFile(triggerFile, "");
+
+		const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
+		executeCommand.withArgs("_flutter.create", sinon.match.any).rejects(new Error("create exploded"));
+		const showErrorMessage = sb.stub(vs.window, "showErrorMessage").resolves(undefined);
+		const loggerErrorSpy = sb.spy(privateApi.logger, "error");
+
+		await privateApi.handleNewProjects();
+		await waitForResult(() => privateApi.commandState.numProjectCreationsInProgress === 0, "Expected project creation count to reset");
+
+		assert.ok(showErrorMessage.calledOnceWithExactly("Failed to create project"));
+		assert.equal(loggerErrorSpy.calledWith("Failed to create project"), true);
 	});
 });
 
