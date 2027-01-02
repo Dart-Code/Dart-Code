@@ -11,7 +11,7 @@ import { fsPath } from "../../shared/utils/fs";
 import { waitFor } from "../../shared/utils/promises";
 import { showDevToolsNotificationIfAppropriate, showFlutterSurveyNotificationIfAppropriate, showSdkDeprecationNoticeIfAppropriate } from "../../shared/vscode/user_prompts";
 import * as vsUtils from "../../shared/vscode/utils";
-import { activateWithoutAnalysis, clearAllContext, defer, flutterTestSurveyID, getRandomTempFolder, logger, privateApi, sb, setConfigForTest, waitForResult } from "../helpers";
+import { activateWithoutAnalysis, clearAllContext, createTempTestFile, defer, flutterTestSurveyID, getRandomTempFolder, logger, privateApi, sb, setConfigForTest, waitForResult } from "../helpers";
 
 /**
  * Clears all stored extension context state before a test and schedules an awaited reset via `defer()`.
@@ -804,9 +804,14 @@ describe("Startup user prompts", () => {
 		assert.equal(privateApi.context.globalState.lastSeenVersion, undefined);
 	});
 
+	function stubInspectConfig(inspect: (key: string) => unknown): void {
+		const getConfiguration = sb.stub(vs.workspace, "getConfiguration").callThrough();
+		getConfiguration.withArgs("", null).returns({ inspect } as unknown as vs.WorkspaceConfiguration);
+	}
+
 	it("stops after showing the SDK deprecation notice", async () => {
 		sb.stub(privateApi.dartCapabilities, "isUnsupportedNow").get(() => true);
-		const showWarningMessage = sb.stub(vs.window, "showWarningMessage").resolves(iUnderstandAction);
+		const showWarningMessage = sb.stub(vs.window, "showWarningMessage").resolves(undefined);
 
 		await privateApi.showUserPrompts();
 
@@ -817,6 +822,8 @@ describe("Startup user prompts", () => {
 
 	it("stops after showing a Flutter survey", async () => {
 		sb.stub(privateApi.workspaceContext, "hasAnyFlutterProjects").value(true);
+		// Ensure a downstream prompt (recommended settings) would fire if showUserPrompts did not return.
+		stubInspectConfig(() => undefined);
 		const now = Date.now();
 		fetchStub.resolves(JSON.stringify({
 			endDate: new Date(now + 86_400_000).toISOString(),
@@ -825,7 +832,7 @@ describe("Startup user prompts", () => {
 			uniqueId: flutterTestSurveyID,
 			url: "https://example.org/",
 		}));
-		showInformationMessage.resolves(notTodayAction);
+		showInformationMessage.resolves(undefined);
 
 		await privateApi.showUserPrompts();
 
@@ -835,6 +842,8 @@ describe("Startup user prompts", () => {
 
 	it("prompts about onlyAnalyzeProjectsWithOpenFiles deprecation and opens the GitHub issue when clicked", async () => {
 		await setConfigForTest("dart", "onlyAnalyzeProjectsWithOpenFiles", true);
+		// Enable a downstream prompt (Cursor MCP) so we verify showUserPrompts stops after the deprecation prompt.
+		sb.stub(vs.env, "appName").value("Cursor");
 		const showWarningMessage = sb.stub(vs.window, "showWarningMessage").resolves("Go to GitHub Issue");
 		const openInBrowser = sb.stub(privateApi.envUtils, "openInBrowser").resolves(true);
 		const setHasPromptedSpy = sb.spy(privateApi.context.globalState, "setHasPrompted");
@@ -854,6 +863,7 @@ describe("Startup user prompts", () => {
 
 	it("does not open the GitHub issue when onlyAnalyzeProjectsWithOpenFiles deprecation prompt is dismissed", async () => {
 		await setConfigForTest("dart", "onlyAnalyzeProjectsWithOpenFiles", true);
+		sb.stub(vs.env, "appName").value("Cursor");
 		const showWarningMessage = sb.stub(vs.window, "showWarningMessage").resolves(undefined);
 		const openInBrowser = sb.stub(privateApi.envUtils, "openInBrowser").resolves(true);
 		const setHasPromptedSpy = sb.spy(privateApi.context.globalState, "setHasPrompted");
@@ -871,10 +881,7 @@ describe("Startup user prompts", () => {
 	});
 
 	it("skips the recommended settings prompt when existing Dart settings are present", async () => {
-		const getConfiguration = sb.stub(vs.workspace, "getConfiguration").callThrough();
-		getConfiguration.withArgs("", null).returns({
-			inspect: (key: string) => key === "dart" ? { globalValue: { sdkPath: "/some/sdk" } } : undefined,
-		} as unknown as vs.WorkspaceConfiguration);
+		stubInspectConfig((key) => key === "dart" ? { globalValue: { sdkPath: "/some/sdk" } } : undefined);
 		sb.stub(vs.env, "appName").value("Cursor");
 		const setHasPromptedSpy = sb.spy(privateApi.context.globalState, "setHasPrompted");
 
@@ -891,8 +898,7 @@ describe("Startup user prompts", () => {
 	});
 
 	it("writes recommended settings when accepted", async () => {
-		const getConfiguration = sb.stub(vs.workspace, "getConfiguration").callThrough();
-		getConfiguration.withArgs("", null).returns({ inspect: () => undefined } as unknown as vs.WorkspaceConfiguration);
+		stubInspectConfig(() => undefined);
 		showInformationMessage.resolves(yesAction);
 		const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
 		const writeRecommended = executeCommand.withArgs("dart.writeRecommendedSettings").resolves();
@@ -910,8 +916,7 @@ describe("Startup user prompts", () => {
 	});
 
 	it("opens recommended settings documentation when requested", async () => {
-		const getConfiguration = sb.stub(vs.workspace, "getConfiguration").callThrough();
-		getConfiguration.withArgs("", null).returns({ inspect: () => undefined } as unknown as vs.WorkspaceConfiguration);
+		stubInspectConfig(() => undefined);
 		showInformationMessage.resolves(showRecommendedSettingsAction);
 		const openInBrowser = sb.stub(privateApi.envUtils, "openInBrowser").resolves(true);
 		const setHasPromptedSpy = sb.spy(privateApi.context.profileState, "setHasPrompted");
@@ -948,8 +953,7 @@ describe("Startup user prompts", () => {
 	});
 
 	it("displays an error message when a startup prompt rejects", async () => {
-		const getConfiguration = sb.stub(vs.workspace, "getConfiguration").callThrough();
-		getConfiguration.withArgs("", null).returns({ inspect: () => undefined } as unknown as vs.WorkspaceConfiguration);
+		stubInspectConfig(() => undefined);
 		showInformationMessage.rejects(new Error("Prompt failed"));
 		const showErrorMessage = sb.stub(vs.window, "showErrorMessage").resolves(undefined);
 
@@ -984,17 +988,12 @@ describe("New project trigger handling", () => {
 		return tempDir;
 	}
 
-	function writeFile(filePath: string, content = ""): void {
-		fs.mkdirSync(path.dirname(filePath), { recursive: true });
-		fs.writeFileSync(filePath, content);
-	}
-
 	it("creates a Dart project from trigger file, fetches packages, and opens entrypoint", async () => {
 		const tempDir = createWorkspaceFolder();
 		const folderName = path.basename(tempDir);
 		const triggerFile = path.join(tempDir, DART_CREATE_PROJECT_TRIGGER_FILE);
 		const entrypoint = path.join(tempDir, "bin", `${folderName}.dart`);
-		writeFile(triggerFile, JSON.stringify({
+		createTempTestFile(triggerFile, JSON.stringify({
 			description: "A command-line application.",
 			entrypoint: "bin/__projectName__.dart",
 			label: "Console Application",
@@ -1005,7 +1004,7 @@ describe("New project trigger handling", () => {
 		const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
 		const dartCreate = executeCommand.withArgs("_dart.create", sinon.match.any, sinon.match.any).callsFake(() => {
 			inProgressDuringCreate = privateApi.commandState.numProjectCreationsInProgress;
-			writeFile(entrypoint, "void main() {}\n");
+			createTempTestFile(entrypoint, "void main() {}\n");
 			return Promise.resolve(0);
 		});
 		const getPackages = executeCommand.withArgs("dart.getPackages", sinon.match.any).resolves();
@@ -1028,7 +1027,7 @@ describe("New project trigger handling", () => {
 	it("deletes the trigger file and skips welcome steps when Dart project creation fails", async () => {
 		const tempDir = createWorkspaceFolder();
 		const triggerFile = path.join(tempDir, DART_CREATE_PROJECT_TRIGGER_FILE);
-		writeFile(triggerFile, JSON.stringify({
+		createTempTestFile(triggerFile, JSON.stringify({
 			description: "A command-line application.",
 			entrypoint: "bin/__projectName__.dart",
 			label: "Console Application",
@@ -1054,7 +1053,7 @@ describe("New project trigger handling", () => {
 	it("shows an error and keeps the trigger file when Dart trigger JSON is invalid", async () => {
 		const tempDir = createWorkspaceFolder();
 		const triggerFile = path.join(tempDir, DART_CREATE_PROJECT_TRIGGER_FILE);
-		writeFile(triggerFile, "{invalid");
+		createTempTestFile(triggerFile, "{invalid");
 
 		const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
 		const dartCreate = executeCommand.withArgs("_dart.create", sinon.match.any, sinon.match.any).resolves(0);
@@ -1071,11 +1070,11 @@ describe("New project trigger handling", () => {
 		const tempDir = createWorkspaceFolder();
 		const triggerFile = path.join(tempDir, FLUTTER_CREATE_PROJECT_TRIGGER_FILE);
 		const entrypoint = path.join(tempDir, "lib", "main.dart");
-		writeFile(triggerFile, "");
+		createTempTestFile(triggerFile, "");
 
 		const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
 		const flutterCreate = executeCommand.withArgs("_flutter.create", sinon.match.any).callsFake(() => {
-			writeFile(entrypoint, "void main() {}\n");
+			createTempTestFile(entrypoint, "void main() {}\n");
 			return Promise.resolve(0);
 		});
 		const openCommand = executeCommand.withArgs("vscode.open", sinon.match.any).resolves();
@@ -1099,7 +1098,7 @@ describe("New project trigger handling", () => {
 		const tempDir = createWorkspaceFolder();
 		const triggerFile = path.join(tempDir, FLUTTER_CREATE_PROJECT_TRIGGER_FILE);
 		const triggerData = { sample: "material.AppBar.1" };
-		writeFile(triggerFile, JSON.stringify(triggerData));
+		createTempTestFile(triggerFile, JSON.stringify(triggerData));
 
 		const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
 		const flutterCreate = executeCommand.withArgs("_flutter.create", sinon.match.any).resolves(0);
@@ -1122,7 +1121,7 @@ describe("New project trigger handling", () => {
 	it("logs and shows an error when project creation throws", async () => {
 		const tempDir = createWorkspaceFolder();
 		const triggerFile = path.join(tempDir, FLUTTER_CREATE_PROJECT_TRIGGER_FILE);
-		writeFile(triggerFile, "");
+		createTempTestFile(triggerFile, "");
 
 		const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
 		executeCommand.withArgs("_flutter.create", sinon.match.any).rejects(new Error("create exploded"));
