@@ -1,9 +1,12 @@
 import { strict as assert } from "assert";
+import * as fs from "fs";
 import * as path from "path";
 import * as sinon from "sinon";
 import * as vs from "vscode";
+import { tenSecondsInMs } from "../../../shared/constants";
+import { PromiseCompleter } from "../../../shared/utils";
 import { fsPath } from "../../../shared/utils/fs";
-import { activate, defer, delay, helloWorldFolder, helloWorldPubspec, openFile, privateApi, sb, setConfigForTest, setTestContent, waitForResult } from "../../helpers";
+import { activate, defer, delay, getRandomTempFolder, helloWorldFolder, helloWorldPubspec, openFile, privateApi, sb, setConfigForTest, setTestContent, waitForResult } from "../../helpers";
 
 describe("pub get", () => {
 	before("activate", () => activate());
@@ -19,6 +22,17 @@ describe("pub get", () => {
 		function pubspecIn(relativeDir: string): vs.Uri {
 			return vs.Uri.file(path.join(fsPath(helloWorldFolder), relativeDir, "pubspec.yaml"));
 		}
+
+		it("does not fetch when pub is disabled", async () => {
+			await setConfigForTest("dart", "enablePub", false);
+			const fetchPackagesOrPrompt = sb.stub(privateApi.packageCommands, "fetchPackagesOrPrompt").resolves();
+			const infoLogs = sb.spy(privateApi.logger, "info");
+
+			privateApi.packageCommands.handlePubspecChange(helloWorldPubspec);
+
+			assert.ok(infoLogs.getCalls().every((call) => !String(call.args[0]).includes("was modified")));
+			assert.ok(fetchPackagesOrPrompt.notCalled);
+		});
 
 		it("ignores pubspecs in hidden folders", () => {
 			const fetchPackagesOrPrompt = sb.stub(privateApi.packageCommands, "fetchPackagesOrPrompt").resolves();
@@ -122,6 +136,97 @@ describe("pub get", () => {
 		it("fetches ancestors and descendants of a sibling prefix folder without matching the shorter sibling when set to 'both'", async () => {
 			const paths = await collectPubGetPaths("both", appWeb);
 			assert.deepStrictEqual(paths, [appWeb, root, appWebExample]);
+		});
+	});
+
+	describe("fetchPackagesOrPrompt", () => {
+		beforeEach("wait for any in-progress package fetch to finish", async () => {
+			// A startup package check prompt can hold isFetchingPackages for tenSecondsInMs if
+			// hello_world/pubspec.yaml is newer than package_config.json.
+			const workspaceFoldersStub = sb.stub(vs.workspace, "workspaceFolders").value([]);
+			const infoLogs = sb.spy(privateApi.logger, "info");
+			await waitForResult(async () => {
+				infoLogs.resetHistory();
+				await privateApi.packageCommands.fetchPackagesOrPrompt(undefined);
+				return !infoLogs.getCalls().some((call) => String(call.args[0]).includes("Already running pub get, skipping!"));
+			}, "in-progress package fetch did not finish", tenSecondsInMs + 2000);
+			workspaceFoldersStub.restore();
+			infoLogs.restore();
+		});
+
+		function setupIsolatedWorkspace(projects: Array<{ name: string; packageConfig?: string }>): void {
+			const root = fsPath(vs.Uri.file(getRandomTempFolder()));
+			for (const project of projects) {
+				const projectDir = path.join(root, project.name);
+				const pubspecPath = path.join(projectDir, "pubspec.yaml");
+				fs.mkdirSync(projectDir, { recursive: true });
+				fs.writeFileSync(pubspecPath, `name: ${project.name}\ndependencies:\n`);
+				if (project.packageConfig !== undefined) {
+					const packageConfigPath = path.join(projectDir, ".dart_tool", "package_config.json");
+					fs.mkdirSync(path.dirname(packageConfigPath), { recursive: true });
+					fs.writeFileSync(packageConfigPath, project.packageConfig);
+					// Ensure package_config.json is newer than pubspec.yaml so status reflects generatorVersion.
+					const past = new Date(Date.now() - 60_000);
+					fs.utimesSync(pubspecPath, past, past);
+				}
+			}
+			sb.stub(vs.workspace, "workspaceFolders").value([{ index: 0, name: path.basename(root), uri: vs.Uri.file(root) }]);
+			privateApi.clearCaches();
+			defer("clear caches", () => privateApi.clearCaches());
+		}
+
+		it("does nothing when pub is disabled", async () => {
+			await setConfigForTest("dart", "enablePub", false);
+			setupIsolatedWorkspace([{ name: "pkg1" }]);
+			const showInformationMessage = sb.stub(vs.window, "showInformationMessage").resolves(undefined);
+			const runPubGetWithRelatives = sb.stub(privateApi.packageCommands, "runPubGetWithRelatives").resolves();
+			const infoLogs = sb.spy(privateApi.logger, "info");
+
+			await privateApi.packageCommands.fetchPackagesOrPrompt(helloWorldFolder, { alwaysPrompt: true, upgradeOnSdkChange: true });
+
+			assert.ok(infoLogs.getCalls().every((call) => !String(call.args[0]).includes("Found pub status for")));
+			assert.ok(showInformationMessage.notCalled);
+			assert.ok(runPubGetWithRelatives.notCalled);
+		});
+
+		it("prompts to run pub upgrade when upgradeOnSdkChange is set and a project has an older SDK version", async () => {
+			setupIsolatedWorkspace([
+				{ name: "pkg_old_sdk", packageConfig: JSON.stringify({ generatorVersion: "1.0.0" }) },
+			]);
+			const showInformationMessage = sb.stub(vs.window, "showInformationMessage").resolves(undefined);
+			const runPubGetWithRelatives = sb.stub(privateApi.packageCommands, "runPubGetWithRelatives").resolves();
+
+			await privateApi.packageCommands.fetchPackagesOrPrompt(undefined, { alwaysPrompt: true, upgradeOnSdkChange: true });
+
+			assert.ok(showInformationMessage.calledOnce);
+			assert.ok(String(showInformationMessage.firstCall.args[0]).startsWith("Your SDK has been updated since you last fetched packages for "));
+			assert.equal(showInformationMessage.firstCall.args[1], "Run 'pub upgrade'");
+			assert.ok(runPubGetWithRelatives.notCalled);
+		});
+
+		it("downgrades to a prompt when multiple projects are out of sync and skips concurrent calls", async () => {
+			setupIsolatedWorkspace([{ name: "pkg1" }, { name: "pkg2" }]);
+			const completer = new PromiseCompleter<string | undefined>();
+			const showInformationMessage = sb.stub(vs.window, "showInformationMessage").returns(completer.promise);
+			const runPubGetWithRelatives = sb.stub(privateApi.packageCommands, "runPubGetWithRelatives").resolves();
+			const infoLogs = sb.spy(privateApi.logger, "info");
+
+			const first = privateApi.packageCommands.fetchPackagesOrPrompt(undefined);
+			defer("finish first fetch", async () => {
+				completer.resolve(undefined);
+				await first;
+			});
+			await waitForResult(() => showInformationMessage.calledOnce);
+
+			await privateApi.packageCommands.fetchPackagesOrPrompt(undefined);
+			assert.ok(infoLogs.getCalls().some((call) => String(call.args[0]).includes("Already running pub get, skipping!")));
+			assert.ok(showInformationMessage.calledOnce);
+
+			completer.resolve(undefined);
+			await first;
+
+			assert.equal(showInformationMessage.firstCall.args[1], "Run 'pub get'");
+			assert.ok(runPubGetWithRelatives.notCalled);
 		});
 	});
 
