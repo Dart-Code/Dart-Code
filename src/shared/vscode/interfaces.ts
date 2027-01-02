@@ -147,6 +147,7 @@ export interface InternalExtensionApi {
 	clearCaches: () => void;
 	commandState: {
 		numProjectCreationsInProgress: number;
+		promptToReloadOnVersionChanges: boolean;
 	};
 	config: {
 		allowAnalytics: boolean;
@@ -273,6 +274,7 @@ export interface InternalExtensionApi {
 		fetchPackagesOrPrompt(uri: Uri | undefined, options?: { alwaysPrompt?: boolean, upgradeOnSdkChange?: boolean }): Promise<void>;
 		getPackagesForUri(uri: Uri, operationProgress?: OperationProgress): Promise<RunProcessResult | undefined>;
 		handlePubspecChange(uri: Uri): void;
+		runPub(args: string[], selection: Uri | undefined, alwaysShowOutput?: boolean, operationProgress?: OperationProgress, options?: { onlyShowWorkspaceRoots?: boolean }): Promise<RunProcessResult | undefined>;
 		runPubGetWithRelatives(allProjectFolders: string[], triggeredProjectUri: Uri): Promise<void>;
 		upgradePackagesForUri(uri: Uri, operationProgress?: OperationProgress): Promise<RunProcessResult | undefined>;
 	},
@@ -362,6 +364,7 @@ export interface InternalExtensionApi {
 			commandToReRun?: string,
 		): Promise<void>;
 	},
+	setupSdkVersionWatcher?: (dartSdkPath: string) => Promise<IAmDisposable | undefined>;
 	webViewsForTest?: {
 		createFlutterDtdSidebar(): IAmDisposable;
 		createLegacyPostMessageSidebar(): IAmDisposable;

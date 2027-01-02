@@ -1,11 +1,19 @@
 import { strict as assert } from "assert";
+import * as fs from "fs";
+import * as path from "path";
 import * as sinon from "sinon";
 import * as vs from "vscode";
+import { thirtySecondsInMs } from "../../../shared/constants";
+import { PromiseCompleter } from "../../../shared/utils";
 import { fsPath } from "../../../shared/utils/fs";
 import { PublicRunResult } from "../../../shared/vscode/extension_api";
 import { OperationProgress } from "../../../shared/vscode/interfaces";
-import { activateWithoutAnalysis, defer, extApi, helloWorldFolder, privateApi, sb, waitForResult } from "../../helpers";
+import { activateWithoutAnalysis, defer, extApi, getRandomTempFolder, helloWorldFolder, privateApi, sb, waitForResult } from "../../helpers";
 import { ChildProcessSpawnStub, FakeProcess } from "../../mocks/child_process_spawn_stub";
+
+// Use require() so we get a mutable object that sinon can stub.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const fsModule = require("fs") as typeof import("fs");
 
 describe("sdk command execution", () => {
 	before("activate", () => activateWithoutAnalysis(null));
@@ -25,7 +33,11 @@ describe("sdk command execution", () => {
 	}
 
 	function createManualPubStub() {
-		const spawn = ChildProcessSpawnStub.dartPub({ manual: true });
+		const firstSpawned = new PromiseCompleter<void>();
+		const spawn = ChildProcessSpawnStub.dartPub(() => {
+			firstSpawned.resolve();
+			return { manual: true };
+		});
 		const settledProcesses = new Set<FakeProcess>();
 		const closeProcess = (proc: FakeProcess, code: number | null, signal: NodeJS.Signals | null = null) => {
 			if (settledProcesses.has(proc))
@@ -47,7 +59,7 @@ describe("sdk command execution", () => {
 				closeProcess(proc, 1, null);
 		});
 
-		return { closeProcess, errorProcess, spawn };
+		return { closeProcess, errorProcess, firstSpawned: firstSpawned.promise, spawn };
 	}
 
 	function flushMicrotasks(): Promise<void> {
@@ -431,5 +443,222 @@ describe("sdk command execution", () => {
 		spawn.processes[1].exitCode = 0;
 		spawn.processes[1].emit("close", 0, null);
 		assert.equal((await afterPromise)?.exitCode, 0);
+	});
+
+	it("runs pub in the selected folder and shows output immediately when alwaysShowOutput is true", async () => {
+		const { closeProcess, spawn } = createManualPubStub();
+		const channel = privateApi.getOutputChannel("dart (package:hello_world)");
+		const channelShow = sb.spy(channel, "show");
+
+		const { operationProgress } = createOperationProgress();
+		const runPromise = privateApi.packageCommands.runPub(["outdated"], helloWorldFolder, true, operationProgress);
+
+		await waitForResult(() => spawn.processes.length === 1);
+		assert.equal(channelShow.calledOnceWithExactly(), true);
+		assert.equal(spawn.calls[0].cwd, fsPath(helloWorldFolder));
+		assert.ok(spawn.calls[0].args?.includes("pub"));
+		assert.ok(spawn.calls[0].args?.includes("outdated"));
+
+		closeProcess(spawn.processes[0], 0);
+		assert.equal((await runPromise)?.exitCode, 0);
+	});
+
+	it("returns undefined without spawning when runPub has no project folder", async () => {
+		const { spawn } = createManualPubStub();
+		privateApi.clearCaches();
+		defer("Clear project folder caches", () => privateApi.clearCaches());
+		sb.stub(vs.window, "activeTextEditor").get(() => undefined);
+		sb.stub(vs.workspace, "workspaceFolders").get(() => []);
+		const showWarningMessage = sb.stub(vs.window, "showWarningMessage").resolves(undefined);
+
+		const result = await privateApi.packageCommands.runPub(["outdated"], undefined);
+
+		assert.equal(result, undefined);
+		assert.equal(spawn.calls.length, 0);
+		assert.equal(showWarningMessage.calledOnce, true);
+	});
+
+	it("throws when runFlutterInFolder is called without a Flutter SDK", () => {
+		sb.stub(privateApi.workspaceContext.sdks, "flutter").value(undefined);
+
+		assert.throws(
+			() => privateApi.flutterCommands.runFlutterInFolder(fsPath(helloWorldFolder), ["doctor"], "hello_world", false),
+			/Flutter SDK not available/,
+		);
+	});
+
+	it("rejects when runPubInFolder is called without a Dart SDK", async () => {
+		sb.stub(privateApi.workspaceContext.sdks, "dart").value(undefined);
+
+		await assert.rejects(
+			privateApi.packageCommands.upgradePackagesForUri(helloWorldFolder),
+			/Dart SDK not available/,
+		);
+	});
+
+	it("auto-shows output channel when a running command exceeds 30 seconds", async () => {
+		const { closeProcess, firstSpawned, spawn } = createManualPubStub();
+		const channel = privateApi.getOutputChannel("dart (package:hello_world)");
+		const channelShow = sb.spy(channel, "show");
+
+		const clock = sb.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		defer("Restore fake timers", () => clock.restore());
+
+		const { operationProgress } = createOperationProgress();
+		const runPromise = privateApi.packageCommands.upgradePackagesForUri(helloWorldFolder, operationProgress);
+		await firstSpawned;
+
+		assert.equal(channelShow.called, false);
+		await clock.tickAsync(thirtySecondsInMs);
+		assert.equal(channelShow.calledOnceWithExactly(true), true);
+
+		closeProcess(spawn.processes[0], 0);
+		assert.equal((await runPromise)?.exitCode, 0);
+	});
+
+	it("does not auto-show output channel after 30 seconds if the command was cancelled", async () => {
+		const { closeProcess, firstSpawned, spawn } = createManualPubStub();
+		const channel = privateApi.getOutputChannel("dart (package:hello_world)");
+		const channelShow = sb.spy(channel, "show");
+
+		const clock = sb.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		defer("Restore fake timers", () => clock.restore());
+
+		const { operationProgress, tokenSource } = createOperationProgress();
+		const runPromise = privateApi.packageCommands.upgradePackagesForUri(helloWorldFolder, operationProgress);
+		await firstSpawned;
+
+		tokenSource.cancel();
+		closeProcess(spawn.processes[0], null, "SIGTERM");
+		assert.equal((await runPromise)?.cancelled, true);
+
+		await clock.tickAsync(thirtySecondsInMs);
+		assert.equal(channelShow.called, false);
+	});
+
+	it("deduplicates inside withProgress when another run was queued before the progress callback started", async () => {
+		const { closeProcess, spawn } = createManualPubStub();
+
+		const first = createOperationProgress();
+		const run1 = privateApi.packageCommands.upgradePackagesForUri(helloWorldFolder, first.operationProgress);
+		await waitForResult(() => spawn.processes.length === 1);
+		const proc1 = spawn.processes[0];
+		const kill1 = sb.spy(proc1, "kill");
+
+		const capturedTask = new PromiseCompleter<void>();
+		const startRun2Task = new PromiseCompleter<void>();
+		sb.stub(vs.window, "withProgress").callsFake(async (_options, task) => {
+			const tokenSource = new vs.CancellationTokenSource();
+			defer("Dispose withProgress cancellation token source", () => tokenSource.dispose());
+			capturedTask.resolve();
+			await startRun2Task.promise;
+			return task({ report: sb.spy() }, tokenSource.token);
+		});
+
+		// run2 pauses before entering runWithProgress.
+		const run2 = privateApi.packageCommands.upgradePackagesForUri(helloWorldFolder);
+		await capturedTask.promise;
+
+		// run3 queues behind run1 before run2 executes its progress callback.
+		const third = createOperationProgress();
+		const run3 = privateApi.packageCommands.upgradePackagesForUri(helloWorldFolder, third.operationProgress);
+		await waitForResult(() => kill1.calledOnce);
+
+		// Resuming run2 should see the unstarted queued run3 and bail without spawning or cancelling.
+		startRun2Task.resolve();
+		assert.equal(await run2, undefined);
+		assert.equal(spawn.processes.length, 1);
+
+		closeProcess(proc1, null, "SIGTERM");
+		await run1;
+
+		await waitForResult(() => spawn.processes.length === 2);
+		closeProcess(spawn.processes[1], 0);
+		assert.equal((await run3)?.exitCode, 0);
+	});
+
+	describe("setupSdkVersionWatcher", () => {
+		beforeEach("save promptToReloadOnVersionChanges", () => {
+			const previous = privateApi.commandState.promptToReloadOnVersionChanges;
+			privateApi.commandState.promptToReloadOnVersionChanges = true;
+			defer("Restore promptToReloadOnVersionChanges", () => {
+				privateApi.commandState.promptToReloadOnVersionChanges = previous;
+			});
+		});
+
+		it("warns and returns undefined without watching when the version file is missing", async () => {
+			const setupSdkVersionWatcher = privateApi.setupSdkVersionWatcher;
+			assert.ok(setupSdkVersionWatcher);
+			const tempDir = getRandomTempFolder();
+			const warnSpy = sb.spy(privateApi.logger, "warn");
+			const watchSpy = sb.spy(fsModule, "watch");
+
+			const watcher = await setupSdkVersionWatcher(tempDir);
+
+			assert.equal(watcher, undefined);
+			assert.ok(warnSpy.getCalls().some((call) => String(call.args[0]).includes("Failed to check modification time on version file")));
+			assert.equal(watchSpy.called, false);
+		});
+
+		it("ignores unchanged mtime, prompts after 1s on change, throttles for 60s, and closes on dispose", async () => {
+			const setupSdkVersionWatcher = privateApi.setupSdkVersionWatcher;
+			assert.ok(setupSdkVersionWatcher);
+			const tempDir = getRandomTempFolder();
+			const versionFile = path.join(tempDir, "version");
+			fs.writeFileSync(versionFile, "3.0.0\n");
+			const initialMtimeMs = fs.statSync(versionFile).mtimeMs;
+
+			let watchListener: (() => Promise<void>) | undefined;
+			const closeSpy = sb.spy();
+			const realWatch = fsModule.watch.bind(fsModule);
+			sb.stub(fsModule, "watch").callsFake((filename: fs.PathLike, ...args: unknown[]): fs.FSWatcher => {
+				if (String(filename) === versionFile) {
+					const listener = args.find((arg): arg is () => Promise<void> => typeof arg === "function");
+					watchListener = listener;
+					return { close: closeSpy } as unknown as fs.FSWatcher;
+				}
+				return (realWatch as (...watchArgs: unknown[]) => fs.FSWatcher)(filename, ...args);
+			});
+
+			const showInformationMessage = sb.stub(vs.window, "showInformationMessage").resolves(undefined);
+
+			const watcher = await setupSdkVersionWatcher(tempDir);
+			assert.ok(watcher);
+			defer("Dispose version watcher", () => watcher.dispose());
+			assert.ok(watchListener);
+
+			const clock = sb.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+			defer("Restore fake timers", () => clock.restore());
+
+			// Unchanged mtime should not trigger a prompt or throttle.
+			await watchListener();
+			await clock.tickAsync(1500);
+			assert.equal(showInformationMessage.called, false);
+			assert.equal(privateApi.commandState.promptToReloadOnVersionChanges, true);
+
+			// Changed mtime should throttle immediately and prompt after 1 second.
+			fs.utimesSync(versionFile, new Date(initialMtimeMs + 10_000), new Date(initialMtimeMs + 10_000));
+			await watchListener();
+			assert.equal(privateApi.commandState.promptToReloadOnVersionChanges, false);
+			assert.equal(showInformationMessage.called, false);
+
+			await clock.tickAsync(1000);
+			assert.equal(showInformationMessage.calledOnceWithExactly("Your Dart SDK has been updated. Reload using the new SDK?", "Restart Extension"), true);
+
+			// Subsequent changes during the 60s throttle window should be ignored.
+			fs.utimesSync(versionFile, new Date(initialMtimeMs + 20_000), new Date(initialMtimeMs + 20_000));
+			await watchListener();
+			await clock.tickAsync(1500);
+			assert.equal(showInformationMessage.callCount, 1);
+
+			// After 60 seconds total (1000 + 1500 + 57_499 + 1 ms), version change prompting is re-enabled.
+			await clock.tickAsync(57_499);
+			assert.equal(privateApi.commandState.promptToReloadOnVersionChanges, false);
+			await clock.tickAsync(1);
+			assert.equal(privateApi.commandState.promptToReloadOnVersionChanges, true);
+
+			watcher.dispose();
+			assert.equal(closeSpy.calledOnce, true);
+		});
 	});
 });

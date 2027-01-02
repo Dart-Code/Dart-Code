@@ -241,50 +241,59 @@ export class SdkCommands extends BaseSdkCommands {
 	}
 
 	private async setupVersionWatcher() {
-		// On Windows, the watcher sometimes fires even if the file wasn't modified (could be when
-		// accessed), so we need to filter those out. We can't just check the modified time is "recent"
-		// because the unzip preserves the modification dates of the SDK. Instead, we'll capture the mtime
-		// of the file at start, and then fire only if that time actually changes.
-		const versionFile = path.join(this.sdks.dart, "version");
-		const getModifiedTimeMs = async () => {
-			try {
-				return (await fs.promises.stat(versionFile)).mtime.getTime();
-			} catch (error) {
-				this.logger.warn(`Failed to check modification time on version file. ${String(error)}`);
-				return;
-			}
-		};
-		let lastModifiedTime = await getModifiedTimeMs();
-		// If we couldn't get the initial modified time, we can't track this.
-		if (!lastModifiedTime)
+		const watcher = await setupSdkVersionWatcher(this.logger, this.sdks.dart);
+		if (watcher)
+			this.disposables.push(watcher);
+	}
+}
+
+/**
+ * Watches the Dart SDK `version` file for modification time changes and prompts to reload the extension.
+ */
+export async function setupSdkVersionWatcher(logger: Logger, dartSdkPath: string): Promise<IAmDisposable | undefined> {
+	// On Windows, the watcher sometimes fires even if the file wasn't modified (could be when
+	// accessed), so we need to filter those out. We can't just check the modified time is "recent"
+	// because the unzip preserves the modification dates of the SDK. Instead, we'll capture the mtime
+	// of the file at start, and then fire only if that time actually changes.
+	const versionFile = path.join(dartSdkPath, "version");
+	const getModifiedTimeMs = async () => {
+		try {
+			return (await fs.promises.stat(versionFile)).mtime.getTime();
+		} catch (error) {
+			logger.warn(`Failed to check modification time on version file. ${String(error)}`);
+			return;
+		}
+	};
+	let lastModifiedTime = await getModifiedTimeMs();
+	// If we couldn't get the initial modified time, we can't track this.
+	if (!lastModifiedTime)
+		return undefined;
+
+	const watcher = fs.watch(versionFile, { persistent: false }, async () => {
+		if (!commandState.promptToReloadOnVersionChanges)
 			return;
 
-		const watcher = fs.watch(versionFile, { persistent: false }, async () => {
-			if (!commandState.promptToReloadOnVersionChanges)
-				return;
+		const newModifiedTime = await getModifiedTimeMs();
 
-			const newModifiedTime = await getModifiedTimeMs();
+		// Bail if we couldn't get a new modified time, or it was the same as the last one.
+		if (!newModifiedTime || newModifiedTime === lastModifiedTime)
+			return;
 
-			// Bail if we couldn't get a new modified time, or it was the same as the last one.
-			if (!newModifiedTime || newModifiedTime === lastModifiedTime)
-				return;
+		lastModifiedTime = newModifiedTime;
 
-			lastModifiedTime = newModifiedTime;
+		// Ensure we don't fire too often as some OSes may generate multiple events.
+		commandState.promptToReloadOnVersionChanges = false;
+		// Allow it again in 60 seconds.
+		setTimeout(() => commandState.promptToReloadOnVersionChanges = true, 60000).unref();
 
-			// Ensure we don't fire too often as some OSes may generate multiple events.
-			commandState.promptToReloadOnVersionChanges = false;
-			// Allow it again in 60 seconds.
-			setTimeout(() => commandState.promptToReloadOnVersionChanges = true, 60000).unref();
+		// Wait a short period before prompting.
+		setTimeout(() => util.promptToReloadExtension(logger, {
+			prompt: "Your Dart SDK has been updated. Reload using the new SDK?",
+			restartReason: ExtensionRestartReason.AfterSdkVersionFileChange,
+		}), 1000);
+	});
 
-			// Wait a short period before prompting.
-			setTimeout(() => util.promptToReloadExtension(this.logger, {
-				prompt: "Your Dart SDK has been updated. Reload using the new SDK?",
-				restartReason: ExtensionRestartReason.AfterSdkVersionFileChange,
-			}), 1000);
-		});
-
-		this.disposables.push({ dispose() { watcher.close(); } });
-	}
+	return { dispose() { watcher.close(); } };
 }
 
 export function markProjectCreationStarted(): void {
