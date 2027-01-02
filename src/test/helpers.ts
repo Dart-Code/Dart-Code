@@ -374,6 +374,15 @@ export function captureOutput(name: string) {
 }
 
 /**
+ * Stubs `vscode.openFolder` to resolve without opening a new VS Code window,
+ * letting all other commands execute normally.
+ */
+export function stubOpenFolder() {
+	const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
+	return executeCommand.withArgs("vscode.openFolder", sinon.match.any).resolves();
+}
+
+/**
  * Scripted actions for the project-name input box shown by promptForNameWithSettings().
  */
 export type InputBoxAction =

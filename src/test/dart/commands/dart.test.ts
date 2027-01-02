@@ -5,7 +5,7 @@ import * as sinon from "sinon";
 import * as vs from "vscode";
 import { DART_CREATE_PROJECT_TRIGGER_FILE } from "../../../shared/constants";
 import { DartProjectTemplate } from "../../../shared/interfaces";
-import { activate, defer, getRandomTempFolder, privateApi, sb } from "../../helpers";
+import { activate, defer, getRandomTempFolder, privateApi, sb, stubOpenFolder } from "../../helpers";
 import { ChildProcessSpawnStub } from "../../mocks/child_process_spawn_stub";
 
 describe("dart commands", () => {
@@ -64,11 +64,6 @@ describe("dart commands", () => {
 		const showOpenDialog = sb.stub(vs.window, "showOpenDialog");
 		showOpenDialog.resolves(folder === undefined ? undefined : [vs.Uri.file(folder)]);
 		return showOpenDialog;
-	}
-
-	function stubOpenFolder() {
-		const executeCommand = sb.stub(vs.commands, "executeCommand").callThrough();
-		return executeCommand.withArgs("vscode.openFolder", sinon.match.any).resolves();
 	}
 
 	it("shows an activation failure and does not fetch templates when no Dart SDK is configured", async () => {
