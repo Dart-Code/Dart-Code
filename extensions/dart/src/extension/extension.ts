@@ -51,7 +51,7 @@ import { FlutterCommands } from "./commands/flutter";
 import { LoggingCommands } from "./commands/logging";
 import { OpenInOtherEditorCommands } from "./commands/open_in_other_editors";
 import { PackageCommands } from "./commands/packages";
-import { commandState, SdkCommands } from "./commands/sdk";
+import { commandState, SdkCommands, setupSdkVersionWatcher } from "./commands/sdk";
 import { SettingsCommands } from "./commands/settings";
 import { TestCommands, isInImplementationFileThatCanHaveTest, isInTestFileThatHasImplementation } from "./commands/test";
 import { config } from "./config";
@@ -155,6 +155,7 @@ const basePrivateApi = {
 	get isInTestFileThatHasImplementation() { return isInTestFileThatHasImplementation; },
 	logger,
 	safeToolSpawn,
+	setupSdkVersionWatcher: (dartSdkPath) => setupSdkVersionWatcher(logger, dartSdkPath),
 } satisfies Partial<InternalExtensionApi>;
 
 type SessionPrivateApi = Omit<InternalExtensionApi, keyof typeof basePrivateApi>;
