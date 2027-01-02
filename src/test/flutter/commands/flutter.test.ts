@@ -3,7 +3,7 @@ import * as fs from "fs";
 import * as path from "path";
 import * as sinon from "sinon";
 import * as vs from "vscode";
-import { defaultLaunchJson, ExtensionRestartReason, flutterCreateAvailablePlatforms } from "../../../shared/constants";
+import { defaultLaunchJson, ExtensionRestartReason, FLUTTER_CREATE_PROJECT_TRIGGER_FILE, flutterCreateAvailablePlatforms } from "../../../shared/constants";
 import { DebuggerType } from "../../../shared/enums";
 import { FlutterCreateSettingsDraft } from "../../../shared/interfaces";
 import { RunProcessResult } from "../../../shared/processes";
@@ -11,10 +11,66 @@ import { PromiseCompleter } from "../../../shared/utils";
 import { fsPath } from "../../../shared/utils/fs";
 import { PickableSetting } from "../../../shared/vscode/input";
 import { startFakeDebugSession } from "../../debug_helpers";
-import { activate, defer, flutterHelloWorldFolder, getRandomTempFolder, privateApi, sb, setConfigForTest, stubCreateInputBoxActions, stubCreateQuickPickActions, waitForResult } from "../../helpers";
+import { activate, defer, fixPath, flutterHelloWorldExampleFolder, flutterHelloWorldFolder, getRandomTempFolder, privateApi, sb, setConfigForTest, stubCreateInputBoxActions, stubCreateQuickPickActions, stubOpenFolder, waitForResult } from "../../helpers";
+import { ChildProcessSpawnStub } from "../../mocks/child_process_spawn_stub";
 
 describe("flutter commands", () => {
 	before("activate", () => activate());
+
+	function stubNoActiveEditors() {
+		sb.stub(vs.window, "activeTextEditor").value(undefined);
+		sb.stub(vs.window, "visibleTextEditors").value([]);
+	}
+
+	function stubFolderQuickPick(expectedPlaceholder: string, targetFolder: string | undefined) {
+		return sb.stub(vs.window, "showQuickPick").callsFake((items: readonly vs.QuickPickItem[], options?: vs.QuickPickOptions) => {
+			assert.equal(options?.placeHolder, expectedPlaceholder);
+			if (!targetFolder)
+				return Promise.resolve(undefined);
+			const match = items.find((item) => "path" in item && item.path === targetFolder);
+			assert.ok(match, `Expected folder picker to include ${targetFolder}`);
+			return Promise.resolve(match);
+		});
+	}
+
+	describe("flutterClean", () => {
+		it("runs flutter clean directly for a provided project URI", async () => {
+			const runFlutterInFolder = sb.stub(privateApi.flutterCommands, "runFlutterInFolder").resolves({ exitCode: 0, stdout: "", stderr: "" });
+			const showQuickPick = sb.stub(vs.window, "showQuickPick");
+
+			await vs.commands.executeCommand("flutter.clean", flutterHelloWorldExampleFolder);
+
+			assert.ok(showQuickPick.notCalled);
+			assert.ok(runFlutterInFolder.calledOnce);
+			assert.equal(runFlutterInFolder.firstCall.args[0], fsPath(flutterHelloWorldExampleFolder));
+			assert.deepEqual(runFlutterInFolder.firstCall.args[1], ["clean"]);
+		});
+
+		it("prompts for a Flutter folder when no URI is provided and cleans the selected project", async () => {
+			stubNoActiveEditors();
+			const runFlutterInFolder = sb.stub(privateApi.flutterCommands, "runFlutterInFolder").resolves({ exitCode: 0, stdout: "", stderr: "" });
+			const targetFolder = fsPath(flutterHelloWorldExampleFolder);
+			const showQuickPick = stubFolderQuickPick('Select the folder to run "flutter clean" in', targetFolder);
+
+			await vs.commands.executeCommand("flutter.clean");
+
+			assert.ok(showQuickPick.calledOnce);
+			assert.ok(runFlutterInFolder.calledOnce);
+			assert.equal(runFlutterInFolder.firstCall.args[0], targetFolder);
+			assert.deepEqual(runFlutterInFolder.firstCall.args[1], ["clean"]);
+		});
+
+		it("does nothing when no URI is provided and folder selection is cancelled", async () => {
+			stubNoActiveEditors();
+			const runFlutterInFolder = sb.stub(privateApi.flutterCommands, "runFlutterInFolder").resolves(undefined);
+			const showQuickPick = stubFolderQuickPick('Select the folder to run "flutter clean" in', undefined);
+
+			await vs.commands.executeCommand("flutter.clean");
+
+			assert.ok(showQuickPick.calledOnce);
+			assert.ok(runFlutterInFolder.notCalled);
+		});
+	});
 
 	describe("flutterScreenshot", () => {
 		beforeEach(() => {
@@ -182,6 +238,89 @@ describe("flutter commands", () => {
 			assert.ok(showOpenDialog.notCalled);
 			assert.ok(runFlutterInFolder.notCalled);
 		});
+
+		it("updates the cached folder and notifies again when dart.flutterScreenshotPath changes", async () => {
+			const folder1 = getRandomTempFolder();
+			const folder2 = getRandomTempFolder();
+			const runFlutterInFolder = sb.stub(privateApi.flutterCommands, "runFlutterInFolder").resolves(undefined);
+			createActiveFlutterDebugSession();
+			const showInformationMessage = sb.stub(vs.window, "showInformationMessage").resolves(undefined);
+
+			await setConfigForTest("dart", "flutterScreenshotPath", folder1);
+			await vs.commands.executeCommand("flutter.screenshot");
+
+			assert.equal(privateApi.flutterCommands.flutterScreenshotPath, folder1);
+			assert.ok(showInformationMessage.calledOnceWithExactly(`Screenshots will be saved to ${folder1}`, "Show Folder"));
+
+			await setConfigForTest("dart", "flutterScreenshotPath", folder2);
+			await vs.commands.executeCommand("flutter.screenshot");
+
+			assert.equal(privateApi.flutterCommands.flutterScreenshotPath, folder2);
+			assert.ok(showInformationMessage.calledTwice);
+			assert.deepEqual(showInformationMessage.secondCall.args, [`Screenshots will be saved to ${folder2}`, "Show Folder"]);
+			assert.equal(runFlutterInFolder.secondCall.args[1].at(-1), path.join(folder2, "flutter_1.png"));
+		});
+
+		it("falls back to the current device when the debug session has no deviceId", async () => {
+			const deviceManager = privateApi.deviceManager;
+			assert.ok(deviceManager);
+			const screenshotFolder = getRandomTempFolder();
+			const session = createActiveFlutterDebugSession();
+			session.configuration.deviceId = undefined;
+			sb.stub(deviceManager, "currentDevice").value({ id: "chrome" });
+			await setConfigForTest("dart", "flutterScreenshotPath", screenshotFolder);
+			const runFlutterInFolder = sb.stub(privateApi.flutterCommands, "runFlutterInFolder").resolves(undefined);
+			sb.stub(vs.window, "showInformationMessage").resolves(undefined);
+
+			await vs.commands.executeCommand("flutter.screenshot");
+
+			assert.deepEqual(runFlutterInFolder.firstCall.args[1], [
+				"screenshot",
+				"-d",
+				"chrome",
+				"-o",
+				path.join(screenshotFolder, "flutter_1.png"),
+			]);
+		});
+
+		it("omits -d when neither the debug session nor device manager has a device", async () => {
+			const deviceManager = privateApi.deviceManager;
+			assert.ok(deviceManager);
+			const screenshotFolder = getRandomTempFolder();
+			const session = createActiveFlutterDebugSession();
+			session.configuration.deviceId = undefined;
+			sb.stub(deviceManager, "currentDevice").value(undefined);
+			await setConfigForTest("dart", "flutterScreenshotPath", screenshotFolder);
+			const runFlutterInFolder = sb.stub(privateApi.flutterCommands, "runFlutterInFolder").resolves(undefined);
+			sb.stub(vs.window, "showInformationMessage").resolves(undefined);
+
+			await vs.commands.executeCommand("flutter.screenshot");
+
+			assert.deepEqual(runFlutterInFolder.firstCall.args[1], [
+				"screenshot",
+				"-o",
+				path.join(screenshotFolder, "flutter_1.png"),
+			]);
+		});
+	});
+
+	describe("when Flutter SDK is unavailable", () => {
+		for (const commandId of ["flutter.doctor", "flutter.upgrade", "flutter.createProject", "_dart.flutter.createSampleProject"]) {
+			it(`${commandId} shows the Flutter activation failure`, async () => {
+				const sdkUtils = privateApi.sdkUtils;
+				assert.ok(sdkUtils);
+				sb.stub(privateApi.workspaceContext.sdks, "flutter").value(undefined);
+				const showFlutterActivationFailure = sb.stub(sdkUtils, "showFlutterActivationFailure");
+				const runFlutterInFolder = sb.stub(privateApi.flutterCommands, "runFlutterInFolder");
+				const showQuickPick = sb.stub(vs.window, "showQuickPick");
+
+				await vs.commands.executeCommand(commandId);
+
+				assert.ok(showFlutterActivationFailure.calledOnceWithExactly(commandId));
+				assert.ok(runFlutterInFolder.notCalled);
+				assert.ok(showQuickPick.notCalled);
+			});
+		}
 	});
 
 	it("flutterUpgrade runs flutter upgrade and prompts to reload the extension", async () => {
@@ -459,6 +598,31 @@ describe("flutter commands", () => {
 		]);
 	});
 
+	it("flutterCreate prompts for a Flutter folder when packagePath is omitted", async () => {
+		stubNoActiveEditors();
+		const targetFolder = fsPath(flutterHelloWorldExampleFolder);
+		const runFlutterInFolder = sb.stub(privateApi.flutterCommands, "runFlutterInFolder").resolves({ exitCode: 0, stdout: "", stderr: "" });
+		const showQuickPick = stubFolderQuickPick('Select the folder to run "flutter create" in', targetFolder);
+
+		await vs.commands.executeCommand("_flutter.create", { triggerData: { template: "app" } });
+
+		assert.ok(showQuickPick.calledOnce);
+		assert.ok(runFlutterInFolder.calledOnce);
+		assert.equal(runFlutterInFolder.firstCall.args[0], targetFolder);
+		assert.equal(runFlutterInFolder.firstCall.args[1][0], "create");
+	});
+
+	it("flutterCreate does nothing when packagePath is omitted and folder selection is cancelled", async () => {
+		stubNoActiveEditors();
+		const runFlutterInFolder = sb.stub(privateApi.flutterCommands, "runFlutterInFolder").resolves(undefined);
+		const showQuickPick = stubFolderQuickPick('Select the folder to run "flutter create" in', undefined);
+
+		await vs.commands.executeCommand("_flutter.create", {});
+
+		assert.ok(showQuickPick.calledOnce);
+		assert.ok(runFlutterInFolder.notCalled);
+	});
+
 	it("writeDefaultLaunchJson writes the default launch.json when one does not exist", () => {
 		const projectFolder = getRandomTempFolder();
 
@@ -728,6 +892,134 @@ describe("flutter commands", () => {
 
 			assert.equal(result.name, "cancel_project");
 			assert.equal(result.openedSettingsEditor, true);
+		});
+	});
+
+	describe("createFlutterProject", () => {
+		it("aborts when template selection is cancelled", async () => {
+			sb.stub(vs.window, "showQuickPick").resolves(undefined);
+			const showOpenDialog = sb.stub(vs.window, "showOpenDialog");
+			const openFolder = stubOpenFolder();
+
+			const result = await vs.commands.executeCommand("flutter.createProject");
+
+			assert.equal(result, undefined);
+			assert.ok(showOpenDialog.notCalled);
+			assert.ok(openFolder.notCalled);
+		});
+
+		it("aborts when parent folder selection is cancelled", async () => {
+			sb.stub(vs.window, "showQuickPick").resolves({ label: "Application", template: { id: "app" } });
+			sb.stub(vs.window, "showOpenDialog").resolves(undefined);
+			const openFolder = stubOpenFolder();
+
+			const result = await vs.commands.executeCommand("flutter.createProject");
+
+			assert.equal(result, undefined);
+			assert.ok(openFolder.notCalled);
+		});
+
+		it("shows an error and aborts when the target project folder already exists", async () => {
+			const parentFolder = getRandomTempFolder();
+			const existingFolder = path.join(parentFolder, "existing_app");
+			fs.mkdirSync(existingFolder);
+			sb.stub(vs.window, "showQuickPick").resolves({ label: "Package", template: { id: "package" } });
+			sb.stub(vs.window, "showOpenDialog").resolves([vs.Uri.file(parentFolder)]);
+			// Stub promptForNameWithSettings directly because input validation rejects existing folders.
+			sb.stub(privateApi.flutterCommands, "promptForNameWithSettings").resolves({ name: "existing_app", openedSettingsEditor: false });
+			const showErrorMessage = sb.stub(vs.window, "showErrorMessage").resolves(undefined);
+			const openFolder = stubOpenFolder();
+
+			const result = await vs.commands.executeCommand("flutter.createProject");
+
+			assert.equal(result, undefined);
+			assert.ok(showErrorMessage.calledOnceWithExactly(`A folder named existing_app already exists in ${parentFolder}`));
+			assert.ok(openFolder.notCalled);
+			assert.equal(fs.existsSync(path.join(existingFolder, FLUTTER_CREATE_PROJECT_TRIGGER_FILE)), false);
+		});
+
+		it("writes dart.flutterSdkPath to .vscode/settings.json when workspaceFlutterSdkPath is configured", async () => {
+			const parentFolder = getRandomTempFolder();
+			const customFlutterSdk = fixPath("/fake/custom-flutter-sdk");
+			sb.stub(privateApi.config, "workspaceFlutterSdkPath").get(() => customFlutterSdk);
+			sb.stub(vs.window, "showQuickPick").resolves({ label: "Package", template: { id: "package" } });
+			sb.stub(vs.window, "showOpenDialog").resolves([vs.Uri.file(parentFolder)]);
+			stubCreateInputBoxActions([{ kind: "accept", value: "custom_sdk_app" }]);
+			const openFolder = stubOpenFolder();
+
+			const projectUri = await vs.commands.executeCommand<vs.Uri | undefined>("flutter.createProject");
+
+			const expectedProjectFolder = path.join(parentFolder, "custom_sdk_app");
+			assert.ok(projectUri);
+			assert.equal(fsPath(projectUri), expectedProjectFolder);
+			assert.ok(openFolder.calledOnce);
+			assert.equal(fs.existsSync(path.join(expectedProjectFolder, FLUTTER_CREATE_PROJECT_TRIGGER_FILE)), true);
+			const settings = JSON.parse(fs.readFileSync(path.join(expectedProjectFolder, ".vscode", "settings.json"), "utf8")) as Record<string, string>;
+			assert.deepEqual(settings, { "dart.flutterSdkPath": customFlutterSdk });
+		});
+	});
+
+	describe("createFlutterSampleProject", () => {
+		it("shows an error when retrieving Flutter documentation snippets fails", async () => {
+			const spawn = ChildProcessSpawnStub.flutterCreateListSamples({ exitCode: 1, stderr: "list-samples failed" });
+			const showErrorMessage = sb.stub(vs.window, "showErrorMessage").resolves(undefined);
+			const showQuickPick = sb.stub(vs.window, "showQuickPick");
+			const openFolder = stubOpenFolder();
+
+			const result = await vs.commands.executeCommand("_dart.flutter.createSampleProject");
+
+			assert.equal(result, undefined);
+			assert.equal(spawn.calls.length, 1);
+			assert.ok(showErrorMessage.calledOnceWithExactly("Unable to retrieve Flutter documentation snippets"));
+			assert.ok(showQuickPick.notCalled);
+			assert.ok(openFolder.notCalled);
+		});
+
+		it("shows sorted snippets with stripped markdown and aborts when selection is cancelled", async () => {
+			const snippets = [
+				{
+					description: "A [text](https://example.com) button.",
+					element: "TextButton",
+					file: "material.TextButton.1.dart",
+					id: "material.TextButton.1",
+					library: "material",
+					package: "flutter",
+					sourceLine: 20,
+					sourcePath: "lib/src/material/text_button.dart",
+				},
+				{
+					description: "An [AppBar] sample.",
+					element: "AppBar",
+					file: "material.AppBar.1.dart",
+					id: "material.AppBar.1",
+					library: "material",
+					package: "flutter",
+					sourceLine: 10,
+					sourcePath: "lib/src/material/app_bar.dart",
+				},
+			];
+			let capturedOutputPath: string | undefined;
+			const spawn = ChildProcessSpawnStub.flutterCreateListSamples((outputPath) => {
+				capturedOutputPath = outputPath;
+				if (!outputPath)
+					return { exitCode: 1 };
+				fs.writeFileSync(outputPath, JSON.stringify(snippets));
+				return { exitCode: 0 };
+			});
+			const showQuickPick = sb.stub(vs.window, "showQuickPick").resolves(undefined);
+			const openFolder = stubOpenFolder();
+
+			const result = await vs.commands.executeCommand("_dart.flutter.createSampleProject");
+
+			assert.equal(result, undefined);
+			assert.equal(spawn.calls.length, 1);
+			assert.ok(capturedOutputPath, "Expected --list-samples output path argument");
+			assert.ok(showQuickPick.calledOnce);
+			const items = showQuickPick.firstCall.args[0] as vs.QuickPickItem[];
+			assert.deepEqual(items.map((item) => item.label), ["AppBar", "TextButton"]);
+			assert.deepEqual(items.map((item) => item.description), ["flutter/material", "flutter/material"]);
+			assert.deepEqual(items.map((item) => item.detail), ["An AppBar sample.", "A text button."]);
+			assert.ok(openFolder.notCalled);
 		});
 	});
 });

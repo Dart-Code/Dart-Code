@@ -261,6 +261,19 @@ export class ChildProcessSpawnStub {
 		return new ChildProcessSpawnStub((bin, args) => ChildProcessSpawnStub.isExecutable(bin, executableNames.flutter) && ChildProcessSpawnStub.includesArg(args, "clean"));
 	}
 
+	/** Fakes `flutter create --list-samples <outputPath>` invocations. */
+	static flutterCreateListSamples(options?: FakeSpawnResult | ((outputPath: string | undefined) => FakeSpawnResult | void)) {
+		return new ChildProcessSpawnStub((bin, args) => {
+			const flagIndex = args.indexOf("--list-samples");
+			if (!ChildProcessSpawnStub.isExecutable(bin, executableNames.flutter) || !ChildProcessSpawnStub.includesArg(args, "create") || flagIndex === -1)
+				return undefined;
+			const outputPath = args[flagIndex + 1];
+			if (typeof options === "function")
+				return options(outputPath) ?? {};
+			return options ?? {};
+		});
+	}
+
 	static flutterDoctor(options?: FakeSpawnResult | (() => FakeSpawnResult)) {
 		return new ChildProcessSpawnStub((bin, args) => {
 			if (!ChildProcessSpawnStub.isExecutable(bin, executableNames.flutter) || !ChildProcessSpawnStub.includesArg(args, "doctor"))
