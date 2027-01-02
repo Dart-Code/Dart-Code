@@ -1,7 +1,8 @@
 import { strict as assert } from "assert";
 import * as vs from "vscode";
 import { RunProcessResult } from "../../../shared/processes";
-import { activate, captureOutput, closeAllOpenFiles, helloWorldPubspec, sb, setConfigForTest } from "../../helpers";
+import { fsPath } from "../../../shared/utils/fs";
+import { activate, captureOutput, closeAllOpenFiles, helloWorldFolder, helloWorldPubspec, sb, setConfigForTest } from "../../helpers";
 import { ChildProcessSpawnStub } from "../../mocks/child_process_spawn_stub";
 
 describe("pub outdated", () => {
@@ -37,5 +38,16 @@ describe("pub outdated", () => {
 		assert.equal(output.startsWith(`--\n\n[package:hello_world] dart pub outdated`), true);
 		assert.notEqual(output.indexOf("Outdated dependencies"), -1);
 		assert.equal(output.endsWith("exit code 0"), true);
+	});
+
+	it("runs directly for a provided URI without prompting", async () => {
+		const showQuickPick = sb.stub(vs.window, "showQuickPick");
+		const spawn = ChildProcessSpawnStub.dartPub({ stdout: "Outdated dependencies\n" });
+
+		const result: RunProcessResult = await vs.commands.executeCommand("dart.listOutdatedPackages", helloWorldFolder);
+
+		assert.equal(result.exitCode, 0);
+		assert.equal(showQuickPick.called, false);
+		spawn.assertDartCalls([{ cwd: fsPath(helloWorldFolder), args: ["pub", "outdated"] }]);
 	});
 });

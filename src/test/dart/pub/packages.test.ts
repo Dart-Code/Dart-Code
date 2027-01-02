@@ -1178,6 +1178,40 @@ describe("single-project pub commands", () => {
 				spawn.assertDartCalls([{ cwd: fsPath(helloWorldFolder), args: commandName === "dart.getPackages" ? ["pub", "get", "--no-example"] : ["pub", "upgrade"] }]);
 			});
 
+			if (commandName === "dart.getPackages") {
+				it("passes --offline when dart.offline is enabled", async () => {
+					await setConfigForTest("dart", "offline", true);
+					const spawn = ChildProcessSpawnStub.dartPub();
+					await vs.commands.executeCommand(commandName, helloWorldPubspec);
+					spawn.assertDartCalls([{ cwd: fsPath(helloWorldFolder), args: ["pub", "get", "--offline", "--no-example"] }]);
+				});
+			}
+
+			it("skips template folders containing __ or {", async () => {
+				const tempRoot = getRandomTempFolder();
+				const uris = ["__brick__", "{project}"].map((name) => {
+					const dir = path.join(tempRoot, name);
+					fs.mkdirSync(dir, { recursive: true });
+					fs.writeFileSync(path.join(dir, "pubspec.yaml"), "name: template_pkg\ndependencies:\n");
+					return vs.Uri.file(dir);
+				});
+				const dartSpawn = ChildProcessSpawnStub.dartPub();
+				const flutterSpawn = ChildProcessSpawnStub.flutterPub();
+				for (const uri of uris)
+					await vs.commands.executeCommand(commandName, uri);
+				dartSpawn.assertCalls([]);
+				flutterSpawn.assertCalls([]);
+			});
+
+			it("runs for the folder selected from the picker when no URI is provided", async () => {
+				await closeAllOpenFiles();
+				const showQuickPick = sb.stub(vs.window, "showQuickPick").resolves({ path: fsPath(helloWorldFolder) });
+				const spawn = ChildProcessSpawnStub.dartPub();
+				await vs.commands.executeCommand(commandName);
+				assert.ok(showQuickPick.calledOnce);
+				spawn.assertDartCalls([{ cwd: fsPath(helloWorldFolder), args: commandName === "dart.getPackages" ? ["pub", "get", "--no-example"] : ["pub", "upgrade"] }]);
+			});
+
 			it("does nothing when pub is disabled", async () => {
 				await setConfigForTest("dart", "enablePub", false);
 				const dartSpawn = ChildProcessSpawnStub.dartPub();
@@ -1199,6 +1233,19 @@ describe("single-project pub commands", () => {
 			});
 		});
 	}
+
+	describe("dart.getPackages.all", () => {
+		it("does nothing when pub is disabled", async () => {
+			await setConfigForTest("dart", "enablePub", false);
+			const executeCommand = sb.spy(vs.commands, "executeCommand");
+			const dartSpawn = ChildProcessSpawnStub.dartPub();
+			const flutterSpawn = ChildProcessSpawnStub.flutterPub();
+			await vs.commands.executeCommand("dart.getPackages.all");
+			assert.ok(executeCommand.neverCalledWith("dart.getPackages"));
+			dartSpawn.assertCalls([]);
+			flutterSpawn.assertCalls([]);
+		});
+	});
 
 	describe("dart.upgradePackages.majorVersions", () => {
 		beforeEach("reset the warning state", () => {
@@ -1255,6 +1302,16 @@ describe("single-project pub commands", () => {
 			assert.ok(showQuickPick.calledOnce);
 			dartSpawn.assertCalls([]);
 			flutterSpawn.assertCalls([]);
+		});
+
+		it("runs for the folder selected from the picker when no URI is provided", async () => {
+			await closeAllOpenFiles();
+			privateApi.context.globalState.hasWarnedAboutPubUpgradeMajorVersionsPubpecMutation = true;
+			const showQuickPick = sb.stub(vs.window, "showQuickPick").resolves({ path: fsPath(helloWorldFolder) });
+			const spawn = ChildProcessSpawnStub.dartPub();
+			await vs.commands.executeCommand("dart.upgradePackages.majorVersions");
+			assert.ok(showQuickPick.calledOnce);
+			spawn.assertDartCalls([{ cwd: fsPath(helloWorldFolder), args: ["pub", "upgrade", "--major-versions"] }]);
 		});
 	});
 });
